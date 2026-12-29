@@ -1,0 +1,1086 @@
+package com.luogen.weavechat.proto
+
+import android.content.Context
+import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.Msg
+import com.luogen.weavechat.core.RoomInfo
+import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.core.UserInfo
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.jivesoftware.smack.AbstractXMPPConnection
+import org.jivesoftware.smack.ConnectionConfiguration
+import org.jivesoftware.smack.ConnectionListener
+import org.jivesoftware.smack.XMPPConnection
+import org.jivesoftware.smack.chat.Chat
+import org.jivesoftware.smack.chat.ChatManager
+import org.jivesoftware.smack.chat.ChatManagerListener
+import org.jivesoftware.smack.packet.ExtensionElement
+import org.jivesoftware.smack.packet.Message
+import org.jivesoftware.smack.packet.Presence
+import org.jivesoftware.smack.packet.StandardExtensionElement
+import org.jivesoftware.smack.roster.Roster
+import org.jivesoftware.smack.roster.RosterEntry
+import org.jivesoftware.smack.roster.RosterListener
+import org.jivesoftware.smack.roster.SubscribeListener
+import org.jivesoftware.smack.tcp.XMPPTCPConnection
+import org.jivesoftware.smack.tcp.XMPPTCPConnectionConfiguration
+import org.jivesoftware.smackx.carbons.CarbonCopyReceivedListener
+import org.jivesoftware.smackx.carbons.CarbonManager
+import org.jivesoftware.smackx.carbons.packet.CarbonExtension
+import org.jivesoftware.smackx.disco.ServiceDiscoveryManager
+import org.jivesoftware.smackx.httpfileupload.HttpFileUploadManager
+import org.jivesoftware.smackx.iqregister.AccountManager
+import org.jivesoftware.smackx.mam.MamManager
+import org.jivesoftware.smackx.muc.HostedRoom
+import org.jivesoftware.smackx.muc.MUCAffiliation
+import org.jivesoftware.smackx.muc.MUCRole
+import org.jivesoftware.smackx.muc.MultiUserChat
+import org.jivesoftware.smackx.muc.MultiUserChatManager
+import org.jivesoftware.smackx.muc.Occupant
+import org.jivesoftware.smackx.ping.PingManager
+import org.jivesoftware.smackx.receipts.DeliveryReceipt
+import org.jivesoftware.smackx.receipts.DeliveryReceiptManager
+import org.jivesoftware.smackx.receipts.DeliveryReceiptManager.AutoReceiptMode
+import org.jivesoftware.smackx.search.ReportedData
+import org.jivesoftware.smackx.search.UserSearchManager
+import org.jivesoftware.smackx.vcardtemp.VCardManager
+import org.jivesoftware.smackx.vcardtemp.packet.VCard
+import org.jivesoftware.smackx.xdata.form.FillableForm
+import org.jxmpp.jid.DomainBareJid
+import org.jxmpp.jid.EntityBareJid
+import org.jxmpp.jid.Jid
+import org.jxmpp.jid.impl.JidCreate
+import org.jxmpp.jid.parts.Localpart
+import org.jxmpp.jid.parts.Resourcepart
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** XMPP 客户端：TCP 长连接 + TLS，支持单聊、MUC 群、回执、输入状态、MAM 历史、用户搜索、HTTP 上传。 */
+class XmppBackend(
+    private val app: Context,
+    private val core: Core,
+    private val acc: Account
+) : ChatBackend {
+
+    private val io: ExecutorService = Executors.newSingleThreadExecutor()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).build()
+
+    @Volatile
+    private var con: AbstractXMPPConnection? = null
+    @Volatile
+    private var wantConnected = false
+    private var connector: Thread? = null
+    private val known = ConcurrentHashMap<String, Session>()
+    private val mucs = ConcurrentHashMap<String, MultiUserChat>()
+    private val mucNicks = ConcurrentHashMap<String, String>()
+    private val chats = ConcurrentHashMap<String, Chat>()
+
+    override fun connect() {
+        if (wantConnected) return
+        wantConnected = true
+        connector = Thread({ connectLoop() }, "xmpp-" + acc.host())
+        connector?.start()
+    }
+
+    override fun disconnect() {
+        wantConnected = false
+        connector?.interrupt()
+        val c = con
+        if (c != null && c.isConnected) {
+            try {
+                c.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+        core.setState(acc.id, Core.ST_OFFLINE, "已断开")
+    }
+
+    override fun logout() {
+        wantConnected = false
+        connector?.interrupt()
+        val c = con
+        con = null
+        core.setState(acc.id, Core.ST_OFFLINE, "已退出登录")
+        if (c == null) return
+        // Smack 的 disconnect 会等 socket 关闭，放到后台，别卡住“退出”按钮
+        val t = Thread({
+            try {
+                c.disconnect()
+            } catch (_: Exception) {
+            }
+        }, "xmpp-logout")
+        t.isDaemon = true
+        t.start()
+    }
+
+    override fun isConnected(): Boolean {
+        val c = con
+        return c != null && c.isConnected && c.isAuthenticated
+    }
+
+    private fun connectLoop() {
+        var backoff = 1
+        while (wantConnected) {
+            try {
+                core.setState(acc.id, Core.ST_CONNECTING, "正在连接 " + acc.server + "…")
+                val c = build()
+                c.addConnectionListener(object : ConnectionListener {
+                    override fun connected(connection: XMPPConnection) {
+                    }
+
+                    override fun authenticated(connection: XMPPConnection, resumed: Boolean) {
+                        core.setState(acc.id, Core.ST_ONLINE, "已连接")
+                    }
+
+                    override fun connectionClosed() {
+                        core.setState(acc.id, Core.ST_OFFLINE, "连接已关闭")
+                    }
+
+                    override fun connectionClosedOnError(e: Exception) {
+                        core.setState(acc.id, Core.ST_CONNECTING, "连接中断，正在重连…")
+                    }
+                })
+                c.connect()
+                c.login()
+                con = c
+                setup(c)
+                backoff = 1
+                while (wantConnected && c.isConnected) {
+                    Thread.sleep(2000)
+                }
+            } catch (_: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                if (!wantConnected) break
+                core.setState(acc.id, Core.ST_CONNECTING, "连接失败：" + shortMsg(e))
+                try {
+                    Thread.sleep(minOf(30000, 1000L * backoff))
+                } catch (_: InterruptedException) {
+                    break
+                }
+                backoff = minOf(backoff * 2, 30)
+            }
+        }
+        if (!wantConnected) core.setState(acc.id, Core.ST_OFFLINE, "已断开")
+    }
+
+    private fun build(): AbstractXMPPConnection {
+        val server = acc.server.trim()
+        var host = server
+        var port = -1
+        if (server.contains(":")) {
+            val parts = server.split(":")
+            host = parts[0]
+            try {
+                port = parts[1].toInt()
+            } catch (_: Exception) {
+            }
+        }
+        val domain = if (host.contains("@")) host.substring(host.indexOf('@') + 1) else host
+        val b = XMPPTCPConnectionConfiguration.builder()
+            .setXmppDomain(domain)
+            .setUsernameAndPassword(acc.username, acc.password)
+            .setResource("weavechat")
+            .setSecurityMode(ConnectionConfiguration.SecurityMode.required)
+            .setLanguage(Locale.US)
+            .setCompressionEnabled(true)
+            .setConnectTimeout(20000)
+            .setSendPresence(true)
+        if (port > 0) {
+            b.setHostAddressByNameOrIp(host)
+            b.setPort(port)
+        } else if (host != domain) {
+            b.setHostAddressByNameOrIp(host)
+            b.setPort(5222)
+        }
+        val c = XMPPTCPConnection(b.build())
+        c.replyTimeout = 20000
+        c.setUseStreamManagement(true)
+        return c
+    }
+
+    private fun setup(c: AbstractXMPPConnection) {
+        // 花名册
+        val roster = Roster.getInstanceFor(c)
+        roster.subscriptionMode = Roster.SubscriptionMode.accept_all
+        roster.addSubscribeListener { _, _ -> SubscribeListener.SubscribeAnswer.Approve }
+        roster.addRosterListener(object : RosterListener {
+            override fun entriesAdded(addresses: MutableCollection<Jid>) {
+                syncRoster()
+            }
+
+            override fun entriesUpdated(addresses: MutableCollection<Jid>) {
+                syncRoster()
+            }
+
+            override fun entriesDeleted(addresses: MutableCollection<Jid>) {
+                syncRoster()
+            }
+
+            override fun presenceChanged(presence: Presence) {
+                val from = presence.from ?: return
+                val peer = from.asEntityBareJidIfPossible().toString()
+                val st = if (presence.isAvailable) {
+                    if (presence.mode == Presence.Mode.away || presence.mode == Presence.Mode.xa) "away" else "online"
+                } else {
+                    "offline"
+                }
+                core.db.setPresence(acc.id, peer, st)
+                core.refreshSessions()
+            }
+        })
+        syncRoster()
+
+        // 单聊
+        val cm = ChatManager.getInstanceFor(c)
+        cm.addChatListener(object : ChatManagerListener {
+            override fun chatCreated(chat: Chat, createdLocally: Boolean) {
+                if (!createdLocally) {
+                    chat.addMessageListener { _, message -> onChatMessage(chat, message) }
+                }
+                chats[chat.participant.asEntityBareJidIfPossible().toString()] = chat
+            }
+        })
+
+        // 回执
+        val rm = DeliveryReceiptManager.getInstanceFor(c)
+        rm.autoReceiptMode = AutoReceiptMode.always
+        rm.addReceiptReceivedListener { fromJid, _, receiptId, _ ->
+            if (receiptId == null) return@addReceiptReceivedListener
+            core.db.markReadByMsgId(acc.id, receiptId)
+            core.refreshSessions()
+            core.dispatchMessages(acc.id, fromJid.asEntityBareJidIfPossible().toString())
+        }
+
+        // 多端同步
+        try {
+            CarbonManager.getInstanceFor(c).enableCarbons()
+            CarbonManager.getInstanceFor(c).addCarbonCopyReceivedListener(object : CarbonCopyReceivedListener {
+                override fun onCarbonCopyReceived(
+                    direction: CarbonExtension.Direction,
+                    carbonCopy: Message,
+                    wrappingMessage: Message
+                ) {
+                    if (carbonCopy == null) return
+                    handleAnyMessage(carbonCopy, directoryOf(carbonCopy.from))
+                }
+            })
+        } catch (_: Exception) {
+        }
+
+        PingManager.getInstanceFor(c).pingInterval = 60
+        ServiceDiscoveryManager.getInstanceFor(c).addFeature(NS_CHATSTATES)
+
+        // 自动恢复已加入的群
+        for (s in core.db.sessions(acc.id)) {
+            if (s.isGroup() && s.joined) {
+                try {
+                    joinMuc(s.peerId, false)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        core.refreshSessions()
+        core.setState(acc.id, Core.ST_ONLINE, "已连接")
+    }
+
+    private fun syncRoster() {
+        try {
+            val roster = Roster.getInstanceFor(con)
+            for (e in roster.entries) {
+                val jid = e.jid.asEntityBareJidIfPossible().toString()
+                val name = if (e.name.isNullOrEmpty()) localpart(jid) else e.name
+                val s = core.ensureSession(acc.id, jid, name, "dm")
+                if (name != s.name) {
+                    s.name = name
+                    core.db.upsertSession(s)
+                }
+                if (s.avatar.isEmpty()) {
+                    s.avatar = "vcard:$jid"
+                    core.db.upsertSession(s)
+                }
+                known[jid] = s
+            }
+            core.refreshSessions()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 对方发来的消息（包括 carbon 副本）。 */
+    private fun handleAnyMessage(m: Message?, fromBare: String?) {
+        if (m == null || fromBare == null) return
+        if (m.body == null && m.getExtension(NS_CHATSTATES) == null) return
+        val peer = fromBare
+
+        // 输入状态
+        val cs = m.getExtension(NS_CHATSTATES)
+        if (cs != null && m.body == null) {
+            core.dispatchTyping(acc.id, peer, "composing" == cs.elementName)
+            return
+        }
+
+        val body = m.body ?: return
+        if (DeliveryReceipt.NAMESPACE == (if (m.getExtension(DeliveryReceipt.NAMESPACE) == null) "" else "x")) {
+            return
+        }
+        if (core.db.exists(acc.id, stanzaId(m))) return
+
+        if (peer.equals(acc.userId, ignoreCase = true)) return
+
+        val msg = Msg()
+        msg.accountId = acc.id
+        msg.peerId = peer
+        msg.msgId = stanzaId(m)
+        msg.senderId = peer
+        msg.senderName = displayFor(peer)
+        msg.ts = System.currentTimeMillis()
+        msg.outgoing = false
+        msg.state = "ok"
+        val media = oobUrl(m)
+        if (media != null) {
+            msg.kind = if (isImage(media)) "image" else "file"
+            msg.mediaUrl = media
+            msg.body = body
+        } else if (isImage(body)) {
+            msg.kind = "image"
+            msg.mediaUrl = body.trim()
+            msg.body = body
+        } else {
+            msg.kind = "text"
+            msg.body = body
+        }
+        parseQuote(msg)
+        core.onIncoming(acc.id, peer, msg, displayFor(peer), "dm", peer != core.openPeer)
+    }
+
+    private fun oobUrl(m: Message): String? {
+        val oob: StandardExtensionElement? = m.getExtension("x", NS_OOB)
+        if (oob == null) return null
+        return oob.getFirstElement("url")?.text
+    }
+
+    /** XMPP 没有统一的引用字段，兼容其他客户端发来的 “> 引用” 文本。 */
+    private fun parseQuote(msg: Msg?) {
+        if (msg == null || !msg.body.startsWith(">")) return
+        val lines = msg.body.split("\n")
+        val q = StringBuilder()
+        var i = 0
+        while (i < lines.size && lines[i].startsWith(">")) {
+            q.append(lines[i].substring(1).trim()).append(' ')
+            i++
+        }
+        while (i < lines.size && lines[i].trim().isEmpty()) i++
+        val rest = StringBuilder()
+        while (i < lines.size) {
+            if (rest.isNotEmpty()) rest.append('\n')
+            rest.append(lines[i])
+            i++
+        }
+        if (q.isNotEmpty()) msg.replyBody = q.toString().trim()
+        if (rest.isNotEmpty()) msg.body = rest.toString()
+    }
+
+    private fun stanzaId(m: Message): String {
+        var id = m.stanzaId
+        if (id.isNullOrEmpty()) id = "x" + Math.abs(m.hashCode())
+        return id
+    }
+
+    private fun displayFor(bare: String): String {
+        val s = core.db.session(acc.id, bare)
+        if (s != null && s.name.isNotEmpty()) return s.name
+        return localpart(bare)
+    }
+
+    // ---------------------------------------------------------------- 发消息
+
+    override fun sendText(s: Session, text: String, local: Msg) {
+        io.execute {
+            try {
+                var send = text
+                if (local.replyTo.isNotEmpty()) {
+                    var prev = local.replyBody
+                    if (prev.length > 160) prev = prev.substring(0, 160) + "…"
+                    send = "> " + local.replySender + "：" + prev + "\n\n" + text
+                }
+                if (s.isGroup()) {
+                    val muc = joinMuc(s.peerId, false)
+                    val m = muc.createMessage()
+                    m.body = send
+                    m.stanzaId = local.localId
+                    muc.sendMessage(m)
+                } else {
+                    val chat = chatFor(s.peerId)
+                    val m = Message()
+                    m.type = Message.Type.chat
+                    m.body = send
+                    m.stanzaId = local.localId
+                    DeliveryReceiptManager.addDeliveryReceiptRequest(m)
+                    chat.sendMessage(m)
+                }
+                core.db.updateState(acc.id, local.localId, local.localId, "ok")
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("发送失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun sendImage(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val up = HttpFileUploadManager.getInstanceFor(con)
+                if (!up.isUploadServiceDiscovered && !up.discoverUploadService()) {
+                    throw IOException("该服务器未提供文件上传（XEP-0363）")
+                }
+                val url = up.uploadFile(file)
+                val m = Message()
+                m.type = Message.Type.chat
+                m.body = url.toString()
+                m.stanzaId = local.localId
+                val oob = StandardExtensionElement.builder("x", NS_OOB)
+                    .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
+                    .build()
+                m.addExtension(oob)
+                if (s.isGroup()) {
+                    joinMuc(s.peerId, false).sendMessage(m)
+                } else {
+                    chatFor(s.peerId).sendMessage(m)
+                }
+                core.db.updateState(acc.id, local.localId, local.localId, "ok")
+                core.db.touchSession(acc.id, s.peerId, "[图片]", local.ts, false)
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("图片发送失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun sendFile(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val up = HttpFileUploadManager.getInstanceFor(con)
+                if (!up.isUploadServiceDiscovered && !up.discoverUploadService()) {
+                    throw IOException("该服务器未提供文件上传（XEP-0363）")
+                }
+                val url = up.uploadFile(file)
+                val m = Message()
+                m.type = Message.Type.chat
+                m.body = file.name + "\n" + url
+                m.stanzaId = local.localId
+                val oob = StandardExtensionElement.builder("x", NS_OOB)
+                    .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
+                    .build()
+                m.addExtension(oob)
+                if (s.isGroup()) joinMuc(s.peerId, false).sendMessage(m)
+                else chatFor(s.peerId).sendMessage(m)
+                core.db.updateState(acc.id, local.localId, local.localId, "ok")
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("文件发送失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun sendTyping(peerId: String, typing: Boolean) {
+        if (core.db.session(acc.id, peerId) == null) return
+        io.execute {
+            try {
+                val chat = chatFor(peerId)
+                val m = Message()
+                m.type = Message.Type.chat
+                m.addExtension(
+                    StandardExtensionElement.builder(
+                        if (typing) "composing" else "active", NS_CHATSTATES
+                    ).build()
+                )
+                chat.sendMessage(m)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun markRead(s: Session, eventId: String?) {
+        // XMPP 标准里没有通用「已读」回执；XEP-0184 回执在收到消息时已自动回送
+    }
+
+    override fun loadHistory(s: Session, limit: Int) {
+        io.execute {
+            try {
+                if (s.isGroup()) return@execute
+                val mam = MamManager.getInstanceFor(con)
+                if (!mam.isSupported) return@execute
+                val jid = JidCreate.entityBareFrom(s.peerId)
+                val q = mam.queryMostRecentPage(jid, limit)
+                for (m in q.messages) {
+                    val id = stanzaId(m)
+                    if (core.db.exists(acc.id, id)) continue
+                    if (m.body == null) continue
+                    val msg = Msg()
+                    msg.accountId = acc.id
+                    msg.peerId = s.peerId
+                    msg.msgId = id
+                    msg.senderId = if (m.from == null) s.peerId
+                    else m.from.asEntityBareJidIfPossible().toString()
+                    msg.outgoing = msg.senderId.equals(acc.userId, ignoreCase = true)
+                    msg.senderName = if (msg.outgoing) acc.shortName() else displayFor(s.peerId)
+                    msg.ts = System.currentTimeMillis()
+                    val body = m.body
+                    if (isImage(body)) {
+                        msg.kind = "image"
+                        msg.mediaUrl = body.trim()
+                    } else {
+                        msg.kind = "text"
+                    }
+                    msg.body = body
+                    msg.state = "ok"
+                    core.db.insert(msg)
+                }
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun joinRoom(idOrAlias: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                var room = idOrAlias.trim()
+                if (room.startsWith("@")) {
+                    cb.onErr("请填写房间地址，如 room@conference.example.org")
+                    return@execute
+                }
+                if (!room.contains("@")) {
+                    val mucDomain = mucDomain() ?: run {
+                        cb.onErr("服务器未提供群组服务（MUC）")
+                        return@execute
+                    }
+                    room = "$room@$mucDomain"
+                }
+                joinMuc(room, true)
+                cb.onOk(room)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    private fun mucDomain(): String? {
+        try {
+            val domains = MultiUserChatManager.getInstanceFor(con).mucServiceDomains
+            if (domains.isNotEmpty()) return domains[0].toString()
+        } catch (_: Exception) {
+        }
+        var d = acc.server
+        val c = d.indexOf(':')
+        if (c > 0) d = d.substring(0, c)
+        return "conference.$d"
+    }
+
+    private fun joinMuc(room: String, force: Boolean): MultiUserChat {
+        val existing = mucs[room]
+        if (existing != null && existing.isJoined && !force) return existing
+        val jid = JidCreate.entityBareFrom(room)
+        val muc = MultiUserChatManager.getInstanceFor(con).getMultiUserChat(jid)
+        muc.addMessageListener { m ->
+            if (m.body == null) return@addMessageListener
+            val nick = if (m.from == null) "" else m.from.getResourceOrEmpty().toString()
+            val full = if (m.from == null) room else m.from.toString()
+            val self = con?.user?.toString() ?: ""
+            if (full.equals(self, ignoreCase = true)) return@addMessageListener
+            val myNick = mucNicks[room]
+            if (myNick != null && myNick == nick) return@addMessageListener
+            if (core.db.exists(acc.id, stanzaId(m))) return@addMessageListener
+            val msg = Msg()
+            msg.accountId = acc.id
+            msg.peerId = room
+            msg.msgId = stanzaId(m)
+            // 群消息必须用“具体成员”的 JID 或 room/nick 做 senderId。
+            // 不能用房间 bare JID，否则全群消息都会变成同一个发送者，头像/分组/己方判断全会串。
+            var senderId = full
+            try {
+                val ff = m.from?.asEntityFullJidIfPossible()
+                if (ff != null) {
+                    val occ = muc.getOccupant(ff)
+                    if (occ != null && occ.jid != null) senderId = occ.jid.toString()
+                }
+            } catch (_: Exception) {
+            }
+            if (senderId.equals(acc.userId, ignoreCase = true)) return@addMessageListener
+            msg.senderId = senderId
+            msg.senderName = if (nick.isEmpty()) senderId else nick
+            msg.ts = System.currentTimeMillis()
+            msg.outgoing = false
+            msg.state = "ok"
+            msg.kind = "text"
+            msg.body = m.body
+            parseQuote(msg)
+            core.onIncoming(acc.id, room, msg, roomName(room), "group", room != core.openPeer)
+        }
+        var nick = Resourcepart.from(acc.shortName().replace(Regex("[^\\w\\u4e00-\\u9fa5]"), ""))
+        if (nick.length == 0) nick = Resourcepart.from("user" + (Math.random() * 1000).toInt())
+        muc.join(nick)
+        mucs[room] = muc
+        mucNicks[room] = nick.toString()
+        core.ensureSession(acc.id, room, roomName(room), "group")
+        return muc
+    }
+
+    private fun roomName(room: String): String {
+        try {
+            val m = MultiUserChatManager.getInstanceFor(con)
+            val info = m.getRoomInfo(JidCreate.entityBareFrom(room)).name
+            if (!info.isNullOrEmpty()) return info
+        } catch (_: Exception) {
+        }
+        return localpart(room)
+    }
+
+    override fun searchPublicRooms(q: String, cb: ChatBackend.Callback<List<RoomInfo>>) {
+        io.execute {
+            try {
+                val out = ArrayList<RoomInfo>()
+                val mgr = MultiUserChatManager.getInstanceFor(con)
+                val domains = mgr.mucServiceDomains
+                if (domains.isEmpty()) {
+                    cb.onErr("该服务器没有配置群组服务")
+                    return@execute
+                }
+                val query = q.lowercase()
+                for (d in domains) {
+                    if (out.size >= 60) break
+                    try {
+                        val rooms = mgr.getRoomsHostedBy(d)
+                        for ((jidObj, hosted) in rooms) {
+                            val name = hosted.name ?: ""
+                            val jid = jidObj.toString()
+                            if (query.isNotEmpty() && !(name.lowercase().contains(query) ||
+                                        jid.lowercase().contains(query))
+                            ) continue
+                            val ri = RoomInfo()
+                            ri.id = jid
+                            ri.name = if (name.isEmpty()) localpart(jid) else name
+                            out.add(ri)
+                            if (out.size >= 60) break
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                cb.onOk(out)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun searchUsers(q: String, cb: ChatBackend.Callback<List<UserInfo>>) {
+        io.execute {
+            try {
+                val out = ArrayList<UserInfo>()
+                val usm = UserSearchManager(con)
+                var services: List<DomainBareJid> = ArrayList()
+                try {
+                    services = usm.searchServices
+                } catch (_: Exception) {
+                }
+                if (services.isEmpty()) {
+                    // 退化为本地花名册过滤
+                    for (s in core.db.sessions(acc.id)) {
+                        if (!s.isGroup() && s.name.lowercase().contains(q.lowercase())) {
+                            val u = UserInfo()
+                            u.id = s.peerId
+                            u.name = s.name
+                            u.avatar = "vcard:" + s.peerId
+                            u.friend = true
+                            out.add(u)
+                        }
+                    }
+                    cb.onOk(out)
+                    return@execute
+                }
+                val svc = services[0]
+                val form = usm.getSearchForm(svc)
+                val fill = FillableForm(form)
+                for (field in arrayOf("nick", "first", "last", "email", "search", "user")) {
+                    try {
+                        if (fill.getField(field) != null) fill.setAnswer(field, q)
+                    } catch (_: Exception) {
+                    }
+                }
+                val data = usm.getSearchResults(fill.dataFormToSubmit, svc)
+                for (row in data.rows) {
+                    val jids = row.getValues("jid")
+                    if (jids.isNullOrEmpty()) continue
+                    val u = UserInfo()
+                    u.id = jids[0].toString()
+                    val nicks = row.getValues("nick")
+                    u.name = if (nicks != null && nicks.isNotEmpty()) nicks[0].toString() else localpart(u.id)
+                    u.avatar = "vcard:" + u.id
+                    out.add(u)
+                }
+                cb.onOk(out)
+            } catch (e: Exception) {
+                cb.onErr("服务器用户搜索不可用：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun addContact(userId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val jid = JidCreate.entityBareFrom(userId.trim())
+                Roster.getInstanceFor(con).createItemAndRequestSubscription(jid, localpart(userId), null)
+                val peer = jid.toString()
+                core.ensureSession(acc.id, peer, localpart(peer), "dm")
+                // 必须回 peer id：调用方拿它开聊天，不能回一句提示语
+                cb.onOk(peer)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun removeContact(userId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val roster = Roster.getInstanceFor(con)
+                val e = roster.getEntry(JidCreate.entityBareFrom(userId))
+                if (e != null) roster.removeEntry(e)
+                cb.onOk("已删除好友")
+            } catch (ex: Exception) {
+                cb.onErr(shortMsg(ex))
+            }
+        }
+    }
+
+    override fun acceptInvite(roomId: String) {
+        io.execute {
+            try {
+                joinMuc(roomId, true)
+                core.refreshSessions()
+            } catch (e: Exception) {
+                core.toast("加入失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun leaveRoom(peerId: String) {
+        io.execute {
+            try {
+                val muc = mucs.remove(peerId)
+                if (muc != null && muc.isJoined) muc.leave()
+                core.db.deleteSession(acc.id, peerId)
+                core.refreshSessions()
+            } catch (e: Exception) {
+                core.toast("退出失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun updateProfile(displayName: String, avatar: File?, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val vm = VCardManager.getInstanceFor(con)
+                val vc = vm.loadVCard()
+                if (displayName.isNotEmpty()) vc.nickName = displayName
+                if (avatar != null && avatar.exists()) {
+                    val bytes = ByteArray(avatar.length().toInt())
+                    FileInputStream(avatar).use { input ->
+                        var off = 0
+                        while (off < bytes.size) {
+                            val n = input.read(bytes, off, bytes.size - off)
+                            if (n < 0) break
+                            off += n
+                        }
+                    }
+                    vc.setAvatar(bytes, "image/jpeg")
+                }
+                vm.saveVCard(vc)
+                if (displayName.isNotEmpty()) acc.displayName = displayName
+                core.accounts.save(acc)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun members(peerId: String, cb: ChatBackend.Callback<List<UserInfo>>) {
+        io.execute {
+            try {
+                val out = ArrayList<UserInfo>()
+                val muc = mucs[peerId]
+                if (muc != null && muc.isJoined) {
+                    for (full in muc.occupants) {
+                        val o = muc.getOccupant(full)
+                        val u = UserInfo()
+                        u.id = if (o == null || o.jid == null) full.toString() else o.jid.toString()
+                        val nick = if (o == null || o.nick == null) full.getResourceOrEmpty().toString() else o.nick.toString()
+                        u.name = nick
+                        u.avatar = "vcard:" + u.id
+                        if (o != null) {
+                            val af = o.affiliation
+                            val role = o.role
+                            u.admin = af == MUCAffiliation.owner ||
+                                af == MUCAffiliation.admin ||
+                                role == MUCRole.moderator
+                            u.creator = af == MUCAffiliation.owner
+                        }
+                        out.add(u)
+                    }
+                } else {
+                    val u = UserInfo()
+                    u.id = acc.userId
+                    u.name = acc.shortName()
+                    out.add(u)
+                    val p = UserInfo()
+                    p.id = peerId
+                    p.name = displayFor(peerId)
+                    p.avatar = "vcard:$peerId"
+                    out.add(p)
+                }
+                cb.onOk(out)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun deleteMessage(s: Session, m: Msg) {
+        core.db.deleteMessage(acc.id, m.id)
+        core.dispatchMessages(acc.id, s.peerId)
+        core.toast("XMPP 不支持服务器撤回，已从本机删除")
+    }
+
+    override fun openMedia(url: String): InputStream {
+        if (url.isEmpty()) throw IOException("空地址")
+        if (url.startsWith("vcard:")) {
+            val jid = url.substring(6)
+            val vc = VCardManager.getInstanceFor(con).loadVCard(JidCreate.entityBareFrom(jid))
+            val av = vc?.avatar
+            if (av == null || av.isEmpty()) throw IOException("无头像")
+            return ByteArrayInputStream(av)
+        }
+        val req = Request.Builder().url(url).build()
+        val resp = http.newCall(req).execute()
+        if (!resp.isSuccessful) {
+            resp.close()
+            throw IOException("下载失败 " + resp.code)
+        }
+        val b = resp.body ?: throw IOException("空响应")
+        return b.byteStream()
+    }
+
+    override fun capabilityNote(): String =
+        "XMPP：单聊/群聊、图片、输入状态、送达回执、MAM 历史、花名册、用户搜索、HTTP 上传。" +
+            "服务端需支持 TLS；已读回执与语音视频通话需服务端额外支持。"
+
+    // ---------------------------------------------------------------- 工具
+
+    private fun chatFor(peer: String): Chat {
+        val c = chats[peer]
+        if (c != null) return c
+        val cm = ChatManager.getInstanceFor(con)
+        val created = cm.createChat(JidCreate.entityBareFrom(peer))
+        created.addMessageListener { _, message -> onChatMessage(created, message) }
+        chats[peer] = created
+        return created
+    }
+
+    private fun onChatMessage(chat: Chat, message: Message) {
+        if (message.body == null) {
+            val cs = message.getExtension(NS_CHATSTATES)
+            if (cs != null) {
+                val peer = chat.participant.asEntityBareJidIfPossible().toString()
+                core.dispatchTyping(acc.id, peer, "composing" == cs.elementName)
+            }
+            return
+        }
+        val from = if (message.from == null) chat.participant.toString()
+        else message.from.asEntityBareJidIfPossible().toString()
+        handleAnyMessage(message, from)
+    }
+
+    private fun directoryOf(jid: Jid?): String? {
+        if (jid == null) return null
+        return jid.asEntityBareJidIfPossible().toString()
+    }
+
+    companion object {
+        private const val NS_CHATSTATES = "http://jabber.org/protocol/chatstates"
+        private const val NS_OOB = "jabber:x:oob"
+
+        private fun isImage(s: String?): Boolean {
+            if (s == null) return false
+            var t = s.trim().lowercase()
+            val q = t.indexOf('?')
+            if (q > 0) t = t.substring(0, q)
+            return t.startsWith("http") && (t.endsWith(".jpg") || t.endsWith(".jpeg") || t.endsWith(".png") ||
+                t.endsWith(".gif") || t.endsWith(".webp") || t.endsWith(".bmp") || t.endsWith(".heic"))
+        }
+
+        private fun localpart(jid: String?): String {
+            if (jid == null) return ""
+            val at = jid.indexOf('@')
+            var s = if (at > 0) jid.substring(0, at) else jid
+            val slash = s.indexOf('/')
+            return if (slash > 0) s.substring(0, slash) else s
+        }
+
+        private fun shortMsg(e: Exception): String {
+            var m = e.message
+            if (m == null) m = e.javaClass.simpleName
+            return if (m.length > 140) m.substring(0, 140) else m
+        }
+
+        // ---------------------------------------------------------------- 静态：登录/注册
+
+        /**
+         * 统一连接参数。Smack 4.4.8 默认把系统 Locale 塞进 xml:lang，中文 ROM 会变成
+         * zh_CN_#Hans 这种非法标签，Prosody 直接回 invalid-xml。这里固定 en-US。
+         */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun builder(
+            domain: String,
+            username: String,
+            password: String,
+            resource: String
+        ): XMPPTCPConnectionConfiguration.Builder {
+            return XMPPTCPConnectionConfiguration.builder()
+                .setXmppDomain(domain)
+                .setUsernameAndPassword(username, password)
+                .setResource(resource)
+                .setSecurityMode(ConnectionConfiguration.SecurityMode.required)
+                .setLanguage(Locale.US)
+                .setConnectTimeout(20000)
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun login(server: String, user: String, password: String): Account {
+            val host = server.trim()
+            var username = user.trim()
+            var domain = host
+            var port = -1
+            if (host.contains(":")) {
+                val p = host.split(":")
+                domain = p[0]
+                try {
+                    port = p[1].toInt()
+                } catch (_: Exception) {
+                }
+            }
+            if (username.contains("@")) {
+                domain = username.substring(username.indexOf('@') + 1)
+                username = username.substring(0, username.indexOf('@'))
+            }
+            val b = builder(domain, username, password, "weavechat-login")
+            if (port > 0) {
+                b.setHostAddressByNameOrIp(host.split(":")[0])
+                b.setPort(port)
+            }
+            val c = XMPPTCPConnection(b.build())
+            c.replyTimeout = 20000
+            c.connect()
+            c.login()
+            val a = Account()
+            a.protocol = Account.P_XMPP
+            a.server = host
+            a.username = username
+            a.userId = c.user.asEntityBareJidString()
+            a.password = password
+            a.displayName = username
+            a.id = "xm_" + System.currentTimeMillis()
+            try {
+                val vc = VCardManager.getInstanceFor(c).loadVCard()
+                if (vc != null) {
+                    val nick = vc.nickName
+                    if (!nick.isNullOrEmpty()) a.displayName = nick
+                }
+            } catch (_: Exception) {
+            }
+            c.disconnect()
+            return a
+        }
+
+        /** 客户端内注册（XEP-0077）。服务器关掉这个能力时会抛异常，交给界面引导去网页。 */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun register(server: String, user: String, password: String): Account {
+            val host = server.trim()
+            var username = user.trim()
+            var domain = host
+            var port = -1
+            if (host.contains(":")) {
+                val p = host.split(":")
+                domain = p[0]
+                try {
+                    port = p[1].toInt()
+                } catch (_: Exception) {
+                }
+            }
+            if (username.contains("@")) {
+                domain = username.substring(username.indexOf('@') + 1)
+                username = username.substring(0, username.indexOf('@'))
+            }
+            val b = builder(domain, username, password, "weavechat-register")
+            if (port > 0) {
+                b.setHostAddressByNameOrIp(host.split(":")[0])
+                b.setPort(port)
+            }
+            val c = XMPPTCPConnection(b.build())
+            c.replyTimeout = 20000
+            c.connect()
+            try {
+                val am = AccountManager.getInstance(c)
+                try {
+                    am.sensitiveOperationOverInsecureConnection(true)
+                } catch (_: Exception) {
+                }
+                if (!am.supportsAccountCreation()) {
+                    throw IOException("服务器不允许客户端注册（service-unavailable）")
+                }
+                am.createAccount(Localpart.from(username), password)
+            } finally {
+                try {
+                    c.disconnect()
+                } catch (_: Exception) {
+                }
+            }
+            return login(server, user, password)
+        }
+
+        /** 常见 XMPP 服务器的网页注册入口。 */
+        @JvmStatic
+        fun webRegisterUrl(server: String): String {
+            var host = server.trim()
+            val c = host.indexOf(':')
+            if (c > 0) host = host.substring(0, c)
+            if (host.contains("@")) host = host.substring(host.indexOf('@') + 1)
+            // 这些域名有官方网页注册
+            if (host.endsWith("jabber.org")) return "https://register.jabber.org/"
+            if (host.contains("xmpp.jp")) return "https://www.xmpp.jp/register"
+            return "https://$host/register"
+        }
+    }
+}

@@ -1,0 +1,1813 @@
+package com.luogen.weavechat.proto
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.Msg
+import com.luogen.weavechat.core.RoomInfo
+import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.core.UserInfo
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.Collections
+import java.util.LinkedHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Matrix 客户端：直接走 Client-Server API（/_matrix/client/v3）。
+ * 长轮询 /sync 保持在线；支持文字、图片、已读回执、输入状态、在线状态、公开房间与用户搜索。
+ */
+class MatrixBackend(
+    private val app: Context,
+    private val core: Core,
+    private val acc: Account
+) : ChatBackend {
+
+    private val io: ExecutorService = Executors.newFixedThreadPool(2)
+
+    @Volatile
+    private var crypto: MatrixCrypto? = null
+    @Volatile
+    private var cryptoError: String = ""
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+    private val syncHttp = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+    private val mediaHttp = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    private var running = false
+    private var syncThread: Thread? = null
+    private var since: String = ""
+    private var nextBatchSaved: String = ""
+
+    private val encryptedRooms: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    /** roomId -> (userId -> [displayName, avatarUrl]) */
+    private val members = HashMap<String, MutableMap<String, Array<String>>>()
+    private val roomNames = HashMap<String, String>()
+    /** roomId -> 往前翻页的 end token；拿到空 token 表示到底了 */
+    private val historyEnd = HashMap<String, String>()
+    private val roomAvatars = HashMap<String, String>()
+    private val roomTopics = HashMap<String, String>()
+    private val eventTs: MutableMap<String, Long> = object : LinkedHashMap<String, Long>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 600
+    }
+
+    init {
+        since = if (acc.extra.startsWith("since:")) acc.extra.substring(6) else ""
+    }
+
+    fun baseUrl(): String {
+        var s = acc.server?.trim() ?: ""
+        if (s.isEmpty()) s = hostOf(acc.userId)
+        if (!s.startsWith("http")) {
+            s = "https://" + s
+        }
+        while (s.endsWith("/")) s = s.substring(0, s.length - 1)
+        return s
+    }
+
+    // ---------------------------------------------------------------- 连接
+
+    override fun connect() {
+        if (running) return
+        running = true
+        core.setState(acc.id, Core.ST_CONNECTING, "正在连接 Matrix…")
+        syncThread = Thread({ syncLoop() }, "matrix-sync-" + acc.host())
+        syncThread?.start()
+    }
+
+    override fun disconnect() {
+        running = false
+        syncThread?.interrupt()
+        core.setState(acc.id, Core.ST_OFFLINE, "已断开")
+    }
+
+    override fun logout() {
+        running = false
+        syncThread?.interrupt()
+        io.execute {
+            try {
+                call("POST", arrayOf("logout"), JSONObject(), true)
+            } catch (_: Exception) {
+            }
+        }
+        core.setState(acc.id, Core.ST_OFFLINE, "已退出登录")
+    }
+
+    override fun isConnected(): Boolean = running && core.stateOf(acc.id) == Core.ST_ONLINE
+
+    private fun syncLoop() {
+        var backoff = 1
+        var failures = 0
+        while (running) {
+            try {
+                // 加密初始化失败不能把普通消息同步一起拖死：先照常 sync，
+                // 把错误显示在界面上，用户至少还能收发未加密房间。
+                try {
+                    ensureCrypto()
+                } catch (ce: Exception) {
+                    cryptoError = ce.message ?: ce.toString()
+                }
+                // 不再订阅 presence：之前每来一个 presence 事件都会全表扫会话并逐条写库，
+                // 多账号/大房间时会把 CPU 和 SQLite 占满，表现就是整个 App 点一下卡 2–3 秒。
+                val filter = "{\"room\":{\"timeline\":{\"limit\":30},\"state\":{\"lazy_load_members\":true}," +
+                    "\"ephemeral\":{\"limit\":50}}}"
+                val ub = (baseUrl() + "/_matrix/client/v3/sync").toHttpUrlOrNull()!!.newBuilder()
+                    .addQueryParameter("timeout", "30000")
+                    .addQueryParameter("set_presence", "online")
+                    .addQueryParameter("filter", filter)
+                if (since.isNotEmpty()) ub.addQueryParameter("since", since)
+                val req = Request.Builder().url(ub.build()).get()
+                    .header("Authorization", "Bearer " + token()).build()
+                val resp = syncHttp.newCall(req).execute()
+                val body = resp.body?.string() ?: ""
+                if (resp.code == 401) {
+                    running = false
+                    core.setState(acc.id, Core.ST_ERROR, "登录已失效，请重新登录")
+                    break
+                }
+                if (!resp.isSuccessful) throw IOException("sync http " + resp.code)
+                core.setState(acc.id, Core.ST_ONLINE, "已连接")
+                backoff = 1
+                failures = 0
+                val json = JSONObject(body)
+                try {
+                    ensureCrypto()
+                    crypto?.receiveSync(json)
+                } catch (ce: Exception) {
+                    cryptoError = ce.message ?: ce.toString()
+                }
+                val nb = json.optString("next_batch", "")
+                if (nb.isNotEmpty() && nb != since) {
+                    since = nb
+                    saveSince(nb)
+                }
+                try {
+                    handleSync(json)
+                } catch (he: Exception) {
+                    // 单个房间/单条事件解析失败，不能把整条连接判死
+                    core.toast("同步中有数据没处理成功：" + msg(he))
+                }
+            } catch (e: Exception) {
+                if (!running) break
+                failures++
+                // 长轮询被服务器/网络掐断很常见，前两次保持“在线”静默重试，
+                // 连续三次失败才显示“重连中”，避免状态在在线/连接中之间跳。
+                if (failures >= 3) {
+                    core.setState(acc.id, Core.ST_CONNECTING, "网络波动，重连中…")
+                }
+                try {
+                    Thread.sleep(if (failures >= 3) minOf(30000, 1000L * backoff) else 600L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                backoff = minOf(backoff * 2, 30)
+            }
+        }
+    }
+
+    /** OAuth 令牌默认只有几分钟，快过期时先续一次再发请求 */
+    private fun token(): String {
+        val before = acc.token
+        val now = OAuth.token(acc)
+        if (now != null && now != before) {
+            try {
+                core.accounts.save(acc)
+            } catch (_: Exception) {
+            }
+        }
+        return now ?: ""
+    }
+
+    private fun saveSince(token: String) {
+        if (token == nextBatchSaved) return
+        nextBatchSaved = token
+        acc.extra = "since:" + token
+        core.accounts.save(acc)
+    }
+
+    private fun handleSync(json: JSONObject) {
+        val rooms = json.optJSONObject("rooms")
+        val presence = json.optJSONArray("presence")
+        if (presence != null && presence.length() > 0) {
+            // 服务端如果仍然塞 presence，只做一次会话表扫描，最后统一刷新一次；
+            // 绝不能每个事件都 sessions() + 逐条 UPDATE + refreshSessions()。
+            val byUser = HashMap<String, String>()
+            for (i in 0 until presence.length()) {
+                val ev = presence.optJSONObject(i) ?: continue
+                val p = ev.optString("presence")
+                byUser[ev.optString("sender")] =
+                    if ("online" == p) "online" else (if ("unavailable" == p) "away" else "offline")
+            }
+            if (byUser.isNotEmpty()) {
+                var changed = false
+                for (s in core.db.sessions(acc.id)) {
+                    for ((uid, value) in byUser) {
+                        if (isPeerUser(s, uid) && value != s.presence) {
+                            core.db.setPresence(acc.id, s.peerId, value)
+                            changed = true
+                        }
+                    }
+                }
+                if (changed) core.refreshSessions()
+            }
+        }
+        if (rooms == null) return
+        val join = rooms.optJSONObject("join")
+        if (join != null) {
+            for (roomId in keys(join)) {
+                try {
+                    handleRoom(roomId, join.optJSONObject(roomId))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val invite = rooms.optJSONObject("invite")
+        if (invite != null) {
+            for (roomId in keys(invite)) {
+                val r = invite.optJSONObject(roomId)
+                val s = core.ensureSession(acc.id, roomId, "邀请：" + shortId(roomId), "group")
+                s.joined = false
+                val invEvents = r?.optJSONArray("invite_state")
+                applyStateEvents(roomId, invEvents, s)
+                s.joined = false
+                s.name = if (roomNames.containsKey(roomId) && roomNames[roomId]!!.isNotEmpty()) {
+                    roomNames[roomId]!!
+                } else {
+                    s.name
+                }
+                s.avatar = roomAvatars[roomId] ?: ""
+                core.db.upsertSession(s)
+                core.refreshSessions()
+            }
+        }
+        val leave = rooms.optJSONObject("leave")
+        if (leave != null) {
+            for (roomId in keys(leave)) {
+                val s = core.db.session(acc.id, roomId)
+                if (s != null) {
+                    s.joined = false
+                    core.db.upsertSession(s)
+                }
+            }
+            core.refreshSessions()
+        }
+    }
+
+    private fun handleRoom(roomId: String, room: JSONObject?) {
+        if (room == null) return
+        val state = room.optJSONObject("state")
+        applyStateEvents(roomId, state?.optJSONArray("events"), null)
+
+        val s = core.ensureSession(acc.id, roomId, displayName(roomId), kindOf(roomId))
+        var changed = false
+        val name = displayName(roomId)
+        if (name != s.name) {
+            s.name = name
+            changed = true
+        }
+        val av = avatarOf(roomId)
+        if (av != null && av != s.avatar) {
+            s.avatar = av
+            changed = true
+        }
+        val kind = kindOf(roomId)
+        if (kind != s.kind) {
+            s.kind = kind
+            changed = true
+        }
+        if (!s.joined) {
+            s.joined = true
+            changed = true
+        }
+        if (changed) core.db.upsertSession(s)
+        rememberDmPeer(roomId)
+
+        val timeline = room.optJSONObject("timeline")
+        val events = timeline?.optJSONArray("events")
+        if (events != null) applyTimeline(roomId, events)
+
+        val unread = room.optJSONObject("unread_notifications")
+        if (unread != null && unread.optInt("notification_count") > 0 && roomId != core.openPeer) {
+            // 只做提醒，实际未读数由逐条消息累加，避免与本地已读冲突
+        }
+
+        val ephemeral = room.optJSONObject("ephemeral")
+        val eph = ephemeral?.optJSONArray("events")
+        if (eph != null) {
+            for (i in 0 until eph.length()) {
+                val ev = eph.optJSONObject(i) ?: continue
+                val type = ev.optString("type")
+                val content = ev.optJSONObject("content") ?: continue
+                if ("m.typing" == type) {
+                    val ids = content.optJSONArray("user_ids")
+                    val users = ArrayList<String>()
+                    if (ids != null) {
+                        for (k in 0 until ids.length()) {
+                            val uid = ids.optString(k)
+                            if (acc.userId != uid) users.add(uid)
+                        }
+                    }
+                    core.dispatchTyping(acc.id, roomId, users.isNotEmpty())
+                    core.dispatchTypingUsers(acc.id, roomId, users)
+                } else if ("m.receipt" == type) {
+                    var receiptChanged = false
+                    for (eid in keys(content)) {
+                        val read = content.optJSONObject(eid) ?: continue
+                        val mr = read.optJSONObject("m.read") ?: continue
+                        for (uid in keys(mr)) {
+                            if (acc.userId == uid) continue
+                            val ts = eventTs[roomId + "|" + eid]
+                            val whenTs = ts ?: System.currentTimeMillis()
+                            core.db.addReadReceipt(acc.id, roomId, eid, uid, whenTs)
+                            core.db.markReadByMsgId(acc.id, eid)
+                            if (ts != null) core.db.setPeerReadTs(acc.id, roomId, ts)
+                            receiptChanged = true
+                        }
+                    }
+                    if (receiptChanged) core.dispatchMessages(acc.id, roomId)
+                }
+            }
+        }
+    }
+
+    private fun applyStateEvents(roomId: String, events: JSONArray?, session: Session?) {
+        if (events != null && containsEncryption(events)) encryptedRooms.add(roomId)
+        if (events == null) return
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val type = ev.optString("type")
+            val content = ev.optJSONObject("content") ?: continue
+            when (type) {
+                "m.room.name" -> roomNames[roomId] = content.optString("name")
+                "m.room.avatar" -> roomAvatars[roomId] = content.optString("url")
+                "m.room.topic" -> roomTopics[roomId] = content.optString("topic")
+                "m.room.member" -> {
+                    val uid = ev.optString("state_key")
+                    if ("join" == content.optString("membership")) {
+                        memberMap(roomId)[uid] = arrayOf(
+                            content.optString("displayname", localpart(uid)),
+                            content.optString("avatar_url", "")
+                        )
+                    } else {
+                        memberMap(roomId).remove(uid)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 把 Matrix 的各种 msgtype 落到本地消息模型上；加密附件把密钥拼进 mediaUrl 供下载时解密。 */
+    private fun isRenderable(type: String): Boolean =
+        "m.room.message" == type || "m.room.encrypted" == type ||
+            "m.sticker" == type ||
+            "m.poll.start" == type || "org.matrix.msc3381.poll.start" == type ||
+            "m.poll.response" == type || "org.matrix.msc3381.poll.response" == type
+
+    /** 投票：把问题、选项和已选项落成可读文本，先保证任何客户端发的投票都能看见。 */
+    private fun fillPoll(m: Msg, type: String, c: JSONObject) {
+        val sb = StringBuilder()
+        if (type.contains("poll.response")) {
+            val ans = c.optJSONArray("answers")
+            sb.append("📊 投票回应")
+            if (ans != null && ans.length() > 0) {
+                sb.append("：")
+                for (i in 0 until ans.length()) {
+                    if (i > 0) sb.append("、")
+                    sb.append(ans.optString(i))
+                }
+            }
+        } else {
+            var q = textOf(c.opt("question"))
+            if (q.isEmpty()) q = c.optString("body")
+            sb.append("📊 投票：").append(q)
+            val answers = c.optJSONArray("answers")
+            if (answers != null) {
+                for (i in 0 until answers.length()) {
+                    val a = answers.optJSONObject(i) ?: continue
+                    var t = textOf(a.opt("text"))
+                    if (t.isEmpty()) t = a.optString("org.matrix.msc1767.text", a.optString("body", a.optString("id")))
+                    sb.append("\n").append(i + 1).append(". ").append(t)
+                }
+            }
+        }
+        m.kind = "notice"
+        m.body = sb.toString()
+    }
+
+    private fun fillFromContent(m: Msg, msgtype: String, c: JSONObject, senderName: String) {
+        val body = c.optString("body")
+        val info = c.optJSONObject("info")
+        val file = c.optJSONObject("file")
+        var url = c.optString("url")
+        var key = ""
+        var iv = ""
+        var sha = ""
+        if (file != null) {
+            if (url.isEmpty()) url = file.optString("url")
+            val k = file.optJSONObject("key")
+            if (k != null) key = k.optString("k")
+            iv = file.optString("iv")
+            val h = file.optJSONObject("hashes")
+            if (h != null) sha = h.optString("sha256")
+        }
+        if (key.isNotEmpty() && iv.isNotEmpty()) {
+            url = "$url|k=$key|iv=$iv|sha=$sha"
+        }
+        m.mediaUrl = url
+        m.mediaSize = info?.optLong("size") ?: 0
+        when (msgtype) {
+            "m.image" -> {
+                m.kind = "image"
+                m.body = body
+            }
+            "m.file" -> {
+                m.kind = "file"
+                m.body = body
+            }
+            "m.audio" -> {
+                m.kind = "file"
+                m.body = "🎵 $body"
+            }
+            "m.video" -> {
+                m.kind = "file"
+                m.body = "🎬 $body"
+            }
+            "m.location" -> {
+                m.kind = "text"
+                m.body = "📍 " + c.optString("geo_uri", body)
+            }
+            "m.emote" -> {
+                m.kind = "text"
+                m.body = "* $senderName $body"
+            }
+            "m.notice" -> {
+                m.kind = "notice"
+                m.body = body
+            }
+            else -> {
+                m.kind = "text"
+                m.body = if (body.isEmpty()) "[$msgtype]" else body
+            }
+        }
+        val rel = c.optJSONObject("m.relates_to")
+        val inReply = rel?.optJSONObject("m.in_reply_to")
+        if (inReply != null) {
+            m.replyTo = inReply.optString("event_id")
+            var raw = m.body
+            var quote = ""
+            if (raw.startsWith(">")) {
+                val lines = raw.split("\n")
+                val q = StringBuilder()
+                var i = 0
+                while (i < lines.size && lines[i].startsWith(">")) {
+                    q.append(lines[i].substring(1).trim()).append(' ')
+                    i++
+                }
+                while (i < lines.size && lines[i].trim().isEmpty()) i++
+                val rest = StringBuilder()
+                while (i < lines.size) {
+                    if (rest.isNotEmpty()) rest.append('\n')
+                    rest.append(lines[i])
+                    i++
+                }
+                quote = q.toString().trim()
+                if (rest.isNotEmpty()) raw = rest.toString()
+            }
+            if (quote.isNotEmpty()) {
+                val lt = quote.indexOf('<')
+                val gt = quote.indexOf('>', lt + 1)
+                if (lt >= 0 && gt > lt) {
+                    m.replySender = quote.substring(lt + 1, gt)
+                    quote = quote.substring(gt + 1).trim()
+                }
+                m.replyBody = quote
+            }
+            m.body = raw
+        }
+    }
+
+    private fun applyTimeline(roomId: String, events: JSONArray) {
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            var type = ev.optString("type")
+            val sender = ev.optString("sender")
+            val eid = ev.optString("event_id")
+            val ts = ev.optLong("origin_server_ts", System.currentTimeMillis())
+            var content = ev.optJSONObject("content")
+            val wasEncrypted = "m.room.encrypted" == type
+            var clear: JSONObject? = null
+            if (wasEncrypted) {
+                if (crypto != null) clear = crypto?.decrypt(ev, roomId)
+                if (clear != null) {
+                    type = clear.optString("type")
+                    content = clear.optJSONObject("content")
+                }
+                if (content == null) continue
+            }
+            if (content == null) continue
+
+            if ("m.room.member" == type) {
+                applyStateEvents(roomId, JSONArray().put(ev), null)
+                continue
+            }
+            if ("m.room.redaction" == type) {
+                core.db.markRedacted(acc.id, content.optString("redacts"))
+                core.dispatchMessages(acc.id, roomId)
+                continue
+            }
+            if (!isRenderable(type)) continue
+            if (sender == acc.userId) {
+                eventTs[roomId + "|" + eid] = ts
+                continue   // 自己发的消息已本地入库
+            }
+            if (core.db.exists(acc.id, eid)) continue
+
+            val m = Msg()
+            m.accountId = acc.id
+            m.peerId = roomId
+            m.msgId = eid
+            m.senderId = sender
+            m.senderName = senderName(roomId, sender)
+            m.ts = ts
+            m.outgoing = false
+            m.state = "ok"
+            if (wasEncrypted && clear == null) {
+                m.kind = "notice"
+                m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
+            } else if (type.contains("poll.")) {
+                fillPoll(m, type, content)
+            } else if ("m.sticker" == type) {
+                fillFromContent(m, "m.image", content, m.senderName)
+                if (m.body.isEmpty()) m.body = "贴纸"
+            } else {
+                fillFromContent(m, content.optString("msgtype"), content, m.senderName)
+            }
+            val display = displayName(roomId)
+            val kind = kindOf(roomId)
+            core.onIncoming(acc.id, roomId, m, display, kind, roomId != core.openPeer)
+        }
+        core.refreshSessions()
+    }
+
+    private fun memberMap(roomId: String): MutableMap<String, Array<String>> {
+        return members.getOrPut(roomId) { HashMap() }
+    }
+
+    private fun isPeerUser(s: Session, uid: String): Boolean {
+        val m = members[s.peerId]
+        return m != null && m.containsKey(uid)
+    }
+
+    private fun kindOf(roomId: String): String {
+        val m = members[roomId] ?: return "dm"
+        if (m.size > 2) return "group"
+        val name = roomNames[roomId]
+        return if (name != null && name.isNotEmpty()) "group" else (if (m.size <= 2) "dm" else "group")
+    }
+
+    /** 私聊房间里的对方用户 ID；群聊/找不到返回 null。 */
+    private fun dmPeer(roomId: String): String? {
+        val m = members[roomId]
+        if (m == null || m.size > 2) return null
+        for (uid in m.keys) {
+            if (uid != acc.userId) return uid
+        }
+        return null
+    }
+
+    private fun rememberDmPeer(roomId: String) {
+        val peer = dmPeer(roomId)
+        if (peer.isNullOrEmpty()) return
+        val s = core.db.session(acc.id, roomId)
+        if (s == null || s.isGroup()) return
+        val tag = "peer:$peer"
+        if (!s.extra.contains(tag)) {
+            s.extra = if (s.extra.isEmpty()) tag else s.extra + "," + tag
+            core.db.upsertSession(s)
+        }
+    }
+
+    private fun displayName(roomId: String): String {
+        val name = roomNames[roomId]
+        if (!name.isNullOrEmpty()) return name
+        val m = members[roomId]
+        if (m != null) {
+            for ((uid, v) in m) {
+                if (uid != acc.userId) {
+                    val n = v[0]
+                    if (n.isNotEmpty()) return n
+                    return localpart(uid)
+                }
+            }
+        }
+        return shortId(roomId)
+    }
+
+    private fun avatarOf(roomId: String): String {
+        val av = roomAvatars[roomId]
+        if (!av.isNullOrEmpty()) return av
+        val m = members[roomId]
+        if (m != null) {
+            for ((uid, v) in m) {
+                if (uid != acc.userId && v[1].isNotEmpty()) {
+                    return v[1]
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun senderName(roomId: String, userId: String): String {
+        val m = members[roomId]
+        if (m != null) {
+            val v = m[userId]
+            if (v != null && v[0].isNotEmpty()) return v[0]
+        }
+        return localpart(userId)
+    }
+
+    // ---------------------------------------------------------------- 发送
+
+    /** 加密房间：先用 Olm/Megolm 加密 content，再以 m.room.encrypted 发送；普通房间原样发。 */
+    private fun sendRoomContent(s: Session, content: JSONObject, local: Msg, msgtype: String) {
+        var type = "m.room.message"
+        var out = content
+        if (isEncryptedRoom(s.peerId)) {
+            val c = crypto ?: throw IOException("加密还没准备好，请等连接完成后重试")
+            out = c.encryptForRoom(s.peerId, content)
+            type = "m.room.encrypted"
+        }
+        val path = "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/send/" + enc(type) + "/" + enc(local.localId)
+        val r = raw("PUT", path, out)
+        val eid = r.optString("event_id")
+        core.db.updateState(acc.id, local.localId, eid, "ok")
+        eventTs[s.peerId + "|" + eid] = local.ts
+        // 同步把会话预览换成本地明文，别让列表显示密文
+        core.db.touchSession(acc.id, s.peerId, previewFor(msgtype, content), local.ts, false)
+        core.dispatchMessages(acc.id, s.peerId)
+    }
+
+    fun isEncryptedRoom(roomId: String): Boolean {
+        if (encryptedRooms.contains(roomId)) return true
+        val s = core.db.session(acc.id, roomId)
+        return s != null && s.extra.contains("e2ee")
+    }
+
+    override fun sendText(s: Session, text: String, local: Msg) {
+        io.execute {
+            try {
+                val body = JSONObject()
+                body.put("msgtype", "m.text")
+                var sendBody = text
+                if (local.replyTo.isNotEmpty()) {
+                    val who = local.replySender
+                    var prev = local.replyBody
+                    if (prev.length > 160) prev = prev.substring(0, 160) + "…"
+                    sendBody = "> <" + who + "> " + prev.replace("\n", "\n> ") + "\n\n" + text
+                    val rel = JSONObject()
+                    val inReply = JSONObject()
+                    inReply.put("event_id", local.replyTo)
+                    rel.put("m.in_reply_to", inReply)
+                    body.put("m.relates_to", rel)
+                }
+                body.put("body", sendBody)
+                sendRoomContent(s, body, local, "m.text")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("发送失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun sendImage(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val bytes = readAll(file)
+                var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
+                if (mime == null || !mime.startsWith("image/")) mime = "image/jpeg"
+                val o = BitmapFactory.Options()
+                o.inJustDecodeBounds = true
+                BitmapFactory.decodeFile(file.absolutePath, o)
+                val info = JSONObject()
+                info.put("mimetype", mime)
+                info.put("size", bytes.size)
+                if (o.outWidth > 0) {
+                    info.put("w", o.outWidth)
+                    info.put("h", o.outHeight)
+                }
+                val body = JSONObject()
+                body.put("msgtype", "m.image")
+                body.put("body", file.name)
+                body.put("info", info)
+                val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
+                if (isEncryptedRoom(s.peerId)) {
+                    // 加密房间：附件本体也用 AES-CTR 加密后再上传，密钥随事件一起被 Megolm 加密
+                    val key = ByteArray(32)
+                    val iv = ByteArray(16)
+                    SecureRandom().nextBytes(key)
+                    SecureRandom().nextBytes(iv)
+                    val cipher = aesCtr(bytes, key, iv, Cipher.ENCRYPT_MODE)
+                    val up = rawUpload(upload, cipher, "application/octet-stream").optString("content_uri")
+                    val f = JSONObject()
+                    f.put("url", up)
+                    f.put("v", "v2")
+                    f.put("iv", b64(iv))
+                    val k = JSONObject()
+                    k.put("alg", "AES-CTR")
+                    k.put("kty", "oct")
+                    k.put("key_ops", JSONArray().put("encrypt").put("decrypt"))
+                    k.put("k", b64u(key))
+                    k.put("ext", true)
+                    f.put("key", k)
+                    val h = JSONObject()
+                    h.put("sha256", b64(MessageDigest.getInstance("SHA-256").digest(bytes)))
+                    f.put("hashes", h)
+                    body.put("file", f)
+                } else {
+                    val mxc = rawUpload(upload, bytes, mime).optString("content_uri")
+                    body.put("url", mxc)
+                }
+                sendRoomContent(s, body, local, "m.image")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("图片发送失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun sendFile(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val bytes = readAll(file)
+                var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
+                if (mime == null) mime = "application/octet-stream"
+                val info = JSONObject()
+                info.put("mimetype", mime)
+                info.put("size", bytes.size)
+                val body = JSONObject()
+                body.put("msgtype", "m.file")
+                body.put("body", file.name)
+                body.put("info", info)
+                val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
+                if (isEncryptedRoom(s.peerId)) {
+                    val key = ByteArray(32)
+                    val iv = ByteArray(16)
+                    SecureRandom().nextBytes(key)
+                    SecureRandom().nextBytes(iv)
+                    val cipher = aesCtr(bytes, key, iv, Cipher.ENCRYPT_MODE)
+                    val up = rawUpload(upload, cipher, "application/octet-stream").optString("content_uri")
+                    body.put("file", fileObj(up, bytes, key, iv))
+                } else {
+                    val mxc = rawUpload(upload, bytes, mime).optString("content_uri")
+                    body.put("url", mxc)
+                }
+                sendRoomContent(s, body, local, "m.file")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("文件发送失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun sendTyping(peerId: String, typing: Boolean) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                b.put("typing", typing)
+                b.put("timeout", 10000)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(peerId) + "/typing/" + enc(acc.userId), b)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun markRead(s: Session, eventId: String?) {
+        if (!core.accounts.sendReadReceipts()) return
+        io.execute {
+            try {
+                var eid = eventId
+                if (eid.isNullOrEmpty()) {
+                    val last = core.db.lastMessage(acc.id, s.peerId)
+                    if (last == null || last.msgId.isEmpty()) return@execute
+                    eid = last.msgId
+                }
+                val path = "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/receipt/m.read/" + enc(eid)
+                raw("POST", path, JSONObject())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun deleteMessage(s: Session, m: Msg) {
+        io.execute {
+            try {
+                val eid = m.msgId
+                if (eid.isEmpty()) {
+                    core.db.deleteMessage(acc.id, m.id)
+                    core.dispatchMessages(acc.id, s.peerId)
+                    return@execute
+                }
+                val txn = "r" + System.currentTimeMillis()
+                val body = JSONObject()
+                body.put("reason", "")
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/redact/" + enc(eid) + "/" + txn, body)
+                core.db.markRedacted(acc.id, eid)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("服务器已确认撤回")
+            } catch (e: Exception) {
+                core.toast("撤回失败：" + msg(e))
+            }
+        }
+    }
+
+    // ---------------- 设备验证（供 UI 调用） ----------------
+
+    fun hasCrypto(): Boolean = crypto != null
+
+    fun verificationRequests(): List<Array<String>> = crypto?.verificationRequests() ?: ArrayList()
+
+    fun acceptVerification(flowId: String): List<Int> = crypto?.acceptVerification(flowId) ?: ArrayList()
+
+    fun sasDecimals(flowId: String): List<Int> = crypto?.sasDecimals(flowId) ?: ArrayList()
+
+    fun confirmSas(flowId: String) {
+        crypto?.confirmSas(flowId)
+    }
+
+    fun cancelVerification(flowId: String) {
+        crypto?.cancelVerification(flowId)
+    }
+
+    override fun loadHistory(s: Session, limit: Int) {
+        historyEnd.remove(s.peerId)
+        fetchHistory(s, limit, null)
+    }
+
+    override fun loadMoreHistory(s: Session, limit: Int) {
+        fetchHistory(s, limit, historyEnd[s.peerId])
+    }
+
+    private fun fetchHistory(s: Session, limit: Int, from: String?) {
+        io.execute {
+            loadRoomMeta(s)
+            try {
+                var path = "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/messages?dir=b&limit=" + limit
+                if (!from.isNullOrEmpty()) path += "&from=" + enc(from)
+                val r = raw("GET", path, null)
+                val next = r.optString("end", "")
+                if (next.isEmpty() || next == from) historyEnd.remove(s.peerId)
+                else historyEnd[s.peerId] = next
+                val chunk = r.optJSONArray("chunk") ?: return@execute
+                for (i in chunk.length() - 1 downTo 0) {
+                    val ev = chunk.optJSONObject(i) ?: continue
+                    var et = ev.optString("type")
+                    if (!isRenderable(et)) continue
+                    val eid = ev.optString("event_id")
+                    if (core.db.exists(acc.id, eid)) continue
+                    var c = ev.optJSONObject("content") ?: continue
+                    val wasEnc = "m.room.encrypted" == et
+                    if (wasEnc) {
+                        val clear = crypto?.decrypt(ev, s.peerId)
+                        if (clear != null) {
+                            et = clear.optString("type")
+                            c = clear.optJSONObject("content") ?: continue
+                        } else {
+                            et = ""
+                        }
+                    }
+                    val sender = ev.optString("sender")
+                    val m = Msg()
+                    m.accountId = acc.id
+                    m.peerId = s.peerId
+                    m.msgId = eid
+                    m.senderId = sender
+                    m.senderName = senderName(s.peerId, sender)
+                    m.ts = ev.optLong("origin_server_ts")
+                    m.outgoing = sender == acc.userId
+                    val mt = c.optString("msgtype")
+                    if (wasEnc && "" == et) {
+                        m.kind = "notice"
+                        m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
+                    } else if (et.contains("poll.")) {
+                        fillPoll(m, et, c)
+                    } else if ("m.sticker" == et) {
+                        fillFromContent(m, "m.image", c, m.senderName)
+                        if (m.body.isEmpty()) m.body = "贴纸"
+                    } else {
+                        fillFromContent(m, mt, c, m.senderName)
+                    }
+                    core.db.insert(m)
+                    eventTs[s.peerId + "|" + eid] = m.ts
+                }
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 打开房间时补一次状态：名字、头像、成员、是否加密。懒加载成员时 sync 里可能没有这些。 */
+    private fun loadRoomMeta(s: Session?) {
+        if (s == null) return
+        try {
+            val st = rawArray("GET", "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/state", null) ?: return
+            applyStateEvents(s.peerId, st, s)
+            var changed = false
+            val nm = displayName(s.peerId)
+            if (nm.isNotEmpty() && nm != s.name) {
+                s.name = nm
+                changed = true
+            }
+            val av = avatarOf(s.peerId)
+            if (av != null && av != s.avatar) {
+                s.avatar = av
+                changed = true
+            }
+            val kd = kindOf(s.peerId)
+            if (kd.isNotEmpty() && kd != s.kind && !s.isGroup()) {
+                s.kind = kd
+                changed = true
+            }
+            if (encryptedRooms.contains(s.peerId) && !s.extra.contains("e2ee")) {
+                s.extra = if (s.extra.isEmpty()) "e2ee" else s.extra + ",e2ee"
+                changed = true
+            }
+            if (changed) {
+                core.db.upsertSession(s)
+                core.refreshSessions()
+            }
+            rememberDmPeer(s.peerId)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- 房间与搜索
+
+    override fun joinRoom(idOrAlias: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val id = idOrAlias.trim()
+                val path: String
+                if (id.startsWith("#") || id.startsWith("!")) {
+                    val alias = id.replace("#", "%23")
+                    path = "/_matrix/client/v3/join/" + alias
+                } else if (id.contains(":") && !id.startsWith("@")) {
+                    path = "/_matrix/client/v3/join/" + enc("#" + id)
+                } else {
+                    cb.onErr("请输入房间地址，如 #room:server.org 或 !id:server.org")
+                    return@execute
+                }
+                val r = raw("POST", path, JSONObject())
+                val roomId = r.optString("room_id")
+                core.ensureSession(acc.id, roomId, shortId(roomId), "group")
+                cb.onOk(roomId)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun searchPublicRooms(q: String, cb: ChatBackend.Callback<List<RoomInfo>>) {
+        io.execute {
+            try {
+                val body = JSONObject()
+                body.put("limit", 30)
+                val filter = JSONObject()
+                filter.put("generic_search_term", q)
+                body.put("filter", filter)
+                val r = raw("POST", "/_matrix/client/v3/publicRooms", body)
+                val list = ArrayList<RoomInfo>()
+                val chunk = r.optJSONArray("chunk")
+                if (chunk != null) {
+                    for (i in 0 until chunk.length()) {
+                        val o = chunk.optJSONObject(i) ?: continue
+                        val ri = RoomInfo()
+                        ri.id = o.optString("room_id")
+                        ri.name = o.optString("name", o.optString("canonical_alias", ri.id))
+                        ri.topic = o.optString("topic")
+                        ri.avatar = o.optString("avatar_url")
+                        ri.members = o.optInt("num_joined_members")
+                        list.add(ri)
+                    }
+                }
+                cb.onOk(list)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun searchUsers(q: String, cb: ChatBackend.Callback<List<UserInfo>>) {
+        io.execute {
+            try {
+                val body = JSONObject()
+                body.put("search_term", q)
+                body.put("limit", 20)
+                val r = raw("POST", "/_matrix/client/v3/user_directory/search", body)
+                val list = ArrayList<UserInfo>()
+                val results = r.optJSONArray("results")
+                if (results != null) {
+                    for (i in 0 until results.length()) {
+                        val o = results.optJSONObject(i) ?: continue
+                        val u = UserInfo()
+                        u.id = o.optString("user_id")
+                        u.name = o.optString("display_name", localpart(u.id))
+                        u.avatar = o.optString("avatar_url")
+                        list.add(u)
+                    }
+                }
+                if (list.isEmpty() && Addr.validMatrixId(q)) {
+                    // 服务器目录搜不到中文显示名时，只要用户输的是完整合法 ID，也允许直接开会话
+                    val u = UserInfo()
+                    u.id = q
+                    u.name = localpart(q)
+                    list.add(u)
+                }
+                cb.onOk(list)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun addContact(userId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val body = JSONObject()
+                body.put("preset", "trusted_private_chat")
+                body.put("is_direct", true)
+                val invite = JSONArray()
+                invite.put(userId)
+                body.put("invite", invite)
+                val r = raw("POST", "/_matrix/client/v3/createRoom", body)
+                val roomId = r.optString("room_id")
+                val s = core.ensureSession(acc.id, roomId, localpart(userId), "dm")
+                memberMap(roomId)[userId] = arrayOf(localpart(userId), "")
+                memberMap(roomId)[acc.userId] = arrayOf(acc.shortName(), "")
+                core.db.upsertSession(s)
+                cb.onOk(roomId)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    fun inviteToRoom(roomId: String, userId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val body = JSONObject()
+                body.put("user_id", userId)
+                raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/invite", body)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun removeContact(userId: String, cb: ChatBackend.Callback<String>) {
+        cb.onOk("")
+    }
+
+    override fun acceptInvite(roomId: String) {
+        io.execute {
+            try {
+                raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/join", JSONObject())
+                var s = core.db.session(acc.id, roomId)
+                if (s == null) s = core.ensureSession(acc.id, roomId, displayName(roomId), "group")
+                s.joined = true
+                core.db.upsertSession(s)
+                core.refreshSessions()
+            } catch (e: Exception) {
+                core.toast("加入失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun leaveRoom(peerId: String) {
+        io.execute {
+            try {
+                raw("POST", "/_matrix/client/v3/rooms/" + enc(peerId) + "/leave", JSONObject())
+                core.db.deleteSession(acc.id, peerId)
+                core.refreshSessions()
+            } catch (e: Exception) {
+                core.toast("退出失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun updateProfile(displayName: String, avatar: File?, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                if (displayName.isNotEmpty()) {
+                    val b = JSONObject()
+                    b.put("displayname", displayName)
+                    raw("PUT", "/_matrix/client/v3/profile/" + enc(acc.userId) + "/displayname", b)
+                    acc.displayName = displayName
+                }
+                if (avatar != null && avatar.exists()) {
+                    val bytes = readAll(avatar)
+                    val mxc = rawUpload(
+                        "/_matrix/media/v3/upload?filename=" + Uri.encode(avatar.name),
+                        bytes, "image/*"
+                    ).optString("content_uri")
+                    val b = JSONObject()
+                    b.put("avatar_url", mxc)
+                    raw("PUT", "/_matrix/client/v3/profile/" + enc(acc.userId) + "/avatar_url", b)
+                    acc.avatarUrl = mxc
+                }
+                core.accounts.save(acc)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun members(peerId: String, cb: ChatBackend.Callback<List<UserInfo>>) {
+        io.execute {
+            try {
+                val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/joined_members", null)
+                val joined = r.optJSONObject("joined")
+                var creator = ""
+                val power = HashMap<String, Int>()
+                var adminLevel = 50
+                try {
+                    val create = raw(
+                        "GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/state/m.room.create", null
+                    )
+                    creator = create.optString("creator", "")
+                } catch (_: Exception) {
+                }
+                try {
+                    val pl = raw(
+                        "GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/state/m.room.power_levels", null
+                    )
+                    val users = pl.optJSONObject("users")
+                    if (users != null) {
+                        for (uid in keys(users)) power[uid] = users.optInt(uid, 0)
+                    }
+                    adminLevel = 50
+                } catch (_: Exception) {
+                }
+                val list = ArrayList<UserInfo>()
+                if (joined != null && joined.length() == 2) {
+                    for (uid in keys(joined)) {
+                        if (uid == acc.userId) continue
+                        val dm = core.db.session(acc.id, peerId)
+                        if (dm != null && !dm.isGroup()) {
+                            val tag = "peer:$uid"
+                            if (!dm.extra.contains(tag)) {
+                                dm.extra = if (dm.extra.isEmpty()) tag else dm.extra + "," + tag
+                                core.db.upsertSession(dm)
+                                core.refreshSessions()
+                            }
+                        }
+                    }
+                }
+                if (joined != null) {
+                    for (uid in keys(joined)) {
+                        val o = joined.optJSONObject(uid)
+                        val u = UserInfo()
+                        u.id = uid
+                        u.name = if (o == null) localpart(uid) else o.optString("display_name", localpart(uid))
+                        u.avatar = if (o == null) "" else o.optString("avatar_url")
+                        u.friend = uid == acc.userId
+                        u.power = power[uid] ?: 0
+                        u.creator = creator.isNotEmpty() && creator == uid
+                        u.admin = u.creator || u.power >= adminLevel
+                        list.add(u)
+                    }
+                }
+                cb.onOk(list)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun openMedia(url: String): InputStream {
+        if (url.isEmpty()) throw IOException("空地址")
+        var key = ""
+        var iv = ""
+        var sha = ""
+        var mediaUrl = url
+        val bar = mediaUrl.indexOf('|')
+        if (bar > 0) {
+            val meta = mediaUrl.substring(bar + 1)
+            mediaUrl = mediaUrl.substring(0, bar)
+            for (kv in meta.split("\\|")) {
+                val eq = kv.indexOf('=')
+                if (eq <= 0) continue
+                val k = kv.substring(0, eq)
+                val v = kv.substring(eq + 1)
+                if ("k" == k) key = v
+                else if ("iv" == k) iv = v
+                else if ("sha" == k) sha = v
+            }
+        }
+        val real: String
+        if (mediaUrl.startsWith("mxc://")) {
+            val rest = mediaUrl.substring(6)
+            val slash = rest.indexOf('/')
+            if (slash < 0) throw IOException("bad mxc")
+            val server = rest.substring(0, slash)
+            val id = rest.substring(slash + 1)
+            real = baseUrl() + "/_matrix/media/v3/download/" + server + "/" + id + "?allow_redirect=true"
+        } else {
+            real = mediaUrl
+        }
+        val req = Request.Builder().url(real).header("Authorization", "Bearer " + token()).build()
+        val resp = mediaHttp.newCall(req).execute()
+        if (!resp.isSuccessful) {
+            resp.close()
+            throw IOException("图片下载失败 " + resp.code)
+        }
+        val b = resp.body ?: return ByteArrayInputStream(ByteArray(0))
+        if (key.isEmpty() || iv.isEmpty()) return b.byteStream()
+        try {
+            val cipher = b.bytes()
+            val plain = aesCtr(cipher, b64d(key), b64d(iv))
+            if (sha.isNotEmpty()) {
+                val got = b64(MessageDigest.getInstance("SHA-256").digest(plain))
+                if (got != sha) throw IOException("附件校验失败")
+            }
+            return ByteArrayInputStream(plain)
+        } finally {
+            resp.close()
+        }
+    }
+
+    override fun enrichSession(s: Session, cb: ChatBackend.Callback<Session>) {
+        if (s.avatar.isNotEmpty()) {
+            cb.onOk(s)
+            return
+        }
+        io.execute {
+            try {
+                // 先看房间自己的头像（群/频道），没有再退到成员头像（私聊）
+                try {
+                    val ra = raw(
+                        "GET", "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/state/m.room.avatar", null
+                    )
+                    val ru = ra.optString("url")
+                    if (ru.isNotEmpty()) {
+                        s.avatar = ru
+                        core.db.upsertSession(s)
+                        cb.onOk(s)
+                        return@execute
+                    }
+                } catch (_: Exception) {
+                }
+                val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/joined_members", null)
+                val joined = r.optJSONObject("joined") ?: return@execute
+                var av = ""
+                var n = 0
+                val it = joined.keys()
+                while (it.hasNext()) {
+                    val uid = it.next()
+                    val m = joined.optJSONObject(uid) ?: continue
+                    n++
+                    val a = m.optString("avatar_url")
+                    if (uid == acc.userId) continue
+                    if (av.isEmpty() && a.isNotEmpty()) av = a
+                    if (s.name.isEmpty() || s.name == s.peerId) {
+                        val dn = m.optString("display_name")
+                        if (dn.isNotEmpty()) s.name = dn
+                    }
+                }
+                if (n > 2) s.kind = "group"
+                if (av.isNotEmpty()) s.avatar = av
+                core.db.upsertSession(s)
+                cb.onOk(s)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    internal fun crypto(): MatrixCrypto? = crypto
+
+    /** 房间成员（含自己），用于把 Megolm 会话分发给每个人的设备。 */
+    fun memberIds(roomId: String): MutableList<String> {
+        var m: MutableMap<String, Array<String>>? = null
+        // 加密必须发给房间里的每一个人；这里不省这次请求，避免懒加载成员不全导致别人解不开
+        try {
+            val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(roomId) + "/joined_members", null)
+            val joined = r.optJSONObject("joined")
+            if (joined != null) {
+                val fresh = HashMap<String, Array<String>>()
+                val it = joined.keys()
+                while (it.hasNext()) {
+                    val uid = it.next()
+                    val u = joined.optJSONObject(uid)
+                    fresh[uid] = arrayOf(
+                        u?.optString("display_name") ?: "",
+                        u?.optString("avatar_url") ?: ""
+                    )
+                }
+                members[roomId] = fresh
+                m = fresh
+            }
+        } catch (_: Exception) {
+            m = members[roomId]
+        }
+        val out = ArrayList<String>()
+        if (m != null) out.addAll(m.keys)
+        return out
+    }
+
+    fun cryptoError(): String = cryptoError
+
+    /** 密钥上传/请求错误；为空表示链路没有报错。 */
+    fun cryptoWarning(): String = crypto?.requestError() ?: ""
+
+    /** 加密机当前状态（含最近一次密钥请求/解密错误），给界面和诊断页用。 */
+    fun cryptoStatus(): String {
+        val c = crypto ?: return cryptoError
+        return try {
+            c.status()
+        } catch (t: Throwable) {
+            t.message ?: ""
+        }
+    }
+
+    /** 加密机按账号初始化一次；device_id 必须是当前 access token 绑定的那个。 */
+    private fun ensureCrypto() {
+        if (crypto != null) return
+        // 不能只信本地存的 deviceId：老版本、OAuth 迁移或服务器换绑后，
+        // 本地可能留着一个和当前 token 不一致的旧 ID。密钥上传到错误设备上，
+        // 表现就是“加密已开启、但所有消息都缺房间密钥”。这里每次都向服务器核对。
+        try {
+            val who = raw("GET", "/_matrix/client/v3/account/whoami", null)
+            val did = who.optString("device_id")
+            if (did.isNotEmpty() && did != acc.deviceId) {
+                acc.deviceId = did
+                core.accounts.save(acc)
+                // 设备身份变了，旧的加密库不能继续用；MatrixCrypto 的存储路径按设备 ID 隔离。
+                crypto = null
+            }
+        } catch (_: Exception) {
+            // whoami 失败不阻塞普通 sync，后面真要用加密再报错
+        }
+        if (acc.deviceId.isEmpty()) {
+            throw IOException("服务器没有返回 device_id，无法启用端到端加密")
+        }
+        try {
+            crypto = MatrixCrypto.create(this, acc, core)
+            cryptoError = ""
+        } catch (t: Throwable) {
+            crypto = null
+            cryptoError = t.message ?: t.toString()
+            throw IOException("加密初始化失败：" + cryptoError, t)
+        }
+    }
+
+    fun cryptoDiagnostics(): String {
+        val sb = StringBuilder()
+        sb.append("加密核心：").append(if (crypto == null) "未就绪" else "已加载").append("\n")
+        if (cryptoError.isNotEmpty()) {
+            sb.append("最近错误：").append(cryptoError).append("\n")
+        }
+        val c = crypto
+        if (c != null) {
+            sb.append(c.status()).append("\n")
+            val id = c.identity()
+            if (id.isNotEmpty()) {
+                for ((k, value) in id) {
+                    val v = value
+                    sb.append(k).append("：")
+                        .append(if (v.length > 24) v.substring(0, 24) + "…" else v).append("\n")
+                }
+            }
+        }
+        sb.append("设备 ID：").append(if (acc.deviceId.isEmpty()) "—" else acc.deviceId)
+        return sb.toString()
+    }
+
+    override fun capabilityNote(): String =
+        "Matrix：文字/图片/文件/语音/位置等消息、已读回执、正在输入、在线状态、" +
+            "公开房间与用户搜索；端到端加密（Megolm）收发与加密附件。"
+
+    // ---------------------------------------------------------------- 底层请求
+
+    fun api(method: String, path: String, body: JSONObject?): JSONObject = raw(method, path, body)
+
+    private fun enc(seg: String): String = Uri.encode(seg)
+
+    /** 直接按绝对路径发请求（路径里已经自行编码）。 */
+    private fun raw(method: String, pathAndQuery: String, body: JSONObject?): JSONObject {
+        val url = (baseUrl() + pathAndQuery).toHttpUrlOrNull() ?: throw IOException("服务器地址无效")
+        val rb = Request.Builder().url(url).header("Authorization", "Bearer " + token())
+        val reqBody = body?.toString()?.toRequestBody(JSON)
+        when (method) {
+            "GET" -> rb.get()
+            "PUT" -> rb.put(reqBody ?: "{}".toRequestBody(JSON))
+            "POST" -> rb.post(reqBody ?: "{}".toRequestBody(JSON))
+            else -> rb.method(method, reqBody)
+        }
+        val resp = http.newCall(rb.build()).execute()
+        val text = resp.body?.string() ?: ""
+        if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+    }
+
+    private fun rawArray(method: String, pathAndQuery: String, body: JSONObject?): JSONArray? {
+        val url = (baseUrl() + pathAndQuery).toHttpUrlOrNull() ?: throw IOException("服务器地址无效")
+        val rb = Request.Builder().url(url).header("Authorization", "Bearer " + token())
+        if ("GET" == method) rb.get()
+        else rb.method(method, body?.toString()?.toRequestBody(JSON))
+        val resp = http.newCall(rb.build()).execute()
+        val text = resp.body?.string() ?: ""
+        if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+        return if (text.isEmpty()) JSONArray() else JSONArray(text)
+    }
+
+    private fun rawUpload(pathAndQuery: String, bytes: ByteArray, mime: String): JSONObject {
+        val url = (baseUrl() + pathAndQuery).toHttpUrlOrNull() ?: throw IOException("服务器地址无效")
+        val req = Request.Builder().url(url)
+            .header("Authorization", "Bearer " + token())
+            .post(bytes.toRequestBody(mime.toMediaType()))
+            .build()
+        val resp = http.newCall(req).execute()
+        val text = resp.body?.string() ?: ""
+        if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+        return JSONObject(text)
+    }
+
+    private fun call(method: String, segments: Array<String>, body: JSONObject?, auth: Boolean): JSONObject {
+        val ub = (baseUrl() + "/").toHttpUrlOrNull()!!.newBuilder()
+        for (s in segments) ub.addPathSegment(s)
+        val rb = Request.Builder().url(ub.build())
+        if (auth) rb.header("Authorization", "Bearer " + token())
+        val reqBody = (body?.toString() ?: "{}").toRequestBody(JSON)
+        when (method) {
+            "GET" -> rb.get()
+            "POST" -> rb.post(reqBody)
+            else -> rb.method(method, reqBody)
+        }
+        val resp = http.newCall(rb.build()).execute()
+        val text = resp.body?.string() ?: ""
+        if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+    }
+
+    /** 原生注册；服务器要求 recaptcha/邮箱/令牌时抛 RegistrationNeedsWeb。 */
+    class RegistrationNeedsWeb(val flows: String) : Exception("需要网页注册：$flows")
+
+    companion object {
+        private val JSON: MediaType = "application/json; charset=utf-8".toMediaType()
+
+        private fun hostOf(userId: String?): String {
+            if (userId == null) return ""
+            val c = userId.indexOf(':')
+            return if (c > 0) userId.substring(c + 1) else ""
+        }
+
+        private fun localpart(uid: String?): String {
+            if (uid == null) return ""
+            if (uid.startsWith("@")) {
+                val c = uid.indexOf(':')
+                return if (c > 0) uid.substring(1, c) else uid.substring(1)
+            }
+            val at = uid.indexOf('@')
+            return if (at > 0) uid.substring(0, at) else uid
+        }
+
+        private fun shortId(roomId: String): String {
+            val s = if (roomId.startsWith("!")) roomId.substring(1) else roomId
+            val c = s.indexOf(':')
+            return if (c > 0) s.substring(0, c) else s
+        }
+
+        private fun keys(o: JSONObject): MutableList<String> {
+            val out = ArrayList<String>()
+            val it = o.keys()
+            while (it.hasNext()) out.add(it.next())
+            return out
+        }
+
+        private fun textOf(o: Any?): String {
+            if (o == null) return ""
+            if (o is String) return o
+            if (o is JSONObject) {
+                val t = o.optString("org.matrix.msc1767.text", "")
+                if (t.isNotEmpty()) return t
+                return o.optString("body", o.optString("text", ""))
+            }
+            return o.toString()
+        }
+
+        private fun containsEncryption(events: JSONArray): Boolean {
+            for (i in 0 until events.length()) {
+                val ev = events.optJSONObject(i)
+                if (ev != null && "m.room.encryption" == ev.optString("type")) return true
+            }
+            return false
+        }
+
+        private fun previewFor(msgtype: String, content: JSONObject): String {
+            if ("m.image" == msgtype) return "[图片]"
+            return content.optString("body", "[消息]")
+        }
+
+        private fun fileObj(mxc: String, plain: ByteArray, key: ByteArray, iv: ByteArray): JSONObject {
+            val f = JSONObject()
+            f.put("url", mxc)
+            f.put("v", "v2")
+            f.put("iv", b64(iv))
+            val k = JSONObject()
+            k.put("alg", "AES-CTR")
+            k.put("kty", "oct")
+            k.put("key_ops", JSONArray().put("encrypt").put("decrypt"))
+            k.put("k", b64u(key))
+            k.put("ext", true)
+            f.put("key", k)
+            val h = JSONObject()
+            h.put("sha256", b64(MessageDigest.getInstance("SHA-256").digest(plain)))
+            f.put("hashes", h)
+            return f
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun aesCtr(input: ByteArray, key: ByteArray, iv: ByteArray): ByteArray =
+            aesCtr(input, key, iv, Cipher.DECRYPT_MODE)
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun aesCtr(input: ByteArray, key: ByteArray, iv: ByteArray, mode: Int): ByteArray {
+            val c = Cipher.getInstance("AES/CTR/NoPadding")
+            c.init(mode, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            return c.doFinal(input)
+        }
+
+        @JvmStatic
+        fun b64(b: ByteArray): String = Base64.getEncoder().withoutPadding().encodeToString(b)
+
+        @JvmStatic
+        fun b64u(b: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+
+        @JvmStatic
+        fun b64d(s: String): ByteArray = try {
+            Base64.getUrlDecoder().decode(s)
+        } catch (_: Exception) {
+            Base64.getDecoder().decode(s)
+        }
+
+        private fun errText(code: Int, body: String): String {
+            try {
+                val o = JSONObject(body)
+                val e = o.optString("error")
+                val c = o.optString("errcode")
+                if (e.isNotEmpty()) return e + (if (c.isEmpty()) "" else " ($c)")
+            } catch (_: Exception) {
+            }
+            return "HTTP $code"
+        }
+
+        private fun msg(e: Exception): String {
+            val m = e.message
+            return if (m.isNullOrEmpty()) e.javaClass.simpleName else m
+        }
+
+        private fun readAll(f: File): ByteArray {
+            val bos = ByteArrayOutputStream()
+            FileInputStream(f).use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    bos.write(buf, 0, n)
+                }
+            }
+            return bos.toByteArray()
+        }
+
+        @JvmStatic
+        fun encSeg(seg: String): String = Uri.encode(seg)
+
+        // ---------------------------------------------------------------- 静态：登录/注册
+
+        /** 用域名或 URL 解析真实 homeserver 地址（支持 .well-known）。 */
+        @JvmStatic
+        fun discover(input: String): String {
+            var s = input.trim()
+            if (s.isEmpty()) return ""
+            if (s.startsWith("http")) {
+                while (s.endsWith("/")) s = s.substring(0, s.length - 1)
+                return s
+            }
+            // 有些域名的裸域会 301 到 www，手机网络/IPv6 下这一跳偶尔失败，直接两个都试
+            val hosts = if (s.startsWith("www.")) arrayOf(s) else arrayOf(s, "www.$s")
+            val c = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS).build()
+            for (h in hosts) {
+                try {
+                    val r = c.newCall(
+                        Request.Builder().url("https://$h/.well-known/matrix/client").build()
+                    ).execute()
+                    val rb = r.body
+                    if (r.isSuccessful && rb != null) {
+                        val o = JSONObject(rb.string())
+                        val hs = o.optJSONObject("m.homeserver")
+                        if (hs != null && hs.optString("base_url").isNotEmpty()) {
+                            var base = hs.optString("base_url")
+                            while (base.endsWith("/")) base = base.substring(0, base.length - 1)
+                            return base
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return "https://$s"
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun login(serverInput: String, user: String, password: String): Account {
+            val base = discover(serverInput)
+            val body = JSONObject()
+            body.put("type", "m.login.password")
+            val ident = JSONObject()
+            ident.put("type", "m.id.user")
+            ident.put("user", user)
+            body.put("identifier", ident)
+            body.put("password", password)
+            body.put("initial_device_display_name", "织语 WeaveChat")
+            val c = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS).build()
+            val req = Request.Builder()
+                .url("$base/_matrix/client/v3/login")
+                .post(body.toString().toRequestBody(JSON))
+                .build()
+            val resp = c.newCall(req).execute()
+            val text = resp.body?.string() ?: ""
+            if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+            val o = JSONObject(text)
+            val a = Account()
+            a.protocol = Account.P_MATRIX
+            a.server = base
+            a.token = o.optString("access_token")
+            a.userId = o.optString("user_id")
+            a.deviceId = o.optString("device_id")
+            a.username = user
+            a.displayName = localpart(a.userId)
+            a.id = "mx_" + System.currentTimeMillis()
+            return a
+        }
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun register(serverInput: String, user: String, password: String, token: String?): Account {
+            val base = discover(serverInput)
+            val c = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS).build()
+            val body = JSONObject()
+            body.put("username", user)
+            body.put("password", password)
+            body.put("initial_device_display_name", "织语 WeaveChat")
+            if ("__dummy__" == token || token.isNullOrEmpty()) {
+                val auth = JSONObject()
+                auth.put("type", "m.login.dummy")
+                body.put("auth", auth)
+            } else {
+                val auth = JSONObject()
+                auth.put("type", "m.login.registration_token")
+                auth.put("token", token)
+                body.put("auth", auth)
+            }
+            val req = Request.Builder()
+                .url("$base/_matrix/client/v3/register?kind=user")
+                .post(body.toString().toRequestBody(JSON)).build()
+            val resp = c.newCall(req).execute()
+            val text = resp.body?.string() ?: ""
+            if (resp.code == 401) {
+                val o = JSONObject(text)
+                val flows = o.optJSONArray("flows")
+                val sb = StringBuilder()
+                var dummy = false
+                if (flows != null) {
+                    for (i in 0 until flows.length()) {
+                        val t = flows.optJSONObject(i)?.optString("type") ?: ""
+                        if ("m.login.dummy" == t) dummy = true
+                        sb.append(t).append(" ")
+                    }
+                }
+                if (dummy && token.isNullOrEmpty()) {
+                    // 服务器支持 dummy，直接重试一次
+                    return register(serverInput, user, password, "__dummy__")
+                }
+                throw RegistrationNeedsWeb(sb.toString().trim())
+            }
+            if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+            val o = JSONObject(text)
+            val a = Account()
+            a.protocol = Account.P_MATRIX
+            a.server = base
+            a.token = o.optString("access_token")
+            a.userId = o.optString("user_id")
+            a.deviceId = o.optString("device_id")
+            a.username = user
+            a.displayName = user
+            a.id = "mx_" + System.currentTimeMillis()
+            return a
+        }
+
+        /** 网页登录回来的一次性令牌换取 access token。 */
+        @JvmStatic
+        @Throws(Exception::class)
+        fun loginWithToken(serverInput: String, token: String): Account {
+            val base = discover(serverInput)
+            val body = JSONObject()
+            body.put("type", "m.login.token")
+            body.put("token", token)
+            body.put("initial_device_display_name", "织语 WeaveChat")
+            val c = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS).build()
+            val req = Request.Builder()
+                .url("$base/_matrix/client/v3/login")
+                .post(body.toString().toRequestBody(JSON)).build()
+            val resp = c.newCall(req).execute()
+            val text = resp.body?.string() ?: ""
+            if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+            val o = JSONObject(text)
+            val a = Account()
+            a.protocol = Account.P_MATRIX
+            a.server = base
+            a.token = o.optString("access_token")
+            a.userId = o.optString("user_id")
+            a.deviceId = o.optString("device_id")
+            a.username = localpart(a.userId)
+            a.displayName = localpart(a.userId)
+            a.id = "mx_" + System.currentTimeMillis()
+            return a
+        }
+
+        /** 探测服务器的网页注册/登录入口，优先返回 Element Web 常见路径。 */
+        @JvmStatic
+        fun webAuthUrl(serverInput: String, register: Boolean): String {
+            val base = discover(serverInput)
+            val candidates = if (register) {
+                arrayOf("/#/register", "/element/#/register", "/app/#/register", "/")
+            } else {
+                arrayOf("/#/login", "/element/#/login", "/app/#/login", "/")
+            }
+            val c = OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(6, TimeUnit.SECONDS).build()
+            for (path in candidates) {
+                try {
+                    val r = c.newCall(Request.Builder().url(base + path).get().build()).execute()
+                    val ct = r.header("Content-Type", "") ?: ""
+                    val ok = r.isSuccessful
+                    r.close()
+                    if (ok && ct.contains("text/html")) return base + path
+                } catch (_: Exception) {
+                }
+            }
+            return base + (if (register) "/#/register" else "/#/login")
+        }
+    }
+}

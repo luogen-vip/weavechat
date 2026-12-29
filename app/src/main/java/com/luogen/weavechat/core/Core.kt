@@ -1,0 +1,371 @@
+package com.luogen.weavechat.core
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import com.luogen.weavechat.proto.ChatBackend
+import com.luogen.weavechat.proto.MatrixBackend
+import com.luogen.weavechat.proto.XmppBackend
+import com.luogen.weavechat.ui4.InboxActivity
+import com.luogen.weavechat.ui4.ThreadActivity
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** 应用内核：持有所有账号的连接、写库、派发界面回调与通知。 */
+class Core private constructor(private val app: Context) {
+    interface Listener {
+        fun onSessionsChanged()
+        fun onMessagesChanged(accountId: String, peerId: String)
+        fun onConnectionChanged(accountId: String?, state: Int, detail: String?)
+        fun onTyping(accountId: String, peerId: String, typing: Boolean)
+        fun onTypingUsers(accountId: String, peerId: String, users: MutableList<String>) {
+        }
+    }
+
+    @JvmField val accounts: AccountStore = AccountStore(app)
+    @JvmField val db: MsgStore = MsgStore.get(app)
+
+    private val backends = ConcurrentHashMap<String, ChatBackend>()
+    private val states = ConcurrentHashMap<String, Int>()
+    private val listeners = CopyOnWriteArrayList<Listener>()
+
+    @JvmField
+    @Volatile
+    var openPeer: String? = null      // 当前正在看的会话（用于免打扰判断）
+
+    private var lastNotifyTs = 0L
+
+    fun addListener(l: Listener) {
+        if (!listeners.contains(l)) listeners.add(l)
+    }
+
+    fun removeListener(l: Listener) {
+        listeners.remove(l)
+    }
+
+    // ---------------- 连接管理 ----------------
+
+    fun backend(accountId: String): ChatBackend? = backends[accountId]
+
+    fun ensureBackend(a: Account): ChatBackend {
+        var b = backends[a.id]
+        if (b == null) {
+            b = if (a.isMatrix()) MatrixBackend(app, this, a) else XmppBackend(app, this, a)
+            backends[a.id] = b
+        }
+        return b
+    }
+
+    fun connectAll() {
+        for (a in accounts.accounts()) {
+            if (a.autoConnect) connect(a)
+        }
+    }
+
+    fun connect(a: Account) {
+        ensureBackend(a).connect()
+    }
+
+    fun disconnect(accountId: String) {
+        backends[accountId]?.disconnect()
+    }
+
+    fun logout(a: Account) {
+        val b = backends.remove(a.id)
+        if (b != null) {
+            try {
+                b.logout()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun stateOf(accountId: String): Int = states[accountId] ?: ST_OFFLINE
+
+    fun setState(accountId: String, st: Int, detail: String?) {
+        states[accountId] = st
+        for (l in listeners) l.onConnectionChanged(accountId, st, detail)
+    }
+
+    // ---------------- 收发 ----------------
+
+    fun ensureSession(accountId: String, peerId: String, name: String?, kind: String?): Session {
+        var s = db.session(accountId, peerId)
+        if (s == null) {
+            s = Session()
+            s.accountId = accountId
+            s.peerId = peerId
+            s.kind = kind ?: "dm"
+            s.name = name ?: peerId
+            db.upsertSession(s)
+        } else if (!name.isNullOrEmpty() && name != s.name && !s.isGroup()) {
+            s.name = name
+            db.upsertSession(s)
+        }
+        return s
+    }
+
+    fun sendText(a: Account, s: Session, text: String): Msg {
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = text
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.kind = "text"
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, text, m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendText(s, text, m)
+        return m
+    }
+
+    /** 回复一条消息：本地先插入引用摘要，发送时由后端带上 in_reply_to。 */
+    fun sendReply(a: Account, s: Session, text: String, target: Msg?): Msg {
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = text
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.kind = "text"
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        if (target != null) {
+            m.replyTo = if (!android.text.TextUtils.isEmpty(target.msgId)) target.msgId else target.localId
+            m.replySender = if (android.text.TextUtils.isEmpty(target.senderName)) target.senderId else target.senderName
+            m.replyBody = target.body
+            m.replyKind = target.kind.ifEmpty { "text" }
+            m.replyMedia = target.mediaUrl
+        }
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, text, m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendText(s, text, m)
+        return m
+    }
+
+    fun sendImage(a: Account, s: Session, uri: Uri, mime: String?): Msg {
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = "图片"
+        m.kind = "image"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localPath = uri.toString()
+        m.mediaUrl = uri.toString()
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, "[图片]", m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendImage(s, File(uri.path!!), m)
+        return m
+    }
+
+    fun sendFile(a: Account, s: Session, uri: Uri, name: String): Msg {
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = name
+        m.kind = "file"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localPath = uri.toString()
+        m.mediaUrl = uri.toString()
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, "📎 $name", m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendFile(s, File(uri.path!!), m)
+        return m
+    }
+
+    /** 后端收到消息后统一走这里：入库、更新会话、通知界面。 */
+    fun onIncoming(
+        accountId: String,
+        peerId: String,
+        m: Msg,
+        sessionName: String?,
+        sessionKind: String?,
+        incUnread: Boolean
+    ): Msg? {
+        if (m.msgId.isNotEmpty() && db.exists(accountId, m.msgId)) return null
+        // 自己发出去的消息被服务器回显时，绝不能当“别人发来的”消息再入库/通知一次
+        val self = accounts.get(accountId)
+        var unread = incUnread
+        if (self != null && (m.outgoing || self.userId == m.senderId)) {
+            m.outgoing = true
+            unread = false
+        }
+        val s = ensureSession(accountId, peerId, sessionName, sessionKind)
+        db.insert(m)
+        val preview = previewOf(m)
+        db.touchSession(accountId, peerId, preview, m.ts, unread)
+        for (l in listeners) l.onMessagesChanged(accountId, peerId)
+        for (l in listeners) l.onSessionsChanged()
+        if (unread && peerId != openPeer) notifyMessage(accountId, s, m, preview)
+        return m
+    }
+
+    fun refreshSessions() {
+        for (l in listeners) l.onSessionsChanged()
+    }
+
+    fun dispatchTyping(accountId: String, peerId: String, typing: Boolean) {
+        for (l in listeners) l.onTyping(accountId, peerId, typing)
+    }
+
+    fun dispatchTypingUsers(accountId: String, peerId: String, users: MutableList<String>) {
+        for (l in listeners) l.onTypingUsers(accountId, peerId, users)
+    }
+
+    fun context(): Context = app
+
+    fun dispatchMessages(accountId: String, peerId: String) {
+        for (l in listeners) l.onMessagesChanged(accountId, peerId)
+    }
+
+    fun toast(text: String) {
+        for (l in listeners) l.onConnectionChanged(null, -1, text)
+    }
+
+    // ---------------- 通知 ----------------
+
+    private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {
+        if (!accounts.notifyEnabled()) return
+        val now = System.currentTimeMillis()
+        if (now - lastNotifyTs < 700) return   // 防轰炸
+        lastNotifyTs = now
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val ch = NotificationChannel("msg", "新消息", NotificationManager.IMPORTANCE_HIGH)
+        ch.setShowBadge(true)
+        ch.enableVibration(true)
+        nm.createNotificationChannel(ch)
+
+        val it = Intent(app, ThreadActivity::class.java)
+        it.putExtra("account", accountId)
+        it.putExtra("peer", s.peerId)
+        it.putExtra("name", s.name)
+        it.putExtra("kind", s.kind)
+        it.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val pi = PendingIntent.getActivity(
+            app, (accountId + s.peerId).hashCode(), it,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val b = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(app, "msg")
+        } else {
+            Notification.Builder(app)
+        }
+        b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
+            .setContentTitle(s.name)
+            .setContentText(if (preview.length > 120) preview.substring(0, 120) + "…" else preview)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setPriority(Notification.PRIORITY_HIGH)
+        val avatar: Bitmap? = if (s.avatar.isNotEmpty()) null else null
+        if (avatar != null) b.setLargeIcon(avatar)
+        try {
+            nm.notify((accountId + s.peerId).hashCode(), b.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun letterAvatar(name: String?, size: Int, color: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = color
+        c.drawCircle(size / 2f, size / 2f, size / 2f, p)
+        p.color = Color.WHITE
+        p.textSize = size * 0.42f
+        p.textAlign = Paint.Align.CENTER
+        val letter = if (name.isNullOrEmpty()) "?" else name.substring(0, 1).uppercase()
+        val r = Rect()
+        p.getTextBounds(letter, 0, letter.length, r)
+        c.drawText(letter, size / 2f, size / 2f - r.exactCenterY(), p)
+        return bmp
+    }
+
+    fun ignoringBattery(): Boolean {
+        return try {
+            val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm != null && pm.isIgnoringBatteryOptimizations(app.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun requestIgnoreBattery() {
+        try {
+            val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(app.packageName)) {
+                val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                i.data = Uri.parse("package:" + app.packageName)
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                app.startActivity(i)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun sessionsOf(accountId: String): MutableList<Session> = db.sessions(accountId)
+
+    fun allAccounts(): MutableList<Account> = ArrayList(accounts.accounts())
+
+    companion object {
+        const val ST_OFFLINE = 0
+        const val ST_CONNECTING = 1
+        const val ST_ONLINE = 2
+        const val ST_ERROR = 3
+
+        @Volatile
+        private var instance: Core? = null
+
+        @JvmStatic
+        @Synchronized
+        fun get(ctx: Context): Core {
+            val appCtx = ctx.applicationContext
+            var i = instance
+            if (i == null || i.app !== appCtx) {
+                i = Core(appCtx)
+                instance = i
+            }
+            return i
+        }
+
+        @JvmStatic
+        fun previewOf(m: Msg): String {
+            if ("image" == m.kind) return "[图片]"
+            if ("notice" == m.kind) return m.body
+            return m.body
+        }
+    }
+}

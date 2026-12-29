@@ -4,7 +4,7 @@
 
 - 包名：`com.luogen.weavechat`
 - 作者：罗根（[@luogen-vip](https://github.com/luogen-vip)）
-- 当前版本：`2.1.6`
+- 当前版本：`2.2.0`
 
 ## 能做什么
 
@@ -20,7 +20,7 @@
 
 ## 构建
 
-需要 JDK 17 与 Android SDK（compileSdk 34）。在项目根目录执行：
+源码全部为 Kotlin（Kotlin 2.2.0）。构建需要 JDK 17 与 Android SDK（compileSdk 34）。在项目根目录执行：
 
 ```bash
 ./gw.sh :app:assembleRelease --max-workers=1

@@ -1,0 +1,32 @@
+package com.luogen.weavechat.core
+
+/** 会话（对应一个 Matrix room 或一个 XMPP 联系人/群）。 */
+class Session {
+    @JvmField var accountId: String = ""
+    @JvmField var peerId: String = ""     // matrix: roomId；xmpp: bare jid 或 muc jid
+    @JvmField var kind: String = "dm"     // dm | group
+    @JvmField var name: String = ""
+    @JvmField var avatar: String = ""
+    @JvmField var lastTs: Long = 0
+    @JvmField var lastText: String = ""
+    @JvmField var unread: Int = 0
+    @JvmField var presence: String = ""   // online / away / offline / ""
+    @JvmField var peerReadTs: Long = 0    // 对方已读到的时间点
+    @JvmField var extra: String = ""
+    @JvmField var joined: Boolean = true  // 群是否已加入（邀请中为 false）
+
+    fun isGroup(): Boolean = "group" == kind
+
+    /** 私聊时 extra 里记的真实对方 ID；没有就退回 peerId（房间/联系人地址）。 */
+    fun address(): String {
+        if (!isGroup()) {
+            val i = extra.indexOf("peer:")
+            if (i >= 0) {
+                val end = extra.indexOf(',', i)
+                val v = if (end > 0) extra.substring(i + 5, end) else extra.substring(i + 5)
+                if (v.isNotEmpty()) return v
+            }
+        }
+        return peerId
+    }
+}

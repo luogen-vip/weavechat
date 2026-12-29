@@ -1,0 +1,208 @@
+package com.luogen.weavechat.ui4
+
+import android.app.Activity
+import android.content.Context
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.WeakHashMap
+
+/**
+ * 底部弹层。这一版彻底不用 Dialog —— 直接把遮罩和面板挂在 Activity 的内容层上，
+ * 因此不存在 BadTokenException / requestFeature 崩溃，也不会有窗口泄漏。
+ */
+class Sheet private constructor(private val act: Activity) {
+
+    private val layer: FrameLayout
+    private val panel: LinearLayout
+    private val body: LinearLayout
+    private var closed = false
+
+    init {
+        layer = FrameLayout(act)
+        layer.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+
+        val scrim = View(act)
+        scrim.setBackgroundColor(0x66000000)
+        scrim.setOnClickListener { dismiss() }
+        layer.addView(
+            scrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        panel = Ui.col(act)
+        panel.background = Theme.panel(act, Theme.SURF, Theme.LINE, 20f, 1.8f, 5f)
+        panel.setPadding(0, Ui.dp(act, 10f), 0, Ui.dp(act, 12f))
+
+        val handle = View(act)
+        handle.background = Theme.round(Theme.INK, act, 3f)
+        val hlp = LinearLayout.LayoutParams(Ui.dp(act, 44f), Ui.dp(act, 5f))
+        hlp.gravity = Gravity.CENTER_HORIZONTAL
+        hlp.topMargin = Ui.dp(act, 2f)
+        hlp.bottomMargin = Ui.dp(act, 8f)
+        panel.addView(handle, hlp)
+
+        val sv = MaxScroll(act)
+        sv.isVerticalScrollBarEnabled = false
+        body = Ui.col(act)
+        sv.addView(
+            body,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        panel.addView(
+            sv,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val plp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        plp.gravity = Gravity.BOTTOM
+        plp.leftMargin = Ui.dp(act, 12f)
+        plp.rightMargin = Ui.dp(act, 12f)
+        plp.bottomMargin = Ui.dp(act, 14f)
+        panel.layoutParams = plp
+        layer.addView(panel)
+    }
+
+    /** 内容再多也不超过屏幕 72%，超出部分内部滚动 */
+    private class MaxScroll(c: Context) : ScrollView(c) {
+        override fun onMeasure(w: Int, h: Int) {
+            val cap = (resources.displayMetrics.heightPixels * 0.72f).toInt()
+            val capped = MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST)
+            super.onMeasure(w, capped)
+        }
+    }
+
+    fun title(t: String): Sheet {
+        val v = Ui.text(act, t, 20f, Theme.INK)
+        v.typeface = Theme.BLACK
+        v.letterSpacing = -0.02f
+        v.setPadding(Ui.dp(act, 18f), Ui.dp(act, 4f), Ui.dp(act, 18f), Ui.dp(act, 12f))
+        body.addView(v)
+        return this
+    }
+
+    fun note(t: String): Sheet {
+        val v = Ui.text(act, t, 12f, Theme.SUB)
+        v.typeface = Theme.MONO
+        v.setLineSpacing(Ui.dp(act, 4f).toFloat(), 1f)
+        v.setPadding(Ui.dp(act, 18f), 0, Ui.dp(act, 18f), Ui.dp(act, 12f))
+        body.addView(v)
+        return this
+    }
+
+    /** 塞入自定义内容（例如一个输入框） */
+    fun custom(v: View): Sheet {
+        body.addView(v)
+        return this
+    }
+
+    fun group(t: String): Sheet {
+        val v = Ui.label(act, t)
+        v.setPadding(Ui.dp(act, 20f), Ui.dp(act, 12f), Ui.dp(act, 20f), Ui.dp(act, 6f))
+        body.addView(v)
+        return this
+    }
+
+    fun item(g: Glyph?, label: String, color: Int, action: Runnable?): Sheet {
+        val row = Ui.row(act)
+        row.setPadding(Ui.dp(act, 20f), Ui.dp(act, 13f), Ui.dp(act, 20f), Ui.dp(act, 13f))
+        if (g != null) {
+            row.addView(Ui.icon(act, g, color, 20f))
+            val gap = View(act)
+            gap.layoutParams = LinearLayout.LayoutParams(Ui.dp(act, 14f), 1)
+            row.addView(gap)
+        }
+        row.addView(
+            Ui.title(act, label, 14.5f, color),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        Ui.tap(row, Runnable {
+            dismiss()
+            if (action != null) Ui.guard(act, action)
+        })
+        body.addView(row)
+        return this
+    }
+
+    fun item(label: String, action: Runnable?): Sheet = item(null, label, Theme.INK, action)
+
+    fun danger(g: Glyph?, label: String, action: Runnable?): Sheet =
+        item(g, label, Theme.DANGER, action)
+
+    fun cancelRow(): Sheet {
+        val gap = View(act)
+        gap.setBackgroundColor(Theme.alpha(Theme.LINE, 0.8f))
+        val glp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            maxOf(1, Ui.dp(act, 0.7f))
+        )
+        glp.topMargin = Ui.dp(act, 8f)
+        body.addView(gap, glp)
+        val t = Ui.title(act, "取消", 14.5f, Theme.SUB)
+        t.gravity = Gravity.CENTER
+        t.setPadding(0, Ui.dp(act, 16f), 0, Ui.dp(act, 12f))
+        Ui.tap(t, Runnable { dismiss() })
+        body.addView(t)
+        return this
+    }
+
+    fun show() {
+        val root = act.findViewById<ViewGroup>(android.R.id.content) ?: return
+        if (act.isFinishing) return
+        root.addView(layer)
+        OPEN[act] = this
+        layer.alpha = 0f
+        panel.translationY = Ui.dp(act, 48f).toFloat()
+        layer.animate().alpha(1f).setDuration(180).start()
+        panel.animate().translationY(0f).setDuration(220)
+            .setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    fun dismiss() {
+        if (closed) return
+        closed = true
+        if (OPEN[act] === this) OPEN.remove(act)
+        val parent = layer.parent as? ViewGroup ?: return
+        panel.animate().translationY(Ui.dp(act, 40f).toFloat()).setDuration(150).start()
+        layer.animate().alpha(0f).setDuration(160).withEndAction {
+            (layer.parent as? ViewGroup)?.removeView(layer)
+        }.start()
+    }
+
+    companion object {
+        private val OPEN = WeakHashMap<Activity, Sheet>()
+
+        /** 开始编辑一个弹层（还没显示） */
+        @JvmStatic
+        fun of(a: Activity): Sheet = Sheet(a)
+
+        /** 返回键先关弹层；返回 true 表示这次返回被弹层吃掉了 */
+        @JvmStatic
+        fun closeTop(a: Activity): Boolean {
+            val s = OPEN[a]
+            if (s == null || s.closed) return false
+            s.dismiss()
+            return true
+        }
+    }
+}

@@ -2,6 +2,7 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
 }
 
 val localProps = Properties()
@@ -22,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "2.1.6"
+        versionCode = 16
+        versionName = "2.2.0"
         resConfigs("zh", "en")
     }
 
@@ -84,6 +85,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 configurations.all {
     // Smack 的 xpp3 解析器与其它依赖带入的 xpp3_min 存在同名类，保留完整版 xpp3
     exclude(group = "xpp3", module = "xpp3_min")
@@ -101,7 +108,6 @@ dependencies {
 
     // Matrix 官方 Rust 加密核心（Olm/Megolm、设备密钥、密钥请求都由它处理）
     implementation("org.matrix.rustcomponents:crypto-android:26.12.17")
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.25")
 
     implementation("org.igniterealtime.smack:smack-android:4.4.8")
     implementation("org.igniterealtime.smack:smack-tcp:4.4.8")

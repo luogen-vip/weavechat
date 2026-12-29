@@ -1,0 +1,484 @@
+package com.luogen.weavechat.ui4
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.text.TextUtils
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.RoomInfo
+import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.core.UserInfo
+import com.luogen.weavechat.proto.Addr
+import com.luogen.weavechat.proto.ChatBackend
+import com.luogen.weavechat.util.Err
+import com.luogen.weavechat.util.ImageCache
+import java.util.ArrayList
+
+/** 发现：搜人私聊，或搜公开房间加入。 */
+class DiscoverPane(
+    c: Context,
+    private val core: Core,
+    private val account: Account,
+    private val host: Host
+) : ScrollView(c) {
+
+    interface Host {
+        fun openPeer(peerId: String, name: String, kind: String)
+        fun pickedUser(userId: String, name: String)
+
+        /** 当前账号加不了这个网络的人时，引导去添加一个对应协议的账号 */
+        fun addAccount(protocol: String)
+    }
+
+    private val seg: Ui.Seg
+    private val input: EditText
+    private val results: LinearLayout
+    private val status: TextView
+    private var mode = 0
+    private var searching = false
+    private var searchSeq = 0
+    private var lastRooms: List<RoomInfo> = ArrayList()
+    private var lastRoomQuery = ""
+
+    init {
+        isFillViewport = true
+        isVerticalScrollBarEnabled = false
+        clipToPadding = false
+
+        val page = Ui.col(c)
+        page.setPadding(Ui.dp(c, 18f), Ui.dp(c, 4f), Ui.dp(c, 18f), Ui.dp(c, 90f))
+        addView(
+            page,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val title = Ui.display(c, "发现")
+        page.addView(title)
+        val sub = Ui.text(c, "按 ID 找人，或者搜一个公开房间直接进去看看。", 13f, Theme.SUB)
+        sub.setPadding(0, Ui.dp(c, 8f), 0, 0)
+        page.addView(sub)
+
+        page.addView(Ui.spacer(c, 20f))
+
+        seg = Ui.Seg(c, "找人", "找房间")
+        page.addView(
+            seg,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Ui.dp(c, 40f)
+            )
+        )
+
+        page.addView(Ui.spacer(c, 14f))
+
+        val searchRow = Ui.row(c)
+        val box = Ui.row(c)
+        box.background = Theme.panel(c, Theme.SURF, Theme.LINE, 12f, 1.5f, 3f)
+        box.setPadding(Ui.dp(c, 14f), 0, Ui.dp(c, 6f), 0)
+        searchRow.addView(box, LinearLayout.LayoutParams(0, Ui.dp(c, 46f), 1f))
+        box.addView(Ui.icon(c, Glyph.SEARCH, Theme.SUB, 16f))
+        input = EditText(c)
+        input.hint = "用户名或 @user:server"
+        input.isSingleLine = true
+        input.setTextSize(14f)
+        input.setTextColor(Theme.INK)
+        input.setHintTextColor(Theme.alpha(Theme.SUB, 0.7f))
+        input.background = null
+        input.setPadding(Ui.dp(c, 10f), 0, Ui.dp(c, 8f), 0)
+        box.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        val go = Ui.pill(c, "搜索", true) { doSearch() }
+        val glp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Ui.dp(c, 34f)
+        )
+        glp.leftMargin = Ui.dp(c, 8f)
+        searchRow.addView(go, glp)
+        page.addView(searchRow)
+
+        page.addView(Ui.spacer(c, 10f))
+        status = Ui.text(c, "", 12f, Theme.SUB)
+        page.addView(status)
+
+        page.addView(Ui.spacer(c, 6f))
+        results = Ui.col(c)
+        page.addView(results)
+
+        seg.onPick = Runnable {
+            mode = seg.index()
+            searchSeq++
+            searching = false
+            input.hint = if (mode == 0) "用户名或 @user:server" else "房间名、别名或地址"
+            results.removeAllViews()
+            hintForMode()
+        }
+        hintForMode()
+    }
+
+    fun mode(i: Int) {
+        if (i < 0 || i > 1) return
+        seg.select(i)
+        mode = i
+        searchSeq++
+        searching = false
+        input.hint = if (mode == 0) "用户名或 @user:server" else "房间名、别名或地址"
+        results.removeAllViews()
+        hintForMode()
+    }
+
+    private fun hintForMode() {
+        if (results.childCount > 0) return
+        status.text = if (mode == 0) {
+            "输个 ID 试试，比如 luogen 或 @luogen:matrix.org"
+        } else {
+            "可以搜 #房间:服务器，也可以直接搜关键词"
+        }
+        addTips()
+    }
+
+    /** 没结果时给一张「怎么写地址」的小抄，避免用户面对空白页 */
+    private fun addTips() {
+        val card = Ui.col(context)
+        card.background = Theme.panel(context, Theme.SURF, Theme.LINE, 16f, 1.5f, 4f)
+        card.setPadding(
+            Ui.dp(context, 16f), Ui.dp(context, 14f),
+            Ui.dp(context, 16f), Ui.dp(context, 14f)
+        )
+        val clp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        clp.topMargin = Ui.dp(context, 16f)
+        results.addView(card, clp)
+
+        val head = Ui.label(context, "地址怎么写")
+        card.addView(head)
+
+        val tips = arrayOf(
+            arrayOf("Matrix 用户", "@luogen:matrix.org"),
+            arrayOf("Matrix 房间", "#开源社区:matrix.org"),
+            arrayOf("XMPP 用户", "luogen@jabber.org"),
+            arrayOf("XMPP 房间", "chat@conference.jabber.org")
+        )
+        for (t in tips) {
+            val row = Ui.row(context)
+            val rlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            rlp.topMargin = Ui.dp(context, 9f)
+            card.addView(row, rlp)
+            val k = Ui.text(context, t[0], 12f, Theme.SUB)
+            row.addView(k, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val v = Ui.text(context, t[1], 12f, Theme.INK)
+            v.typeface = Typeface.MONOSPACE
+            row.addView(v)
+        }
+        val foot = Ui.text(
+            context, "不知道地址也没关系，直接输入关键词，我来搜。", 11.5f,
+            Theme.alpha(Theme.SUB, 0.9f)
+        )
+        foot.setPadding(0, Ui.dp(context, 12f), 0, 0)
+        card.addView(foot)
+    }
+
+    private fun doSearch() {
+        if (searching) return
+        val q = input.text.toString().trim()
+        if (q.isEmpty()) {
+            status.text = "先输入要搜的内容"
+            return
+        }
+        if (guardProtocol(q)) return
+        val bad = Addr.problem(q, account.isMatrix())
+        if (bad != null) {
+            results.removeAllViews()
+            status.text = "这个地址用不了"
+            note(bad)
+            return
+        }
+        searching = true
+        val seq = ++searchSeq
+        status.text = "正在搜…"
+        results.removeAllViews()
+        val b: ChatBackend
+        try {
+            b = core.ensureBackend(account)
+        } catch (e: RuntimeException) {
+            searching = false
+            status.text = "连接还没准备好：" + e.message
+            return
+        }
+        if (mode == 0) {
+            b.searchUsers(q, object : ChatBackend.Callback<List<UserInfo>> {
+                override fun onOk(value: List<UserInfo>) {
+                    post {
+                        if (seq == searchSeq) renderUsers(value)
+                    }
+                }
+
+                override fun onErr(message: String) {
+                    post {
+                        if (seq != searchSeq) return@post
+                        searching = false
+                        status.text = "搜索失败：" + Err.friendly(message)
+                    }
+                }
+            })
+        } else {
+            b.searchPublicRooms(q, object : ChatBackend.Callback<List<RoomInfo>> {
+                override fun onOk(value: List<RoomInfo>) {
+                    post {
+                        if (seq == searchSeq) renderRooms(value, q)
+                    }
+                }
+
+                override fun onErr(message: String) {
+                    post {
+                        if (seq != searchSeq) return@post
+                        searching = false
+                        status.text = "搜索失败：" + Err.friendly(message)
+                    }
+                }
+            })
+        }
+    }
+
+    private fun renderUsers(list: List<UserInfo>?) {
+        searching = false
+        results.removeAllViews()
+        if (list == null || list.isEmpty()) {
+            val q = input.text.toString().trim()
+            val bad = Addr.problem(q, account.isMatrix())
+            if (bad != null) {
+                status.text = "没有搜到这个人"
+                note(bad)
+                return
+            }
+            status.text = "没有搜到这个人的公开资料。如果 ID 没写错，可以直接私聊："
+            if (q.isNotEmpty()) addDirect(q)
+            return
+        }
+        status.text = list.size.toString() + " 个结果"
+        for (u in list) {
+            if (Addr.of(u.id) == Addr.XMPP && !Addr.validXmppJid(u.id)) continue
+            val name = if (u.name.isEmpty()) u.id else u.name
+            addRow(
+                u.avatar, seed(u.id), name,
+                u.id + (if (u.friend) " · 已加好友" else ""),
+                "私聊", false
+            ) {
+                host.pickedUser(u.id, u.name)
+            }
+        }
+    }
+
+    private fun addDirect(id: String) {
+        val bad = Addr.problem(id, account.isMatrix())
+        if (bad != null) {
+            note(bad)
+            return
+        }
+        addRow("", seed(id), id, "没有公开资料，按这个 ID 直接建会话", "私聊", true) {
+            host.pickedUser(id, id)
+        }
+    }
+
+    /** 说明卡：不跑请求，只把话讲清楚 */
+    private fun note(text: String) {
+        val card = Ui.col(context)
+        card.background = Theme.panel(context, Theme.SURF, Theme.LINE, 14f, 1.5f, 4f)
+        card.setPadding(
+            Ui.dp(context, 16f), Ui.dp(context, 14f),
+            Ui.dp(context, 16f), Ui.dp(context, 14f)
+        )
+        val t = Ui.text(context, text, 12.5f, Theme.INK)
+        t.setLineSpacing(Ui.dp(context, 4f).toFloat(), 1f)
+        card.addView(t)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = Ui.dp(context, 10f)
+        results.addView(card, lp)
+    }
+
+    private fun renderRooms(list: List<RoomInfo>?, query: String) {
+        searching = false
+        lastRooms = if (list == null) ArrayList() else ArrayList(list)
+        lastRoomQuery = query
+        results.removeAllViews()
+        if (list == null || list.isEmpty()) {
+            status.text = "没搜到公开房间。也可以直接输入房间地址加入。"
+            if (query.startsWith("#") || query.startsWith("!")) {
+                addJoin(query, query, "按地址加入")
+            }
+            return
+        }
+        status.text = list.size.toString() + " 个房间"
+        for (r in list) {
+            val sub = (if (r.topic.isEmpty()) r.id else r.topic) +
+                (if (r.members > 0) " · " + r.members + " 人" else "")
+            val rn = if (r.name.isEmpty()) r.id else r.name
+            addRow(r.avatar, seed(r.id), rn, sub, if (r.joined) "进入" else "加入", r.joined) {
+                join(r)
+            }
+        }
+    }
+
+    private fun addJoin(id: String, name: String, sub: String) {
+        val r = RoomInfo()
+        r.id = id
+        r.name = name
+        addRow("", seed(id), name, sub, "加入", true) { join(r) }
+    }
+
+    private fun join(r: RoomInfo) {
+        status.text = "正在进入 " + (if (r.name.isEmpty()) r.id else r.name) + "…"
+        val backend: ChatBackend
+        try {
+            backend = core.ensureBackend(account)
+        } catch (e: RuntimeException) {
+            status.text = "还没连上：" + e.message
+            return
+        }
+        backend.joinRoom(r.id, object : ChatBackend.Callback<String> {
+            override fun onOk(value: String) {
+                val peer = if (value.isEmpty()) r.id else value
+                val s: Session = core.ensureSession(
+                    account.id, peer,
+                    if (r.name.isEmpty()) peer else r.name, "group"
+                )
+                s.joined = true
+                core.db.upsertSession(s)
+                post {
+                    r.joined = true
+                    searchSeq++
+                    renderRooms(lastRooms, lastRoomQuery)
+                    status.text = "已加入 " + (if (r.name.isEmpty()) r.id else r.name) + "，正在打开…"
+                    host.openPeer(peer, s.name, "group")
+                }
+            }
+
+            override fun onErr(message: String) {
+                post { status.text = "进不去：$message" }
+            }
+        })
+    }
+
+    /** 地址属于另一个网络：讲清楚原因，并给一个「去加对应账号」的出口 */
+    private fun guardProtocol(q: String): Boolean {
+        val p = Addr.of(q)
+        if (p == Addr.UNKNOWN) return false
+        val matrixAccount = account.isMatrix()
+        if ((p == Addr.MATRIX && matrixAccount) || (p == Addr.XMPP && !matrixAccount)) return false
+
+        searching = false
+        results.removeAllViews()
+        val other = Addr.protocolName(p)
+        val mine = if (matrixAccount) "Matrix" else "XMPP"
+        status.text = "这是 $other 地址，当前账号是 $mine，不能直接加"
+
+        val card = Ui.col(context)
+        card.background = Theme.panel(context, Theme.SURF, Theme.LINE, 14f, 1.5f, 4f)
+        card.setPadding(
+            Ui.dp(context, 16f), Ui.dp(context, 14f),
+            Ui.dp(context, 16f), Ui.dp(context, 12f)
+        )
+        val clp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        clp.topMargin = Ui.dp(context, 12f)
+        results.addView(card, clp)
+
+        val h = Ui.title(context, "$other 和 $mine 是两个独立网络", 14f, Theme.INK)
+        h.typeface = Theme.BLACK
+        card.addView(h)
+        val body = Ui.text(
+            context,
+            "两个协议之间不能互相发消息，也没有办法把 $other 的账号「转换」过来。" +
+                "你输入的是 $q，要聊它，得先添加一个 $other 账号。",
+            12f, Theme.SUB
+        )
+        body.setLineSpacing(Ui.dp(context, 3f).toFloat(), 1f)
+        body.setPadding(0, Ui.dp(context, 6f), 0, Ui.dp(context, 12f))
+        card.addView(body)
+
+        val add = Ui.pill(
+            context, "添加 $other 账号", true
+        ) {
+            host.addAccount(if (p == Addr.MATRIX) Account.P_MATRIX else Account.P_XMPP)
+        }
+        card.addView(
+            add,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(context, 38f)
+            )
+        )
+        return true
+    }
+
+    private fun addRow(
+        avatar: String?, seed: String, title: String, sub: String,
+        action: String, filled: Boolean, run: Runnable
+    ) {
+        val row = Ui.row(context)
+        row.setPadding(
+            Ui.dp(context, 4f), Ui.dp(context, 12f),
+            Ui.dp(context, 4f), Ui.dp(context, 12f)
+        )
+        val av = Ui.Avatar(context)
+        av.set(seed)
+        av.group(title.startsWith("#") || title.startsWith("!"))
+        if (!avatar.isNullOrEmpty()) {
+            val hit: Bitmap? = ImageCache.get(context).peek(avatar)
+            if (hit != null) av.bitmap(hit)
+            else ImageCache.get(context).load(account.id, avatar) { bmp ->
+                if (bmp != null) av.bitmap(bmp)
+            }
+        }
+        row.addView(av, LinearLayout.LayoutParams(Ui.dp(context, 44f), Ui.dp(context, 44f)))
+        val mid = Ui.col(context)
+        val mlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        mlp.leftMargin = Ui.dp(context, 12f)
+        row.addView(mid, mlp)
+        val t = Ui.title(context, title, 14.5f, Theme.INK)
+        t.isSingleLine = true
+        t.ellipsize = TextUtils.TruncateAt.END
+        mid.addView(t)
+        val s = Ui.text(context, sub, 11.5f, Theme.SUB)
+        s.isSingleLine = true
+        s.ellipsize = TextUtils.TruncateAt.END
+        s.setPadding(0, Ui.dp(context, 3f), 0, 0)
+        mid.addView(s)
+        row.addView(Ui.pill(context, action, filled, run))
+        results.addView(row)
+        results.addView(Ui.hair(context))
+    }
+
+    companion object {
+        /** 头像首字母：@luogen:matrix.org -> L；#房间:server -> # */
+        private fun seed(id: String?): String {
+            if (id == null) return "?"
+            var s = id.trim()
+            if (s.startsWith("#") || s.startsWith("!")) return "#"
+            if (s.startsWith("@")) s = s.substring(1)
+            var cut = s.indexOf(':')
+            if (cut > 0) s = s.substring(0, cut)
+            cut = s.indexOf('@')
+            if (cut > 0) s = s.substring(0, cut)
+            return if (s.isEmpty()) "?" else s
+        }
+    }
+}

@@ -1,0 +1,749 @@
+package com.luogen.weavechat.ui4
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.text.InputType
+import android.text.Spannable
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.TextUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
+import android.text.style.URLSpan
+import android.text.util.Linkify
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.regex.Pattern
+
+/**
+ * ui4 构件工厂：硬边框、实心投影、方块头像、荧光强调。
+ * 所有控件自绘，不套任何系统控件外观。
+ */
+object Ui {
+
+    @JvmField val MED: Typeface = Theme.BOLD
+    @JvmField val REG: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+
+    @JvmStatic
+    fun dp(c: Context, v: Float): Int = Theme.dp(c, v)
+
+    /** 把任意 http/https/裸域名变成高亮链接，点击走内置 WebActivity，而不是跳出 App。 */
+    @JvmStatic
+    fun linkify(tv: TextView, ctx: Context) {
+        val cs = tv.text
+        if (cs !is Spannable) return
+        val sp = cs
+        // 先兜住不带 http:// 的裸域名；Android 自带 WEB_URLS 只认协议或 www.
+        val bare = Pattern.compile(
+            "(?i)(?<![\\w@])((?:[a-z0-9-]+\\.)+(?:com|org|net|io|cn|me|dev|app|xyz|co|tv|info|chat|social|moe|top|site|online|link)(?:/[^\\s，。；、）)]*)?)"
+        )
+        Linkify.addLinks(sp, bare, "https://")
+        Linkify.addLinks(sp, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
+        val spans = sp.getSpans(0, sp.length, URLSpan::class.java)
+        for (span in spans) {
+            val start = sp.getSpanStart(span)
+            val end = sp.getSpanEnd(span)
+            val url = span.url
+            sp.removeSpan(span)
+            sp.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    try {
+                        val i = Intent(ctx, WebActivity::class.java)
+                        i.putExtra("url", url)
+                        ctx.startActivity(i)
+                    } catch (_: Exception) {
+                    }
+                }
+
+                override fun updateDrawState(ds: TextPaint) {
+                    ds.color = Theme.ACCENT
+                    ds.isUnderlineText = true
+                }
+            }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        tv.movementMethod = LinkMovementMethod.getInstance()
+        tv.highlightColor = Color.TRANSPARENT
+    }
+
+    /** 让内容避开状态栏、导航栏与刘海 */
+    @JvmStatic
+    fun insets(root: View) {
+        root.setOnApplyWindowInsetsListener { v, ins ->
+            val top = ins.systemWindowInsetTop
+            val bottom = ins.systemWindowInsetBottom
+            v.setPadding(0, top, 0, bottom)
+            ins
+        }
+        root.requestApplyInsets()
+    }
+
+    // ---------------- 文字 ----------------
+
+    @JvmStatic
+    fun text(c: Context, s: String, sp: Float, color: Int): TextView {
+        val t = TextView(c)
+        t.text = s
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        t.setTextColor(color)
+        t.typeface = REG
+        t.includeFontPadding = false
+        return t
+    }
+
+    @JvmStatic
+    fun title(c: Context, s: String, sp: Float, color: Int): TextView {
+        val t = text(c, s, sp, color)
+        t.typeface = Theme.BOLD
+        return t
+    }
+
+    /** 小节标签：等宽、全大写、加字距，像机器打出来的编号 */
+    @JvmStatic
+    fun label(c: Context, s: String): TextView {
+        val t = text(c, s, 9.5f, Theme.SUB)
+        t.typeface = Theme.MONO
+        t.isAllCaps = true
+        t.letterSpacing = 0.14f
+        return t
+    }
+
+    /** 页面大标题：最重的一档字重 */
+    @JvmStatic
+    fun display(c: Context, s: String): TextView {
+        val t = text(c, s, 30f, Theme.INK)
+        t.typeface = Theme.BLACK
+        t.letterSpacing = -0.035f
+        return t
+    }
+
+    /** 等宽小字，用于时间、ID、状态 */
+    @JvmStatic
+    fun mono(c: Context, s: String, sp: Float, color: Int): TextView {
+        val t = text(c, s, sp, color)
+        t.typeface = Theme.MONO
+        return t
+    }
+
+    // ---------------- 容器 ----------------
+
+    @JvmStatic
+    fun col(c: Context): LinearLayout {
+        val l = LinearLayout(c)
+        l.orientation = LinearLayout.VERTICAL
+        return l
+    }
+
+    @JvmStatic
+    fun row(c: Context): LinearLayout {
+        val l = LinearLayout(c)
+        l.orientation = LinearLayout.HORIZONTAL
+        l.gravity = Gravity.CENTER_VERTICAL
+        return l
+    }
+
+    @JvmStatic
+    fun spacer(c: Context, h: Float): View {
+        val v = View(c)
+        v.layoutParams = LinearLayout.LayoutParams(1, dp(c, h))
+        return v
+    }
+
+    /** 柔和分隔线（贴在面板内部，不用硬黑） */
+    @JvmStatic
+    fun hair(c: Context): View = hair(c, 0f)
+
+    @JvmStatic
+    fun hair(c: Context, insetDp: Float): View {
+        val v = View(c)
+        v.setBackgroundColor(Theme.LINE_SOFT)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            maxOf(1, dp(c, 0.8f))
+        )
+        lp.leftMargin = dp(c, insetDp)
+        v.layoutParams = lp
+        return v
+    }
+
+    /** 贴纸卡片：白底 + 墨线 + 右下实心投影 */
+    @JvmStatic
+    fun card(c: Context): LinearLayout {
+        val l = col(c)
+        l.background = Theme.panel(c)
+        l.clipToOutline = false
+        l.setPadding(dp(c, 16f), dp(c, 14f), dp(c, 16f), dp(c, 14f))
+        return l
+    }
+
+    // ---------------- 动效 ----------------
+
+    /** 按钮按下去：轻轻缩一下，像真的被按进纸面 */
+    @JvmStatic
+    fun tap(v: View, onClick: Runnable?) {
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.97f).scaleY(0.97f)
+                    .setDuration(70).setInterpolator(DecelerateInterpolator()).start()
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> view.animate().scaleX(1f).scaleY(1f)
+                    .setDuration(130).setInterpolator(DecelerateInterpolator()).start()
+            }
+            false
+        }
+        if (onClick != null) v.setOnClickListener { runSafely(v, onClick) }
+    }
+
+    /** 列表行：换成次级底色，不缩放；点击交给系统 OnClickListener，慢一点也不会被当成“长按”丢掉 */
+    @JvmStatic
+    fun press(v: View, onClick: Runnable?) {
+        val origin = v.background
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.setBackgroundColor(Theme.alpha(Theme.SURF2, 0.75f))
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> view.background = origin
+            }
+            false
+        }
+        if (onClick != null) v.setOnClickListener { runSafely(v, onClick) }
+    }
+
+    /** 点任何按钮都不许把整个界面带走：出错只弹一句提示并写日志 */
+    @JvmStatic
+    fun runSafely(v: View, r: Runnable?) {
+        if (r == null) return
+        try {
+            r.run()
+        } catch (e: RuntimeException) {
+            android.util.Log.e("weavechat", "操作失败", e)
+            val a = activityOf(v.context)
+            if (a != null && !a.isFinishing) {
+                val msg = e.message
+                notice(a, "这一步没成功：" + (if (TextUtils.isEmpty(msg)) e.javaClass.simpleName else msg!!))
+            }
+        }
+    }
+
+    @JvmStatic
+    fun activityOf(c: Context?): Activity? {
+        var cur = c
+        while (cur is ContextWrapper) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+        }
+        return null
+    }
+
+    // ---------------- 图标 / 按钮 ----------------
+
+    @JvmStatic
+    fun icon(c: Context, g: Glyph, color: Int, sizeDp: Float): IconView {
+        val v = IconView(c)
+        v.glyph(g).color(color)
+        v.layoutParams = LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp))
+        return v
+    }
+
+    @JvmStatic
+    fun iconButton(c: Context, g: Glyph, onClick: Runnable?): LinearLayout =
+        iconButton(c, g, Theme.INK, onClick)
+
+    @JvmStatic
+    fun iconButton(c: Context, g: Glyph, color: Int, onClick: Runnable?): LinearLayout {
+        val box = LinearLayout(c)
+        box.gravity = Gravity.CENTER
+        val ic = IconView(c)
+        ic.glyph(g).color(color).stroke(2.2f)
+        box.addView(ic, LinearLayout.LayoutParams(dp(c, 21f), dp(c, 21f)))
+        box.layoutParams = LinearLayout.LayoutParams(dp(c, 42f), dp(c, 42f))
+        tap(box, onClick)
+        return box
+    }
+
+    /** 实心主按钮：墨边 + 右下实心投影，按下去会缩 */
+    @JvmStatic
+    fun primary(c: Context, s: String, onClick: Runnable?): TextView {
+        val t = title(c, s, 15.5f, Theme.ON_ACCENT)
+        t.gravity = Gravity.CENTER
+        t.typeface = Theme.BLACK
+        t.letterSpacing = 0.04f
+        t.background = Theme.panel(c, Theme.ACCENT, Theme.LINE, 13f, 1.5f, 4f)
+        t.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 54f))
+        tap(t, onClick)
+        return t
+    }
+
+    /** 次按钮：白底 + 墨线 + 实心投影 */
+    @JvmStatic
+    fun outline(c: Context, s: String, onClick: Runnable?): TextView {
+        val t = title(c, s, 15f, Theme.INK)
+        t.gravity = Gravity.CENTER
+        t.typeface = Theme.BOLD
+        t.background = Theme.panel(c, Theme.SURF, Theme.LINE, 13f, 1.5f, 3f)
+        t.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 50f))
+        tap(t, onClick)
+        return t
+    }
+
+    /** 小方块按钮（列表右侧的“私聊 / 加入”） */
+    @JvmStatic
+    fun pill(c: Context, s: String, filled: Boolean, onClick: Runnable?): TextView {
+        val t = title(c, s, 12f, if (filled) Theme.ON_ACCENT else Theme.INK)
+        t.typeface = Theme.BOLD
+        t.gravity = Gravity.CENTER
+        t.letterSpacing = 0.03f
+        t.setPadding(dp(c, 13f), 0, dp(c, 13f), 0)
+        t.background = if (filled) {
+            Theme.panel(c, Theme.ACCENT, Theme.LINE, 9f, 1.4f, 2.5f)
+        } else {
+            Theme.panel(c, Theme.SURF, Theme.LINE, 9f, 1.4f, 2.5f)
+        }
+        t.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(c, 32f))
+        tap(t, onClick)
+        return t
+    }
+
+    /** 输入框：整块带墨边的方盒，标签在上，聚焦时边框变主色 */
+    class Field internal constructor(ctx: Context, label: String, hintText: String) {
+        @JvmField val box: LinearLayout
+        @JvmField val edit: EditText
+        private val c: Context
+        private val hint: String
+
+        init {
+            c = ctx
+            hint = hintText
+            box = col(ctx)
+            box.background = Theme.panel(ctx, Theme.SURF, Theme.LINE, 12f, 1.5f, 3f)
+            box.setPadding(dp(ctx, 13f), dp(ctx, 9f), dp(ctx, 13f), dp(ctx, 9f))
+            val lab = label(ctx, label)
+            box.addView(lab)
+            edit = EditText(ctx)
+            edit.hint = hintText
+            edit.setTextColor(Theme.INK)
+            edit.setHintTextColor(Theme.alpha(Theme.SUB, 0.75f))
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            edit.typeface = REG
+            edit.background = null
+            edit.setPadding(0, dp(ctx, 6f), 0, dp(ctx, 4f))
+            edit.isSingleLine = true
+            edit.inputType = InputType.TYPE_CLASS_TEXT
+            box.addView(edit)
+            edit.setOnFocusChangeListener { _, has ->
+                box.background = Theme.panel(
+                    ctx, Theme.SURF, if (has) Theme.ACCENT else Theme.LINE,
+                    12f, if (has) 2f else 1.5f, 3f
+                )
+            }
+        }
+
+        fun value(): String = edit.text.toString().trim()
+
+        fun setText(s: String) {
+            edit.setText(s)
+        }
+
+        fun error() {
+            box.background = Theme.panel(c, Theme.SURF, Theme.DANGER, 12f, 2f, 3f)
+        }
+
+        fun normal() {
+            val f = edit.hasFocus()
+            box.background = Theme.panel(
+                c, Theme.SURF, if (f) Theme.ACCENT else Theme.LINE, 12f,
+                if (f) 2f else 1.5f, 3f
+            )
+        }
+
+        fun password(): Field {
+            edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            edit.hint = hint
+            return this
+        }
+    }
+
+    @JvmStatic
+    fun field(c: Context, label: String, hint: String): Field = Field(c, label, hint)
+
+    // ---------------- 自绘开关 ----------------
+
+    class SwitchRow @JvmOverloads constructor(
+        c: Context,
+        title: String,
+        sub: String?,
+        checked: Boolean,
+        holder: BooleanArray?
+    ) : LinearLayout(c) {
+        fun interface OnChange {
+            fun onChanged(value: Boolean)
+        }
+
+        private val sw: SwitchView
+        private var onChange: OnChange? = null
+
+        init {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(c, 16f), dp(c, 13f), dp(c, 14f), dp(c, 13f))
+            val mid = col(c)
+            addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            mid.addView(title(c, title, 14.5f, Theme.INK))
+            if (!TextUtils.isEmpty(sub)) {
+                val s = text(c, sub!!, 11f, Theme.SUB)
+                s.setPadding(0, dp(c, 4f), dp(c, 12f), 0)
+                mid.addView(s)
+            }
+            sw = SwitchView(c)
+            sw.checked = checked
+            addView(sw, LinearLayout.LayoutParams(dp(c, 48f), dp(c, 28f)))
+            setOnClickListener {
+                sw.checked = !sw.checked
+                sw.invalidate()
+                holder?.set(0, sw.checked)
+                onChange?.onChanged(sw.checked)
+            }
+        }
+
+        fun onChange(cb: OnChange): SwitchRow {
+            onChange = cb
+            return this
+        }
+
+        fun value(): Boolean = sw.checked
+    }
+
+    /** 方块开关：方轨道 + 方块滑块，选中是荧光色 */
+    class SwitchView(c: Context) : View(c) {
+        @JvmField var checked: Boolean = false
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val knob = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        init {
+            edge.style = Paint.Style.STROKE
+            edge.strokeWidth = Theme.dp(c, 1.6f).toFloat()
+            edge.color = Theme.LINE
+            knob.color = Theme.INK
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = Theme.dp(context, 7f).toFloat()
+            val box = RectF(1f, 1f, w - 1f, h - 1f)
+            fill.color = if (checked) Theme.POP else (if (Theme.dark) Theme.SURF2 else Theme.SURF)
+            c.drawRoundRect(box, r, r, fill)
+            c.drawRoundRect(box, r, r, edge)
+
+            val ks = h - Theme.dp(context, 10f)
+            val ky = (h - ks) / 2f
+            val kx = if (checked) w - ks - Theme.dp(context, 5f) else Theme.dp(context, 5f).toFloat()
+            knob.color = if (checked) Theme.ON_POP else Theme.alpha(Theme.SUB, 0.6f)
+            val kr = Theme.dp(context, 4f).toFloat()
+            c.drawRoundRect(RectF(kx, ky, kx + ks, ky + ks), kr, kr, knob)
+        }
+    }
+
+    // ---------------- 分段控件 ----------------
+
+    /** 分段控件：整块墨边盒子，选中的那格反白成墨色块 */
+    class Seg(c: Context, vararg items: String) : View(c) {
+        private val items: Array<out String> = items
+        private var index = 0
+        private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val tx = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        @JvmField var onPick: Runnable? = null
+
+        init {
+            tx.typeface = Theme.BOLD
+            tx.textAlign = Paint.Align.CENTER
+            edge.style = Paint.Style.STROKE
+            edge.strokeWidth = Theme.dp(c, 1.5f).toFloat()
+        }
+
+        fun select(i: Int) {
+            index = i
+            invalidate()
+        }
+
+        fun index(): Int = index
+
+        private fun itemW(): Float = width / items.size.toFloat()
+
+        override fun onDraw(c: Canvas) {
+            val h = height.toFloat()
+            val w = width.toFloat()
+            val rad = Theme.dp(context, 12f).toFloat()
+            bg.color = Theme.SURF
+            c.drawRoundRect(RectF(0f, 0f, w, h), rad, rad, bg)
+            val x0 = index * itemW()
+            fill.color = Theme.INK
+            c.drawRoundRect(RectF(x0 + 2, 2f, x0 + itemW() - 2, h - 2), rad - 2, rad - 2, fill)
+            edge.color = Theme.LINE
+            c.drawRoundRect(RectF(0f, 0f, w, h), rad, rad, edge)
+
+            tx.textSize = Theme.dp(context, 13.5f).toFloat()
+            for (i in items.indices) {
+                tx.color = if (i == index) Theme.BG else Theme.SUB
+                val fm = tx.fontMetrics
+                val by = h / 2f - (fm.ascent + fm.descent) / 2f
+                c.drawText(items[i], i * itemW() + itemW() / 2f, by, tx)
+            }
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP) {
+                var i = Math.floor((e.x / itemW()).toDouble()).toInt()
+                if (i < 0) i = 0
+                if (i >= items.size) i = items.size - 1
+                if (i != index) {
+                    index = i
+                    invalidate()
+                    onPick?.run()
+                }
+            }
+            return true
+        }
+    }
+
+    // ---------------- 头像 ----------------
+
+    /** 方块头像：硬边框 + 实心投影 + 强色块，首字母压在中间 */
+    class Avatar(c: Context) : View(c) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val txt = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val dotEdge = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var name = ""
+        private var group = false
+        private var online = false
+        private var showDot = false
+        private var bmp: Bitmap? = null
+        private val box = RectF()
+        private val shadowBox = RectF()
+        private val dotBox = RectF()
+        private val clip = Path()
+        private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+        init {
+            txt.textAlign = Paint.Align.CENTER
+            txt.typeface = Theme.BLACK
+            shadow.color = if (Theme.dark) 0xFFE9EBF0.toInt() else 0xFF101319.toInt()
+            edge.style = Paint.Style.STROKE
+            edge.strokeWidth = Theme.dp(c, 1.6f).toFloat()
+            edge.color = if (Theme.dark) 0xFF0A0B0E.toInt() else 0xFF101319.toInt()
+            dotEdge.style = Paint.Style.STROKE
+            dotEdge.strokeWidth = Theme.dp(c, 1.6f).toFloat()
+            dotEdge.color = if (Theme.dark) 0xFF0A0B0E.toInt() else 0xFF101319.toInt()
+        }
+
+        fun set(name: String?): Avatar {
+            this.name = name ?: ""
+            bmp = null
+            invalidate()
+            return this
+        }
+
+        fun bitmap(b: Bitmap?): Avatar {
+            bmp = b
+            invalidate()
+            return this
+        }
+
+        fun group(g: Boolean): Avatar {
+            group = g
+            invalidate()
+            return this
+        }
+
+        fun online(on: Boolean): Avatar {
+            online = on
+            showDot = on
+            invalidate()
+            return this
+        }
+
+        fun dot(show: Boolean): Avatar {
+            showDot = show
+            invalidate()
+            return this
+        }
+
+        private fun indexFor(s: String): Int {
+            var h = 0
+            for (ch in s) h = h * 31 + ch.code
+            return Math.abs(h) % PALETTE.size
+        }
+
+        override fun onDraw(c: Canvas) {
+            val off = Theme.dp(context, 2.4f).toFloat()
+            val w = width - off
+            val h = height - off
+            val rad = minOf(w, h) * 0.28f
+            box.set(0f, 0f, w, h)
+            shadowBox.set(off, off, w + off, h + off)
+
+            c.drawRoundRect(shadowBox, rad, rad, shadow)
+            val b = bmp
+            if (b != null) {
+                clip.reset()
+                clip.addRoundRect(box, rad, rad, Path.Direction.CW)
+                c.save()
+                c.clipPath(clip)
+                c.drawBitmap(b, null, box, bmpPaint)
+                c.restore()
+            } else {
+                fill.color = if (group) Theme.INK else PALETTE[indexFor(name)]
+                c.drawRoundRect(box, rad, rad, fill)
+                val s = if (group) "#" else (if (name.isEmpty()) "?" else name.substring(0, 1).uppercase())
+                txt.color = if (group) Theme.BG else 0xFFFFFFFF.toInt()
+                txt.textSize = minOf(w, h) * (if (group) 0.54f else 0.46f)
+                val fm = txt.fontMetrics
+                c.drawText(s, w / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, txt)
+            }
+            c.drawRoundRect(box, rad, rad, edge)
+
+            if (showDot && !group) {
+                val d = maxOf(w * 0.26f, Theme.dp(context, 8f).toFloat())
+                val dx = w - d * 0.55f
+                val dy = h - d * 0.55f
+                dot.color = if (online) Theme.POP else Theme.SURF2
+                dotBox.set(dx - d / 2, dy - d / 2, dx + d / 2, dy + d / 2)
+                c.drawRoundRect(dotBox, d * 0.3f, d * 0.3f, dot)
+                c.drawRoundRect(dotBox, d * 0.3f, d * 0.3f, dotEdge)
+            }
+        }
+
+        companion object {
+            private val PALETTE = intArrayOf(
+                0xFF2F52FF.toInt(), 0xFFE8452B.toInt(), 0xFF0E9F6E.toInt(),
+                0xFFB14BFF.toInt(), 0xFF0E8FA3.toInt(), 0xFFD98A00.toInt()
+            )
+        }
+    }
+
+    // ---------------- 气泡 ----------------
+
+    /** 硬边气泡：墨线 + 右下实心投影，自己发的是荧光绿 */
+    class BubbleBg(c: Context, private val out: Boolean, radiusDp: Float) : Drawable() {
+        private val radiusPx: Float = Theme.dp(c, radiusDp).toFloat()
+        private val off: Float = Theme.dp(c, 2.4f).toFloat()
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val path = Path()
+        private val rect = RectF()
+
+        init {
+            fill.color = if (out) Theme.OUT_BG else Theme.IN_BG
+            edge.style = Paint.Style.STROKE
+            edge.strokeWidth = maxOf(1, Theme.dp(c, 1.4f)).toFloat()
+            edge.color = if (out) Theme.OUT_LINE else Theme.IN_LINE
+            shadow.color = if (Theme.dark) 0xFFE9EBF0.toInt() else 0xFF101319.toInt()
+            shadow.alpha = if (out) 210 else 150
+        }
+
+        fun outgoing(): Boolean = out
+
+        override fun draw(c: Canvas) {
+            rect.set(bounds)
+            rect.right -= off
+            rect.bottom -= off
+            val inset = edge.strokeWidth / 2f
+            rect.inset(inset, inset)
+            path.reset()
+            path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+            c.save()
+            c.translate(off, off)
+            c.drawPath(path, shadow)
+            c.restore()
+            c.drawPath(path, fill)
+            c.drawPath(path, edge)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fill.alpha = alpha
+            edge.alpha = alpha
+            shadow.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+    }
+
+    // ---------------- 轻提示 ----------------
+
+    private var noticeView: View? = null
+
+    @JvmStatic
+    fun notice(a: Activity?, msg: String) {
+        if (a == null || a.isFinishing || a.isDestroyed) return
+        val root = a.findViewById<ViewGroup>(android.R.id.content) ?: return
+        if (noticeView != null && noticeView!!.parent === root) root.removeView(noticeView)
+        val t = text(a, msg, 13f, Theme.BG)
+        t.typeface = Theme.BOLD
+        t.gravity = Gravity.CENTER
+        t.maxLines = 3
+        t.setPadding(dp(a, 18f), dp(a, 12f), dp(a, 18f), dp(a, 12f))
+        t.background = Theme.panel(a, Theme.INK, Theme.INK, 12f, 1.4f, 3f)
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        lp.bottomMargin = dp(a, 96f)
+        lp.leftMargin = dp(a, 24f)
+        lp.rightMargin = dp(a, 24f)
+        root.addView(t, lp)
+        noticeView = t
+        t.alpha = 0f
+        t.translationY = dp(a, 10f).toFloat()
+        t.animate().alpha(1f).translationY(0f).setDuration(160).start()
+        t.postDelayed({
+            if (t.parent == null) return@postDelayed
+            t.animate().alpha(0f).translationY(dp(a, 8f).toFloat()).setDuration(180)
+                .withEndAction {
+                    (t.parent as? ViewGroup)?.removeView(t)
+                }.start()
+        }, 1500)
+    }
+
+    /** 让一段可能抛错的动作不至于把 Activity 拖崩 */
+    @JvmStatic
+    fun guard(a: Activity, r: Runnable) {
+        try {
+            r.run()
+        } catch (e: RuntimeException) {
+            android.util.Log.e("weavechat", "ui action failed", e)
+            notice(a, "这个操作没成功：" + (e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    @JvmStatic
+    fun softTag(c: Context, color: Int): Drawable =
+        Theme.panel(c, Theme.alpha(color, 0.16f), Theme.LINE, 8f, 1.2f, 2f)
+}

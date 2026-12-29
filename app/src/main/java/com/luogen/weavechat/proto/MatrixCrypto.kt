@@ -1,0 +1,485 @@
+package com.luogen.weavechat.proto
+
+import android.util.Base64
+import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.Session
+import org.json.JSONArray
+import org.json.JSONObject
+import org.matrix.rustcomponents.sdk.crypto.ConfirmVerificationResult
+import org.matrix.rustcomponents.sdk.crypto.DecryptionException
+import org.matrix.rustcomponents.sdk.crypto.DeviceLists
+import org.matrix.rustcomponents.sdk.crypto.EncryptionSettings
+import org.matrix.rustcomponents.sdk.crypto.EventEncryptionAlgorithm
+import org.matrix.rustcomponents.sdk.crypto.HistoryVisibility
+import org.matrix.rustcomponents.sdk.crypto.OlmMachine
+import org.matrix.rustcomponents.sdk.crypto.OutgoingVerificationRequest
+import org.matrix.rustcomponents.sdk.crypto.Request
+import org.matrix.rustcomponents.sdk.crypto.RequestType
+import org.matrix.rustcomponents.sdk.crypto.RoomKeyCounts
+import org.matrix.rustcomponents.sdk.crypto.RoomKeyInfo
+import org.matrix.rustcomponents.sdk.crypto.Sas
+import org.matrix.rustcomponents.sdk.crypto.SyncChangesResult
+import org.matrix.rustcomponents.sdk.crypto.Verification
+import org.matrix.rustcomponents.sdk.crypto.VerificationRequest
+import uniffi.matrix_sdk_crypto.DecryptionSettings
+import uniffi.matrix_sdk_crypto.TrustRequirement
+import java.io.File
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.LinkedHashMap
+
+/**
+ * 端到端加密：把网络层留给 MatrixBackend，Olm/Megolm、设备密钥、密钥分发、
+ * 解密全部交给 Matrix 官方 Rust 加密核心（matrix-sdk-crypto）。
+ *
+ * 不做“自己写密码学”。本类只负责：
+ * 1. 初始化 OlmMachine（本地加密库，口令由 Keystore 保护）；
+ * 2. 把 /sync 里的 to-device、device_lists、one-time key 计数喂给它；
+ * 3. 把它产生的请求（keys/upload、keys/query、keys/claim、sendToDevice、send）发出去；
+ * 4. 发消息前加密，收消息后解密。
+ */
+internal class MatrixCrypto private constructor(
+    private val backend: MatrixBackend,
+    private val acc: Account,
+    private val core: Core,
+    private val machine: OlmMachine
+) {
+
+    private val decryptSettings = DecryptionSettings(TrustRequirement.UNTRUSTED)
+    private var lastRequestAt: Long = 0
+    @Volatile
+    private var lastError: String = ""
+    @Volatile
+    private var lastDecryptError: String = ""
+    @Volatile
+    private var warnedKeyUpload: Boolean = false
+    private val vreqs = LinkedHashMap<String, VerificationRequest>()
+    private val sasMap = LinkedHashMap<String, Sas>()
+
+    @Synchronized
+    @Throws(Exception::class)
+    fun receiveSync(sync: JSONObject) {
+        val td = sync.optJSONObject("to_device")
+        val events = td?.optJSONArray("events")
+        val toDevice = events?.toString() ?: "[]"
+
+        val dl = sync.optJSONObject("device_lists")
+        val changed = strList(dl?.optJSONArray("changed"))
+        val left = strList(dl?.optJSONArray("left"))
+        val lists = DeviceLists(changed, left)
+
+        val counts = HashMap<String, Int>()
+        val kc = sync.optJSONObject("device_one_time_keys_count")
+        if (kc != null) {
+            val it = kc.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                counts[k] = kc.optInt(k)
+            }
+        }
+        val fallback = strList(sync.optJSONArray("device_unused_fallback_key_types"))
+        val next = sync.optString("next_batch", "")
+
+        val res = machine.receiveSyncChanges(toDevice, lists, counts, fallback, next, decryptSettings)
+        if (res.roomKeyInfos != null) {
+            for (info in res.roomKeyInfos) {
+                if (info.roomId == null) continue
+                val rid = info.roomId
+                // 新收到的房间密钥可能正好能解开之前的占位消息：删占位、拉历史、刷界面
+                core.db.deleteUndecryptable(acc.id, rid)
+                val s = core.db.session(acc.id, rid)
+                if (s != null) backend.loadHistory(s, 100)
+                core.dispatchMessages(acc.id, rid)
+            }
+        }
+        pump()
+    }
+
+    /** 发消息前调用：确保房间密钥已分发给所有成员设备，然后返回 m.room.encrypted 的 content。 */
+    @Synchronized
+    @Throws(Exception::class)
+    fun encryptForRoom(roomId: String, clear: JSONObject): JSONObject {
+        val users = backend.memberIds(roomId)
+        if (users.isEmpty()) users.add(acc.userId)
+        // 设备密钥查询/一次性密钥认领可能要来回几轮，别只发一次就急着加密
+        for (i in 0 until 4) {
+            val missing = machine.getMissingSessions(users) ?: break
+            sendOne(missing)
+        }
+        val share = machine.shareRoomKey(roomId, users, settings())
+        if (share != null) for (r in share) sendOne(r)
+        val enc = machine.encrypt(roomId, "m.room.message", clear.toString())
+        return JSONObject(enc)
+    }
+
+    /**
+     * 解密一条 m.room.encrypted 事件；成功返回明文事件（含 type/content），
+     * 缺密钥返回 null，并顺带向自己的其它设备请求房间密钥。
+     */
+    @Synchronized
+    fun decrypt(event: JSONObject, roomId: String): JSONObject? {
+        return try {
+            val clear = machine.decryptRoomEvent(event.toString(), roomId, false, false, decryptSettings)
+                .clearEvent
+            JSONObject(clear)
+        } catch (e: Exception) {
+            val m = e.message
+            lastDecryptError = "解密失败：" + (m ?: e.toString())
+            maybeRequestKey(event, roomId)
+            null
+        }
+    }
+
+    private fun maybeRequestKey(event: JSONObject, roomId: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastRequestAt < 15000) return
+        lastRequestAt = now
+        try {
+            if (machine.requestRoomKey(event.toString(), roomId) != null) pump()
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    fun status(): String {
+        return try {
+            val c = machine.roomKeyCounts()
+            "设备 " + acc.deviceId + " · 本机密钥 " + c.total + " 条" +
+                (if (lastError.isEmpty()) "" else " · " + lastError) +
+                (if (lastDecryptError.isEmpty()) "" else " · " + lastDecryptError)
+        } catch (_: Exception) {
+            "设备 " + acc.deviceId
+        }
+    }
+
+    /** 只返回密钥请求错误；解密失败不算“密钥上传失败”，避免提示条永远红着。 */
+    fun requestError(): String = lastError
+
+    @Synchronized
+    fun identity(): Map<String, String> {
+        return try {
+            machine.identityKeys()
+        } catch (_: Exception) {
+            HashMap()
+        }
+    }
+
+    @Synchronized
+    fun pump() {
+        if (System.currentTimeMillis() - lastRequestAt < 0) return
+        for (guard in 0 until 30) {
+            val list = try {
+                machine.outgoingRequests()
+            } catch (_: Exception) {
+                return
+            }
+            if (list == null || list.isEmpty()) return
+            var progress = false
+            for (r in list) {
+                try {
+                    progress = sendOne(r) || progress
+                } catch (e: Exception) {
+                    // 网络失败就留着，下次 sync 再发；把错误留下来给诊断页
+                    lastError = "密钥请求 " + r.javaClass.simpleName + " 失败：" + e.message
+                    android.util.Log.e("WeaveCrypto", lastError, e)
+                    if (r is Request.KeysUpload && !warnedKeyUpload) {
+                        warnedKeyUpload = true
+                        core.toast("设备密钥上传失败：" + e.message)
+                    }
+                }
+            }
+            if (!progress) return
+        }
+    }
+
+    /** 发送一个加密机请求；成功交给 markRequestAsSent。返回是否处理成功。 */
+    private fun sendOne(r: Request): Boolean {
+        var body: JSONObject? = null
+        val method: String
+        val path: String
+        val type: RequestType
+        when (r) {
+            is Request.KeysUpload -> {
+                method = "POST"
+                path = "/_matrix/client/v3/keys/upload"
+                body = JSONObject(r.body)
+                type = RequestType.KEYS_UPLOAD
+            }
+            is Request.KeysQuery -> {
+                method = "POST"
+                path = "/_matrix/client/v3/keys/query"
+                val dk = JSONObject()
+                for (u in r.users) dk.put(u, JSONObject())
+                body = JSONObject().put("device_keys", dk)
+                type = RequestType.KEYS_QUERY
+            }
+            is Request.KeysClaim -> {
+                method = "POST"
+                path = "/_matrix/client/v3/keys/claim"
+                val otk = JSONObject()
+                for ((user, devs) in r.oneTimeKeys) {
+                    val dev = JSONObject()
+                    for ((k, v) in devs) dev.put(k, v)
+                    otk.put(user, dev)
+                }
+                body = JSONObject().put("one_time_keys", otk)
+                type = RequestType.KEYS_CLAIM
+            }
+            is Request.ToDevice -> {
+                method = "PUT"
+                path = "/_matrix/client/v3/sendToDevice/" + MatrixBackend.encSeg(r.eventType) +
+                    "/" + MatrixBackend.encSeg(r.requestId)
+                // 规范要求 {"messages": {用户: {设备: 内容}}}；
+                // 加密核心给的是里面的 messages 映射，直接发会报 M_MISSING_PARAM: ['messages']。
+                val rawBody = JSONObject(r.body)
+                body = JSONObject().put("messages", if (rawBody.has("messages")) rawBody.opt("messages") else rawBody)
+                type = RequestType.TO_DEVICE
+            }
+            is Request.RoomMessage -> {
+                method = "PUT"
+                path = "/_matrix/client/v3/rooms/" + MatrixBackend.encSeg(r.roomId) +
+                    "/send/" + MatrixBackend.encSeg(r.eventType) +
+                    "/" + MatrixBackend.encSeg(r.requestId)
+                body = JSONObject(r.content)
+                type = RequestType.ROOM_MESSAGE
+            }
+            is Request.SignatureUpload -> {
+                method = "POST"
+                path = "/_matrix/client/v3/keys/signatures/upload"
+                body = JSONObject(r.body)
+                type = RequestType.SIGNATURE_UPLOAD
+            }
+            else -> return false
+        }
+        val resp = backend.api(method, path, body)
+        machine.markRequestAsSent(requestId(r), type, resp.toString())
+        // 任意一个密钥/房间密钥请求成功，就说明链路已经恢复，别让旧错误一直挂在提示条上。
+        lastError = ""
+        if (type == RequestType.KEYS_UPLOAD) warnedKeyUpload = false
+        return true
+    }
+
+    // ---------------- 设备验证（SAS） ----------------
+
+    @Synchronized
+    fun verificationRequests(): MutableList<Array<String>> {
+        val out = ArrayList<Array<String>>()
+        try {
+            val rs = machine.getVerificationRequests(acc.userId)
+            for (r in rs) {
+                val id = r.flowId()
+                if (r.isDone() || r.isCancelled()) {
+                    vreqs.remove(id)
+                    sasMap.remove(id)
+                    continue
+                }
+                vreqs[id] = r
+                val row = arrayOf(
+                    id,
+                    r.otherUserId() ?: "",
+                    r.otherDeviceId() ?: "",
+                    r.state().toString(),
+                    if (r.isReady()) "1" else "0"
+                )
+                out.add(row)
+            }
+        } catch (e: Exception) {
+            core.toast("读取设备验证请求失败：" + e.message)
+        }
+        return out
+    }
+
+    /** 接受一个验证请求并启动 SAS；返回三位数字（未就绪时为空）。调用方负责在后台线程跑。 */
+    @Synchronized
+    fun acceptVerification(flowId: String): MutableList<Int> {
+        val out = ArrayList<Int>()
+        try {
+            val r = findRequest(flowId) ?: throw IllegalStateException("这个验证请求已经失效")
+            if (!r.isReady()) throw IllegalStateException("对方还没准备好，过几秒再试")
+            sendOutgoing(r.accept(listOf("m.sas.v1")))
+            val st = r.startSasVerification()
+            if (st != null) {
+                if (st.sas != null) sasMap[flowId] = st.sas
+                sendOutgoing(st.request)
+            }
+            val sas = sasMap[flowId]
+            if (sas != null) {
+                val d = sas.getDecimals()
+                if (d != null) out.addAll(d)
+            }
+        } catch (e: Exception) {
+            core.toast("接受验证失败：" + e.message)
+        }
+        return out
+    }
+
+    @Synchronized
+    fun sasDecimals(flowId: String): MutableList<Int> {
+        val out = ArrayList<Int>()
+        try {
+            var sas = sasMap[flowId]
+            if (sas == null) {
+                val r = findRequest(flowId)
+                if (r != null) {
+                    // 对方主动发起并已进入 SAS 时，从机器里取现有的 SAS 请求
+                    val v = machine.getVerification(acc.userId, flowId)
+                    if (v != null) {
+                        sas = v.asSas()
+                        if (sas != null) sasMap[flowId] = sas
+                    }
+                }
+            }
+            if (sas != null) {
+                val d = sas.getDecimals()
+                if (d != null) out.addAll(d)
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    @Synchronized
+    fun confirmSas(flowId: String) {
+        try {
+            val sas = sasMap[flowId] ?: throw IllegalStateException("验证还没进入 SAS 阶段")
+            val res = sas.confirm()
+            if (res != null) {
+                if (res.requests != null) for (q in res.requests) sendOutgoing(q)
+                val sig = res.signatureRequest
+                if (sig != null) {
+                    val body = JSONObject(sig.body)
+                    backend.api("POST", "/_matrix/client/v3/keys/signatures/upload", body)
+                }
+            }
+            core.toast("设备验证已确认")
+        } catch (e: Exception) {
+            core.toast("确认验证失败：" + e.message)
+        }
+    }
+
+    @Synchronized
+    fun cancelVerification(flowId: String) {
+        try {
+            val sas = sasMap[flowId]
+            if (sas != null) {
+                sendOutgoing(sas.cancel("用户取消"))
+            } else {
+                val r = findRequest(flowId)
+                if (r != null) sendOutgoing(r.cancel())
+            }
+        } catch (e: Exception) {
+            core.toast("取消失败：" + e.message)
+        }
+    }
+
+    private fun findRequest(flowId: String): VerificationRequest? {
+        var r = vreqs[flowId]
+        if (r != null) return r
+        try {
+            r = machine.getVerificationRequest(acc.userId, flowId)
+            if (r != null) vreqs[flowId] = r
+        } catch (_: Exception) {
+        }
+        return r
+    }
+
+    private fun sendOutgoing(r: OutgoingVerificationRequest?) {
+        if (r == null) return
+        try {
+            when (r) {
+                is OutgoingVerificationRequest.ToDevice -> {
+                    // 与 Request.ToDevice 一样：规范要求最外层必须有 messages
+                    val raw = JSONObject(r.body)
+                    val body = JSONObject().put("messages", if (raw.has("messages")) raw.opt("messages") else raw)
+                    backend.api(
+                        "PUT",
+                        "/_matrix/client/v3/sendToDevice/" + MatrixBackend.encSeg(r.eventType) +
+                            "/" + MatrixBackend.encSeg(r.requestId),
+                        body
+                    )
+                }
+                is OutgoingVerificationRequest.InRoom -> {
+                    backend.api(
+                        "PUT",
+                        "/_matrix/client/v3/rooms/" + MatrixBackend.encSeg(r.roomId) +
+                            "/send/" + MatrixBackend.encSeg(r.eventType) +
+                            "/" + MatrixBackend.encSeg(r.requestId),
+                        JSONObject(r.content)
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            core.toast("发送验证事件失败：" + e.message)
+        }
+    }
+
+    companion object {
+        private const val ALG = "m.megolm.v1.aes-sha2"
+
+        @JvmStatic
+        @Throws(Exception::class)
+        fun create(backend: MatrixBackend, acc: Account, core: Core): MatrixCrypto {
+            var pass = acc.cryptoPass
+            if (pass == null || pass.isEmpty()) {
+                val raw = ByteArray(32)
+                SecureRandom().nextBytes(raw)
+                pass = Base64.encodeToString(raw, Base64.NO_WRAP)
+                acc.cryptoPass = pass
+                core.accounts.save(acc)
+            }
+            // 目录带上真实 deviceId：设备身份换了就换一套全新加密库，
+            // 避免旧 deviceId 的密钥、会话和账户状态互相污染。
+            val dir = File(
+                core.context().filesDir,
+                "crypto/" + safe(acc.userId) + "-" + acc.id + "-" + safe(acc.deviceId)
+            )
+            if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建加密存储目录")
+            val m = OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
+            val c = MatrixCrypto(backend, acc, core, m)
+            c.pump()
+            return c
+        }
+
+        private fun safe(s: String?): String =
+            s?.replace(Regex("[^A-Za-z0-9._-]"), "_") ?: "account"
+
+        private fun strList(a: JSONArray?): MutableList<String> {
+            val out = ArrayList<String>()
+            if (a != null) for (i in 0 until a.length()) {
+                val s = a.optString(i)
+                if (s.isNotEmpty()) out.add(s)
+            }
+            return out
+        }
+
+        private fun settings(): EncryptionSettings {
+            // Kotlin 的 ULong 把构造函数标成 private，这里通过反射拿标准默认值：
+            // Megolm、7 天 / 100 条轮换、共享历史、只发给所有设备（尚未做交叉签名验证）。
+            try {
+                val c = EncryptionSettings::class.java.getDeclaredConstructor(
+                    EventEncryptionAlgorithm::class.java, Long::class.javaPrimitiveType,
+                    Long::class.javaPrimitiveType, HistoryVisibility::class.java,
+                    Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType
+                )
+                c.isAccessible = true
+                return c.newInstance(
+                    EventEncryptionAlgorithm.MEGOLM_V1_AES_SHA2,
+                    604800L, 100L, HistoryVisibility.SHARED, false, false
+                )
+            } catch (e: Exception) {
+                throw IllegalStateException("无法创建加密参数", e)
+            }
+        }
+
+        private fun requestId(r: Request): String = when (r) {
+            is Request.KeysUpload -> r.requestId
+            is Request.KeysQuery -> r.requestId
+            is Request.KeysClaim -> r.requestId
+            is Request.ToDevice -> r.requestId
+            is Request.RoomMessage -> r.requestId
+            is Request.SignatureUpload -> r.requestId
+            else -> ""
+        }
+    }
+}
