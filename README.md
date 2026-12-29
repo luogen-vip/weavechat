@@ -20,13 +20,22 @@
 
 ## 构建
 
-需要 JDK 17 与 Android SDK（compileSdk 35）。在项目根目录执行：
+需要 JDK 17 与 Android SDK（compileSdk 34）。在项目根目录执行：
 
 ```bash
 ./gw.sh :app:assembleRelease --max-workers=1
 ```
 
 产物在 `app/build/outputs/apk/release/app-release.apk`。仓库不包含签名密钥；正式发版请使用你自己的 keystore。
+
+签名密码从项目根目录的 `local.properties` 读取，该文件已被 `.gitignore` 忽略，不要提交：
+
+```properties
+weavechat.storePassword=你的 store 密码
+weavechat.keyPassword=你的 key 密码
+```
+
+也可以改用环境变量 `WEAVECHAT_STORE_PASSWORD` / `WEAVECHAT_KEY_PASSWORD`。keystore 默认放在 `keystore/weavechat.jks`，alias 为 `weavechat`。
 
 跑单元测试和界面渲染测试：
 
