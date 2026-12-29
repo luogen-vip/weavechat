@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WeaveChat" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- 启动/切换时不要黑屏：窗口底色和画布一致，窗口动画交给 Activity 自己关 -->
+        <item name="android:windowBackground">#E9ECF1</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:colorAccent">#2F52FF</item>
+    </style>
+</resources>
