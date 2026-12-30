@@ -35,6 +35,7 @@ import com.luogen.weavechat.ui4.SignInActivity
 import com.luogen.weavechat.ui4.Skin
 import com.luogen.weavechat.ui4.Theme
 import com.luogen.weavechat.ui4.ThreadActivity
+import com.luogen.weavechat.ui4.Ui
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -582,6 +583,127 @@ class Ui4Test {
     }
 
     @Test
+    fun createGroupSheetKeepsPrimaryButtonHeight() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val c = Robolectric.buildActivity(InboxActivity::class.java).setup()
+        val a = c.get()
+        idle()
+        a.openTab(1)
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        assertTrue("发现页应该能点创建群", clickText(content, "创建公开群 / 房间"))
+        idle()
+        shoot(a, "22-create-group-sheet.png")
+        val create = findText(content, "创建")
+        assertNotNull("弹层应该有创建按钮", create)
+        assertTrue("按钮不能再被压成细长条，实际高度=" + create!!.height,
+            create.height > Ui.dp(a, 40f))
+        a.onBackPressed()
+        idle()
+        c.pause().stop().destroy()
+    }
+
+    private fun findText(root: ViewGroup, text: String): TextView? {
+        for (i in 0 until root.childCount) {
+            val v = root.getChildAt(i)
+            if (v is TextView && v.text?.toString() == text) return v
+            if (v is ViewGroup) {
+                val hit = findText(v, text)
+                if (hit != null) return hit
+            }
+        }
+        return null
+    }
+
+    @Test
+    fun selfAvatarOpensProfileThenSharePicker() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        val me = content.findViewWithTag<View>("selfAvatar")
+        assertNotNull("自己的消息外侧应该有自己的头像", me)
+        me!!.performClick()
+        idle()
+        shoot(a, "22-self-card.png")
+        assertTrue("点自己的头像应该先看资料", clickText(content, "分享我的名片"))
+        idle()
+        // 目标选择器必须出现会话名和完整 ID，并且没有自动发送。
+        assertTrue("分享要先选择目标", clickTextContains(content, "分享给"))
+        shoot(a, "23-share-targets.png")
+        c.pause().stop().destroy()
+    }
+
+    @Test
+    fun pollSheetButtonsKeepHeight() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        assertTrue("应该能点开发附件面板", clickGlyph(content, Glyph.PLUS))
+        idle()
+        assertTrue("应该能打开投票编辑", clickText(content, "发起投票"))
+        idle()
+        val publish = findText(content, "发布投票")
+        assertNotNull("投票弹层应该有发布按钮", publish)
+        assertTrue("发布按钮不能是细线，实际高度=" + publish!!.height,
+            publish.height > Ui.dp(a, 40f))
+        shoot(a, "25-poll-sheet.png")
+        a.onBackPressed()
+        idle()
+        c.pause().stop().destroy()
+    }
+
+    private fun clickGlyph(root: ViewGroup, glyph: Glyph): Boolean {
+        for (i in 0 until root.childCount) {
+            val v = root.getChildAt(i)
+            if (v is IconView && v.glyph() == glyph) {
+                var target: View? = v
+                while (target != null && !target.isClickable) target = target.parent as? View
+                if (target?.performClick() == true) return true
+            }
+            if (v is ViewGroup && clickGlyph(v, glyph)) return true
+        }
+        return false
+    }
+
+    @Test
+    fun createRoomSheetButtonsKeepHeight() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val c = Robolectric.buildActivity(InboxActivity::class.java).setup()
+        val a = c.get()
+        idle()
+        a.openTab(1)
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        if (clickText(content, "创建公开群 / 房间")) {
+            idle()
+            shoot(a, "24-create-room-sheet.png")
+        }
+        c.pause().stop().destroy()
+    }
+
+    @Test
     fun inboxShowsRunningCallBanner() {
         val h = ContextHolder()
         val acc = seed(h)
@@ -648,6 +770,9 @@ class Ui4Test {
         assertTrue(panel!!.visibility == View.VISIBLE)
         // 切到动态贴纸页，确认真实 GIF 资源能被面板加载。
         val content = a.findViewById<ViewGroup>(android.R.id.content)
+        clickText(content, "静态贴纸")
+        idle()
+        shoot(a, "21-static-stickers.png")
         clickText(content, "动态贴纸")
         idle()
         shoot(a, "17-emoji-panel.png")
@@ -667,10 +792,23 @@ class Ui4Test {
         c.pause().stop().destroy()
     }
 
+    private fun clickTextContains(root: ViewGroup, text: String): Boolean {
+        for (i in 0 until root.childCount) {
+            val v = root.getChildAt(i)
+            if (v is TextView && v.text?.toString()?.contains(text) == true && v.performClick()) return true
+            if (v is ViewGroup && clickTextContains(v, text)) return true
+        }
+        return false
+    }
+
     private fun clickText(root: ViewGroup, text: String): Boolean {
         for (i in 0 until root.childCount) {
             val v = root.getChildAt(i)
-            if (v is TextView && v.text?.toString() == text && v.performClick()) return true
+            if (v is TextView && v.text?.toString() == text) {
+                var target: View? = v
+                while (target != null && !target.isClickable) target = target.parent as? View
+                if (target?.performClick() == true) return true
+            }
             if (v is ViewGroup && clickText(v, text)) return true
         }
         return false

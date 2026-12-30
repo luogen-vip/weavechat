@@ -1561,8 +1561,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
             })
         })
-        s.custom(btn)
-        s.cancelRow().show()
+        s.footer(btn, "取消").show()
     }
 
     private fun startVoiceRecord() {
@@ -3818,6 +3817,7 @@ class ThreadActivity : Activity(), Core.Listener {
             row.gravity = Gravity.TOP
             av.visibility = if (out) View.GONE else if (grouped) View.INVISIBLE else View.VISIBLE
             avOut.visibility = if (out) (if (grouped) View.INVISIBLE else View.VISIBLE) else View.GONE
+            avOut.tag = if (out && !grouped) "selfAvatar" else null
             if (!out) {
                 val avUrl = if (session.isGroup()) memberAvatars[m.senderId] else session.avatar
                 avatarInto(av, if (session.isGroup()) m.senderName else session.name, avUrl)

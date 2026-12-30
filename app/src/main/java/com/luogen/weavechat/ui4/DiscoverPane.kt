@@ -301,8 +301,8 @@ class DiscoverPane(
                 }
             })
         })
-        s.custom(btn)
-        s.cancelRow().show()
+        // 表单太长时按钮固定在底部，不能滚到屏幕外面，也不能被压成细线。
+        s.footer(btn, "取消").show()
     }
 
     fun onRoomAvatarPicked(uri: android.net.Uri?) {

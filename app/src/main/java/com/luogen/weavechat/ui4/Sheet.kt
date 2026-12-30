@@ -157,6 +157,37 @@ class Sheet private constructor(private val act: Activity) {
         return this
     }
 
+    /**
+     * 长表单的固定底部按钮：按钮不跟着内容滚走，也不会被挤成细线。
+     * 传 primary 按钮和可选的取消文案，两个按钮并排，各占一半。
+     */
+    fun footer(primary: View, cancelLabel: String? = null): Sheet {
+        // 底部按钮是固定层，内容最后一段要能滚到它上面，不能被按钮盖住。
+        val spacer = View(act)
+        body.addView(
+            spacer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 64f))
+        )
+        val row = Ui.row(act)
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(Ui.dp(act, 18f), Ui.dp(act, 8f), Ui.dp(act, 18f), 0)
+        val ph = primary.layoutParams?.height?.takeIf { it > 0 } ?: ViewGroup.LayoutParams.WRAP_CONTENT
+        val plp = LinearLayout.LayoutParams(0, ph, 1f)
+        row.addView(primary, plp)
+        if (cancelLabel != null) {
+            val cancel = Ui.outline(act, cancelLabel) { dismiss() }
+            val ch = cancel.layoutParams?.height?.takeIf { it > 0 } ?: Ui.dp(act, 50f)
+            val clp = LinearLayout.LayoutParams(0, ch, 1f)
+            clp.leftMargin = Ui.dp(act, 10f)
+            row.addView(cancel, clp)
+        }
+        panel.addView(
+            row,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        return this
+    }
+
     fun group(t: String): Sheet {
         val v = Ui.label(act, t)
         v.setPadding(Ui.dp(act, 20f), Ui.dp(act, 12f), Ui.dp(act, 20f), Ui.dp(act, 6f))
