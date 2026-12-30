@@ -281,8 +281,27 @@ object CallCenter {
         finish(call, reason)
     }
 
-    fun accept(ctx: Context, call: Call) {
-        call.answered = true
+    /** 回到一个仍在进行的通话：不重新接听、不改状态，只是把通话页放到最前。 */
+    fun openCurrent(ctx: Context) {
+        val call = current ?: return
+        if (call.ended) return
+        val cls = if (call.group) GroupCallActivity::class.java else CallActivity::class.java
+        val i = Intent(ctx, cls)
+            .putExtra("account", call.accountId)
+            .putExtra("room", call.roomId)
+            .putExtra("callId", call.callId)
+            .putExtra("video", call.video)
+            .putExtra("group", call.group)
+            .putExtra("incoming", call.incoming)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        try {
+            ctx.startActivity(i)
+        } catch (_: Exception) {
+            CallUi.toast(ctx, "通话已经结束")
+        }
+    }
+
+    fun accept(ctx: Context, call: Call) {        call.answered = true
         if (call.connectedAt == 0L) call.connectedAt = System.currentTimeMillis()
         CallNotifications.cancel(ctx, call)
         val cls = if (call.group) GroupCallActivity::class.java else CallActivity::class.java
@@ -365,6 +384,7 @@ object CallCenter {
                 c.db.upsertSession(sess)
             }
             c.refreshSessions()
+            c.refreshMessages(call.accountId, call.roomId)
         } catch (_: Exception) {
         }
     }

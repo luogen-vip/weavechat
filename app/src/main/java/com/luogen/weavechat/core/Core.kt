@@ -183,6 +183,34 @@ class Core private constructor(private val app: Context) {
         return m
     }
 
+    /**
+     * 表情贴纸：本地消息类型记为 sticker，方便织语渲染成大图和动效；
+     * 协议里仍然发送标准 emoji 文本，这样其他客户端至少能显示静态版，不会收到坏附件。
+     */
+    fun sendSticker(a: Account, s: Session, glyph: String, animated: Boolean): Msg {
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = glyph
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.kind = "sticker"
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        val ex = org.json.JSONObject()
+        ex.put("sticker", true)
+        ex.put("emoji", glyph)
+        ex.put("animated", animated)
+        m.extra = ex.toString()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, glyph, m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendText(s, glyph, m)
+        return m
+    }
+
     /** 分享个人/群名片：文本里带标准 matrix.to 链接，别的客户端也能点开；织语自己渲染成卡片。 */
     fun sendCard(a: Account, s: Session, cardType: String, cardId: String, cardName: String, cardAvatar: String): Msg {
         val user = cardType != "room"
@@ -262,6 +290,36 @@ class Core private constructor(private val app: Context) {
         m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
         db.insert(m)
         db.touchSession(a.id, s.peerId, "[图片]", m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendImage(s, f, m)
+        return m
+    }
+
+    /** 内置贴纸：作为真实图片/动画 WebP 发送，并在本地 extra 里保留贴纸标记用于界面展示。 */
+    fun sendStickerImage(a: Account, s: Session, uri: Uri, mime: String, asset: String, animated: Boolean): Msg {
+        val f = fileForUri(a, uri, if (animated) "sticker.webp" else "sticker.png")
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = ""
+        m.kind = "image"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localPath = f.absolutePath
+        m.mediaUrl = f.absolutePath
+        m.mediaSize = f.length()
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        val ex = org.json.JSONObject()
+        ex.put("sticker", true)
+        ex.put("animated", animated)
+        ex.put("asset", asset)
+        ex.put("mime", mime)
+        m.extra = ex.toString()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, "[贴纸]", m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
         ensureBackend(a).sendImage(s, f, m)
         return m
@@ -442,6 +500,11 @@ class Core private constructor(private val app: Context) {
 
     fun refreshSessions() {
         for (l in listeners) l.onSessionsChanged()
+    }
+
+    /** 本机写入的消息（例如通话记录）也要让已经打开的聊天页立刻重载，不用退出再进。 */
+    fun refreshMessages(accountId: String, peerId: String) {
+        for (l in listeners) l.onMessagesChanged(accountId, peerId)
     }
 
     fun dispatchTyping(accountId: String, peerId: String, typing: Boolean) {

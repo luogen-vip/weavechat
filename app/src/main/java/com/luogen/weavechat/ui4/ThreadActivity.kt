@@ -7,9 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -27,9 +30,11 @@ import android.view.ViewGroup
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.MediaController
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.VideoView
@@ -91,6 +96,14 @@ class ThreadActivity : Activity(), Core.Listener {
     private var moreTip: TextView? = null
     private var callBanner: View? = null
     private var callBannerText: TextView? = null
+    /** 从通话页点返回进来的聊天页：再按返回要回首页，不能又弹回通话页。 */
+    private var fromCall = false
+    private var emojiPanel: View? = null
+    private var emojiPanelOpen = false
+    private var emojiGrid: LinearLayout? = null
+    private var emojiSearch: EditText? = null
+    private var emojiTabRow: LinearLayout? = null
+    private var emojiTab = EmojiCatalog.COMMON
     private var mentionSheet: Sheet? = null
     private var memberSheet: Sheet? = null
     private var suppressMention = false
@@ -182,6 +195,7 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         val name = intent.getStringExtra("name")
         val kind = intent.getStringExtra("kind")
+        fromCall = intent.getBooleanExtra("fromCall", false)
         val roomPeer = account.isMatrix() && Addr.isMatrixRoom(peer)
         val okPeer = if (account.isMatrix()) {
             roomPeer || Addr.validMatrixId(peer)
@@ -437,6 +451,9 @@ class ThreadActivity : Activity(), Core.Listener {
         callBanner = buildCallBanner()
         page.addView(callBanner)
         page.addView(buildReplyBar())
+        emojiPanel = buildEmojiPanel()
+        emojiPanel?.visibility = View.GONE
+        page.addView(emojiPanel)
         page.addView(buildComposer())
 
         // 上滑到顶部时的加载提示：先告诉用户“在加载”，别让人以为没有更多了
@@ -529,7 +546,8 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun previewOf(m: Msg?): String {
         if (m == null) return ""
-        if ("image" == m.kind || "sticker" == m.kind) return "🖼 图片"
+        if ("image" == m.kind) return "🖼 图片"
+        if ("sticker" == m.kind) return "✨ 贴纸 " + m.body
         if ("file" == m.kind) return "📎 " + (if (TextUtils.isEmpty(m.body)) "附件" else m.body)
         var body = m.body.replace('\n', ' ')
         if (body.length > 70) body = body.substring(0, 70) + "…"
@@ -584,6 +602,252 @@ class ThreadActivity : Activity(), Core.Listener {
         banner.visibility = View.VISIBLE
     }
 
+    /** 输入栏上方的表情/符号/贴纸面板；搜索、分类、静态和动态贴纸都在这里。 */
+    private fun buildEmojiPanel(): View {
+        val root = Ui.col(this)
+        root.tag = "emojiPanel"
+        root.background = Theme.panel(this, Theme.SURF, Theme.LINE, 16f, 1.5f, 3f)
+        root.setPadding(Ui.dp(this, 10f), Ui.dp(this, 8f), Ui.dp(this, 10f), Ui.dp(this, 8f))
+        root.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Ui.dp(this, 306f)
+        )
+
+        val head = Ui.row(this)
+        val caption = Ui.title(this, "表情 · 符号 · 贴纸", 13f, Theme.INK)
+        caption.typeface = Theme.BOLD
+        head.addView(caption, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val close = Ui.text(this, "收起", 11f, Theme.SUB)
+        close.setPadding(Ui.dp(this, 8f), Ui.dp(this, 5f), Ui.dp(this, 4f), Ui.dp(this, 5f))
+        close.setOnClickListener { toggleEmojiPanel(false) }
+        head.addView(close)
+        root.addView(head)
+
+        val search = EditText(this)
+        search.hint = "搜索表情、符号、贴纸，例如：开心 / 星星 / 猫"
+        search.setTextSize(12f)
+        search.setTextColor(Theme.INK)
+        search.setHintTextColor(Theme.alpha(Theme.SUB, 0.78f))
+        search.background = Theme.panel(this, Theme.BG, Theme.LINE, 10f, 1.2f, 0f)
+        search.setPadding(Ui.dp(this, 10f), 0, Ui.dp(this, 10f), 0)
+        search.maxLines = 1
+        search.inputType = android.text.InputType.TYPE_CLASS_TEXT
+        val slp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Ui.dp(this, 36f)
+        )
+        slp.topMargin = Ui.dp(this, 6f)
+        root.addView(search, slp)
+        emojiSearch = search
+
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        val tabRow = Ui.row(this)
+        tabRow.setPadding(0, Ui.dp(this, 4f), 0, Ui.dp(this, 2f))
+        scroll.addView(tabRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Ui.dp(this, 38f)
+        ))
+        emojiTabRow = tabRow
+
+        val gridScroll = ScrollView(this)
+        gridScroll.isVerticalScrollBarEnabled = false
+        val grid = Ui.col(this)
+        gridScroll.addView(grid, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        root.addView(gridScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        emojiGrid = grid
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (emojiSearch !== search) return
+                renderEmojiGrid(grid, s?.toString().orEmpty())
+            }
+        })
+        renderEmojiTabs(tabRow)
+        renderEmojiGrid(grid, "")
+        return root
+    }
+
+    private fun renderEmojiTabs(row: LinearLayout) {
+        row.removeAllViews()
+        for ((i, label) in EmojiCatalog.tabs.withIndex()) {
+            val t = Ui.title(this, label, 11.5f, if (i == emojiTab) Theme.ON_ACCENT else Theme.SUB)
+            t.gravity = Gravity.CENTER
+            t.setPadding(Ui.dp(this, 12f), 0, Ui.dp(this, 12f), 0)
+            t.background = Theme.panel(
+                this,
+                if (i == emojiTab) Theme.ACCENT else Theme.BG,
+                Theme.LINE, 10f, 1.2f, 0f
+            )
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(this, 32f)
+            )
+            lp.rightMargin = Ui.dp(this, 6f)
+            row.addView(t, lp)
+            t.setOnClickListener {
+                emojiTab = i
+                emojiSearch?.setText("")
+                renderEmojiTabs(row)
+                renderEmojiGrid(emojiGrid ?: return@setOnClickListener, "")
+            }
+        }
+    }
+
+    private fun renderEmojiGrid(grid: LinearLayout, query: String) {
+        grid.removeAllViews()
+        val items: List<EmojiEntry> = when {
+            query.trim().isNotEmpty() -> {
+                (StickerCatalog.search(query) + EmojiCatalog.search(query))
+                    .distinctBy { it.asset.ifEmpty { it.glyph + it.name } }
+            }
+            emojiTab == EmojiCatalog.STICKER_STATIC -> StickerCatalog.list(false)
+            emojiTab == EmojiCatalog.STICKER_ANIMATED -> StickerCatalog.list(true)
+            else -> EmojiCatalog.tab(emojiTab)
+        }
+        if (items.isEmpty()) {
+            val empty = Ui.text(this, "没有匹配的表情，换一个关键词试试", 12f, Theme.SUB)
+            empty.gravity = Gravity.CENTER
+            empty.setPadding(0, Ui.dp(this, 24f), 0, Ui.dp(this, 24f))
+            grid.addView(empty)
+            return
+        }
+        val cols = if (emojiTab >= EmojiCatalog.STICKER_STATIC || items.any { it.sticker }) 4 else 8
+        var i = 0
+        while (i < items.size) {
+            val row = Ui.row(this)
+            row.gravity = Gravity.TOP
+            grid.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            var c = 0
+            while (c < cols && i < items.size) {
+                val item = items[i++]
+                val cell = FrameLayout(this)
+                cell.background = Theme.panel(
+                    this,
+                    if (item.sticker) Theme.ACCENT_SOFT else Theme.BG,
+                    if (item.sticker) Theme.ACCENT else Theme.LINE,
+                    if (item.sticker) 14f else 10f,
+                    if (item.sticker) 1.4f else 1f,
+                    0f
+                )
+                if (item.asset.isNotEmpty()) {
+                    cell.tag = "sticker:" + item.asset
+                    cell.background = Theme.panel(this, Theme.SURF, Theme.SURF, 12f, 0f, 0f)
+                    val pic = ImageView(this)
+                    pic.tag = "sticker:" + item.asset
+                    pic.scaleType = ImageView.ScaleType.FIT_CENTER
+                    pic.setPadding(Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f))
+                    pic.setImageDrawable(StickerAssets.drawable(this, item.asset))
+                    cell.addView(pic, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Ui.dp(this, 54f),
+                        Gravity.CENTER
+                    ))
+                } else {
+                    val emoji = Ui.text(this, item.glyph, if (item.sticker) 32f else 24f, Theme.INK)
+                    emoji.gravity = Gravity.CENTER
+                    cell.addView(emoji, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        if (item.sticker) Ui.dp(this, 52f) else Ui.dp(this, 44f),
+                        Gravity.CENTER
+                    ))
+                }
+                if (item.sticker) {
+                    val name = Ui.mono(this, item.name.replace(" 动", ""), 8.5f, Theme.SUB)
+                    name.gravity = Gravity.CENTER
+                    name.isSingleLine = true
+                    name.ellipsize = TextUtils.TruncateAt.END
+                    name.setPadding(Ui.dp(this, 3f), 0, Ui.dp(this, 3f), Ui.dp(this, 3f))
+                    val nlp = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM
+                    )
+                    cell.addView(name, nlp)
+                    if (item.animated) {
+                        // 用一个小小的“动”点告诉用户这枚贴纸带本地动效；不是假按钮。
+                        val dot = Ui.text(this, "动", 8f, Theme.ON_ACCENT)
+                        dot.gravity = Gravity.CENTER
+                        dot.background = Theme.round(Theme.ACCENT, this, 6f)
+                        dot.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), 0)
+                        val dlp = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Ui.dp(this, 15f),
+                            Gravity.TOP or Gravity.END
+                        )
+                        dlp.topMargin = Ui.dp(this, 3f)
+                        dlp.rightMargin = Ui.dp(this, 3f)
+                        cell.addView(dot, dlp)
+                    }
+                }
+                Ui.tap(cell) {
+                    if (item.asset.isNotEmpty()) {
+                        val f = StickerAssets.copy(this, item.asset)
+                        if (f == null) {
+                            Ui.notice(this, "这张贴纸读取失败，请重试")
+                        } else {
+                            core.sendStickerImage(
+                                account, session, Uri.fromFile(f),
+                                if (item.animated) "image/webp" else "image/png",
+                                item.asset, item.animated
+                            )
+                        }
+                    } else if (item.sticker) {
+                        core.sendSticker(account, session, item.glyph, item.animated)
+                    } else {
+                        core.sendText(account, session, item.glyph)
+                    }
+                    reload(true)
+                    markRead()
+                }
+                val lp = LinearLayout.LayoutParams(0, if (item.sticker) Ui.dp(this, 72f) else Ui.dp(this, 44f), 1f)
+                lp.leftMargin = Ui.dp(this, 2f)
+                lp.rightMargin = Ui.dp(this, 2f)
+                lp.bottomMargin = Ui.dp(this, 5f)
+                row.addView(cell, lp)
+                c++
+            }
+            // 补空位，保证同一行贴纸大小一致
+            while (c < cols) {
+                val empty = View(this)
+                val lp = LinearLayout.LayoutParams(0, 1, 1f)
+                lp.leftMargin = Ui.dp(this, 2f); lp.rightMargin = Ui.dp(this, 2f)
+                row.addView(empty, lp)
+                c++
+            }
+        }
+    }
+
+    private fun toggleEmojiPanel(open: Boolean? = null) {
+        val panel = emojiPanel ?: return
+        val next = open ?: !emojiPanelOpen
+        emojiPanelOpen = next
+        panel.visibility = if (next) View.VISIBLE else View.GONE
+        if (next) {
+            emojiSearch?.setText("")
+            emojiTab = EmojiCatalog.COMMON
+            emojiTabRow?.let { renderEmojiTabs(it) }
+            emojiGrid?.let { renderEmojiGrid(it, "") }
+            try {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                imm.hideSoftInputFromWindow(input.windowToken, 0)
+            } catch (_: Exception) {
+            }
+            input.clearFocus()
+        }
+    }
+
     private fun buildComposer(): View {
         val bar = Ui.row(this)
         bar.setPadding(
@@ -602,8 +866,10 @@ class ThreadActivity : Activity(), Core.Listener {
         fun addIcon(g: Glyph, action: Runnable) {
             val b = Ui.iconButton(this, g, Theme.SUB) { action.run() }
             b.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 34f), Ui.dp(this, 46f))
+            if (g == Glyph.SMILE) b.tag = "emoji"
             field.addView(b)
         }
+        addIcon(Glyph.SMILE) { toggleEmojiPanel() }
         addIcon(Glyph.IMAGE) { pickImage() }
         addIcon(Glyph.PLUS) { openAttachSheet() }
         addIcon(Glyph.MIC) { startVoiceRecord() }
@@ -616,6 +882,9 @@ class ThreadActivity : Activity(), Core.Listener {
         input.background = null
         input.maxLines = 4
         input.setPadding(0, 0, Ui.dp(this, 8f), 0)
+        input.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && emojiPanelOpen) toggleEmojiPanel(false)
+        }
         field.addView(
             input,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -1833,30 +2102,107 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun shareCard() {
         if (session.isGroup()) {
-            core.sendCard(
-                account, session, "room", session.peerId,
+            pickShareTarget(
+                "room", session.peerId,
                 if (TextUtils.isEmpty(session.name)) session.peerId else session.name,
                 session.avatar
             )
         } else {
             val peer = session.address()
             val name = if (TextUtils.isEmpty(session.name)) peer else session.name
-            core.sendCard(account, session, "user", peer, name, session.avatar)
+            pickShareTarget("user", peer, name, session.avatar)
         }
-        reload(true)
-        Ui.notice(this, "名片已发送")
     }
 
-    /** 点自己的消息头像：把自己的名片发到当前聊天。 */
-    private fun shareSelfCard() {
+    /** 点自己的头像：先展示自己的资料，再由用户选择分享目标，绝不自动发到当前会话。 */
+    private fun showSelfProfile() {
         val name = if (TextUtils.isEmpty(account.displayName)) account.username else account.displayName
-        core.sendCard(
-            account, session, "user", account.userId,
-            if (TextUtils.isEmpty(name)) account.userId else name,
-            account.avatarUrl
-        )
-        reload(true)
-        Ui.notice(this, "已把自己的名片发到当前聊天")
+        val s = Sheet.of(this).title("我的名片")
+        val head = Ui.row(this)
+        head.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 10f))
+        val av = Ui.Avatar(this)
+        head.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 58f)))
+        avatarInto(av, name, account.avatarUrl)
+        val col = Ui.col(this)
+        val t = Ui.title(this, if (TextUtils.isEmpty(name)) account.userId else name, 16f, Theme.INK)
+        t.typeface = Theme.BOLD
+        col.addView(t)
+        col.addView(Ui.mono(this, account.userId, 10f, Theme.SUB))
+        col.addView(Ui.mono(this, (if (account.isMatrix()) "Matrix" else "XMPP") + " · 本机账号", 9.5f, Theme.SUB))
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.leftMargin = Ui.dp(this, 12f)
+        head.addView(col, lp)
+        s.custom(head)
+        s.item(Glyph.SEND, "分享我的名片", Theme.ACCENT) {
+            pickShareTarget("user", account.userId, if (TextUtils.isEmpty(name)) account.userId else name, account.avatarUrl)
+        }
+        s.item(Glyph.COPY, "复制我的 ID", Theme.INK) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("id", account.userId))
+            Ui.notice(this, "已复制")
+        }
+        s.cancelRow().show()
+    }
+
+    /**
+     * 名片分享目标选择：头像、名字、完整 ID 都显示，支持多选；
+     * 分享和转发一样，必须由用户点“发送”才真正发出。
+     */
+    private fun pickShareTarget(cardType: String, cardId: String, cardName: String, cardAvatar: String) {
+        val targets = core.db.sessions(account.id).filter { it.joined }
+        if (targets.isEmpty()) {
+            Ui.notice(this, "还没有可以分享的会话")
+            return
+        }
+        val sheet = Sheet.of(this).title(if (cardType == "room") "分享群名片" else "分享个人名片")
+        sheet.note("选择要发给谁，可以选多个；不会自动发到当前会话。")
+        val picked = LinkedHashSet<String>()
+        for (t in targets) {
+            val row = Ui.row(this)
+            row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 8f), Ui.dp(this, 14f), Ui.dp(this, 8f))
+            val mark = Ui.text(this, "○", 18f, Theme.SUB)
+            row.addView(mark, LinearLayout.LayoutParams(Ui.dp(this, 26f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val av = Ui.Avatar(this)
+            row.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 38f), Ui.dp(this, 38f)))
+            avatarInto(av, t.name, t.avatar)
+            val col = Ui.col(this)
+            val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            clp.leftMargin = Ui.dp(this, 10f)
+            col.addView(Ui.title(this, if (t.name.isEmpty()) t.peerId else t.name, 13f, Theme.INK))
+            val id = Ui.mono(this, t.peerId, 9f, Theme.SUB)
+            id.maxLines = 2
+            col.addView(id)
+            col.addView(Ui.mono(this, if (t.isGroup()) "群聊/房间" else "私聊", 9f, Theme.SUB))
+            row.addView(col, clp)
+            Ui.tap(row) {
+                if (picked.contains(t.peerId)) picked.remove(t.peerId) else picked.add(t.peerId)
+                mark.text = if (picked.contains(t.peerId)) "●" else "○"
+                mark.setTextColor(if (picked.contains(t.peerId)) Theme.ACCENT else Theme.SUB)
+            }
+            sheet.custom(row)
+        }
+        val go = Ui.primary(this, "分享给 0 个会话", Runnable {
+            if (picked.isEmpty()) {
+                Ui.notice(this, "先选择分享目标")
+                return@Runnable
+            }
+            val selected = targets.filter { picked.contains(it.peerId) }
+            sheet.dismiss()
+            for (t in selected) {
+                core.sendCard(account, t, cardType, cardId, cardName, cardAvatar)
+            }
+            reload(true)
+            Ui.notice(this, "名片已分享给 " + selected.size + " 个会话")
+        })
+        sheet.custom(go)
+        val tick = object : Runnable {
+            override fun run() {
+                go.text = "分享给 " + picked.size + " 个会话"
+                if (go.isAttachedToWindow) go.postDelayed(this, 300)
+            }
+        }
+        sheet.show()
+        go.post(tick)
     }
 
     private fun editRemark() {
@@ -2407,10 +2753,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 })
             }
         }
-        s.item(Glyph.SEND, "分享名片到这里", Theme.ACCENT) {
-            core.sendCard(account, session, "user", u.id, if (TextUtils.isEmpty(u.name)) u.id else u.name, u.avatar)
-            reload(true)
-            Ui.notice(this, "名片已发送")
+        s.item(Glyph.SEND, "分享名片…", Theme.ACCENT) {
+            pickShareTarget("user", u.id, if (TextUtils.isEmpty(u.name)) u.id else u.name, u.avatar)
         }
         s.item(Glyph.COPY, "复制 ID", Theme.INK) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -2735,13 +3079,17 @@ class ThreadActivity : Activity(), Core.Listener {
         )
         s.note(
             type + " · " + (if (sec > 0) (sec / 60).toString() + ":" + String.format("%02d", sec % 60) else "未接通") +
-                (if (reason.isNotEmpty() && sec <= 0) "（" + reason + "）" else "")
+                (if (reason.isNotEmpty() && sec <= 0) "（" + reason + "）" else "") +
+                "\n这是本机根据通话结果生成的记录，服务器没有事件 ID；可以转发或删除，不能像服务器消息那样做表情回应。"
         )
         s.item(Glyph.PHONE, "重新拨打语音通话", Theme.INK) {
             CallCenter.startOutgoing(this, account, session, false)
         }
         s.item(Glyph.VIDEO, "重新拨打视频通话", Theme.INK) {
             CallCenter.startOutgoing(this, account, session, true)
+        }
+        s.item(Glyph.SEND, "转发这条通话记录", Theme.INK) {
+            forwardSheet(listOf(m))
         }
         s.item(Glyph.INFO, "通话详情", Theme.INK) {
             val d = Sheet.of(this).title("通话详情")
@@ -2832,10 +3180,18 @@ class ThreadActivity : Activity(), Core.Listener {
             row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 9f), Ui.dp(this, 14f), Ui.dp(this, 9f))
             val mark = Ui.text(this, "○", 18f, Theme.SUB)
             row.addView(mark, LinearLayout.LayoutParams(Ui.dp(this, 26f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val av = Ui.Avatar(this)
+            row.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 38f), Ui.dp(this, 38f)))
+            avatarInto(av, t.name, t.avatar)
             val col = Ui.col(this)
-            col.addView(Ui.text(this, if (t.name.isEmpty()) t.peerId else t.name, 13.5f, Theme.INK))
-            col.addView(Ui.mono(this, if (t.isGroup()) "群聊/房间" else "私聊", 9.5f, Theme.SUB))
-            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            clp.leftMargin = Ui.dp(this, 10f)
+            col.addView(Ui.title(this, if (t.name.isEmpty()) t.peerId else t.name, 13f, Theme.INK))
+            val tid = Ui.mono(this, t.peerId, 9f, Theme.SUB)
+            tid.maxLines = 2
+            col.addView(tid)
+            col.addView(Ui.mono(this, if (t.isGroup()) "群聊/房间" else "私聊", 9f, Theme.SUB))
+            row.addView(col, clp)
             Ui.tap(row) {
                 if (picked.contains(t.peerId)) picked.remove(t.peerId) else picked.add(t.peerId)
                 mark.text = if (picked.contains(t.peerId)) "●" else "○"
@@ -2919,33 +3275,62 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun pickReaction(m: Msg) {
         val s = Sheet.of(this).title("回应这条消息")
-        s.note("点一个表情，对方会实时看到。再点一次已回应的表情可以取消。")
-        val emojis = arrayOf(
-            "👍", "❤️", "😂", "😮", "😢", "🎉", "🔥", "👏",
-            "😍", "🥰", "😎", "🤔", "😅", "🙈", "💯", "✅",
-            "❌", "🙏", "💪", "👀", "🌹", "🍻", "⭐", "🚀"
-        )
-        var i = 0
-        while (i < emojis.size) {
-            val row = Ui.row(this)
-            row.setPadding(Ui.dp(this, 10f), Ui.dp(this, 2f), Ui.dp(this, 10f), Ui.dp(this, 2f))
-            var col = 0
-            while (col < 4 && i < emojis.size) {
-                val e = emojis[i++]
-                val cell = Ui.text(this, e, 23f, Theme.INK)
-                cell.gravity = android.view.Gravity.CENTER
-                cell.setOnClickListener {
-                    s.dismiss()
-                    backend.sendReaction(session, m.msgId, e, object : ChatBackend.Callback<String> {
-                        override fun onOk(value: String) { runOnUiThread { reload(false) } }
-                        override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
-                    })
+        s.note("可以搜索表情或符号；点一个就发送，再点一次已经回应的表情可以取消。")
+        val search = Ui.field(this, "搜索表情", "例如：开心、星星、猫、✅")
+        s.custom(search.box)
+        val grid = Ui.col(this)
+        s.custom(grid)
+        fun send(e: String) {
+            if (e.isEmpty()) return
+            s.dismiss()
+            backend.sendReaction(session, m.msgId, e, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    runOnUiThread { reload(false) }
                 }
-                row.addView(cell, LinearLayout.LayoutParams(0, Ui.dp(this, 46f), 1f))
-                col++
-            }
-            s.custom(row)
+
+                override fun onErr(message: String) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                }
+            })
         }
+        fun render(query: String) {
+            grid.removeAllViews()
+            val items = if (query.trim().isEmpty()) {
+                EmojiCatalog.all.filter { !it.sticker }
+            } else {
+                EmojiCatalog.search(query).filter { !it.sticker }
+            }
+            if (items.isEmpty()) {
+                val empty = Ui.text(this, "没有匹配的表情", 12f, Theme.SUB)
+                empty.gravity = Gravity.CENTER
+                empty.setPadding(0, Ui.dp(this, 18f), 0, Ui.dp(this, 18f))
+                grid.addView(empty)
+                return
+            }
+            var i = 0
+            while (i < items.size) {
+                val row = Ui.row(this)
+                row.setPadding(Ui.dp(this, 10f), Ui.dp(this, 2f), Ui.dp(this, 10f), Ui.dp(this, 2f))
+                var c = 0
+                while (c < 6 && i < items.size) {
+                    val item = items[i++]
+                    val cell = Ui.text(this, item.glyph, 23f, Theme.INK)
+                    cell.gravity = Gravity.CENTER
+                    cell.setOnClickListener { send(item.glyph) }
+                    row.addView(cell, LinearLayout.LayoutParams(0, Ui.dp(this, 46f), 1f))
+                    c++
+                }
+                grid.addView(row)
+            }
+        }
+        render("")
+        search.edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                render(s?.toString().orEmpty())
+            }
+        })
         val f = Ui.field(this, "其他表情", "用输入法打任意 emoji，比如 🥳")
         s.custom(f.box)
         s.itemKeepOpen(Glyph.SEND, "发送这个表情", Theme.INK) {
@@ -2953,11 +3338,7 @@ class ThreadActivity : Activity(), Core.Listener {
             if (e.isEmpty()) {
                 Ui.notice(this, "先输入一个表情")
             } else {
-                s.dismiss()
-                backend.sendReaction(session, m.msgId, e, object : ChatBackend.Callback<String> {
-                    override fun onOk(value: String) { runOnUiThread { reload(false) } }
-                    override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
-                })
+                send(e)
             }
         }
         s.cancelRow().show()
@@ -3047,6 +3428,12 @@ class ThreadActivity : Activity(), Core.Listener {
         holder.tag = "imageOverlay"
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("fromCall", false)) fromCall = true
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val root = findViewById<ViewGroup>(android.R.id.content)
@@ -3072,6 +3459,21 @@ class ThreadActivity : Activity(), Core.Listener {
      * 这时 finish() 会直接把人丢到桌面，必须先补一个首页，再结束当前页。
      */
     private fun goBack() {
+        // 通话页 -> 聊天页 -> 返回：必须是首页，而不是又回到通话页。
+        // 通话本身继续，首页会有“通话中”横幅，点一下还能回到通话。
+        if (fromCall && CallCenter.current != null && !CallCenter.current!!.ended) {
+            try {
+                // 用 REORDER 而不是 CLEAR_TOP：首页本来就在通话页下面，
+                // CLEAR_TOP 会把通话页一起结束，正在进行的通话会被误挂断。
+                val i = Intent(this, InboxActivity::class.java)
+                i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                startActivity(i)
+            } catch (_: Exception) {
+            }
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
         if (!isFinishing && isTaskRoot) {
             try {
                 val i = Intent(this, InboxActivity::class.java)
@@ -3439,8 +3841,8 @@ class ThreadActivity : Activity(), Core.Listener {
                     if (TextUtils.isEmpty(account.displayName)) account.username else account.displayName,
                     account.avatarUrl
                 )
-                // 自己的头像也能点：发自己的名片，不能只有别人的头像有反应。
-                avOut.setOnClickListener { shareSelfCard() }
+                // 自己的头像也能点，但先看资料再决定要不要分享，不能一点就发出去。
+                avOut.setOnClickListener { showSelfProfile() }
             }
 
             content.gravity = if (out) Gravity.END else Gravity.START
@@ -3519,7 +3921,36 @@ class ThreadActivity : Activity(), Core.Listener {
                     this@ThreadActivity, out, bubble,
                     if (bubble == BubbleStyle.STICKER) 16f else 0f
                 )
-                if (img) {
+                if (img && ex?.optBoolean("animated", false) == true &&
+                    !TextUtils.isEmpty(m.localPath) && m.localPath.endsWith(".webp") &&
+                    Build.VERSION.SDK_INT >= 28
+                ) {
+                    // 内置动态贴纸是真实的动画 WebP，聊天里也要播放，不能只画第一帧。
+                    var shown = false
+                    try {
+                        val src = ImageDecoder.createSource(File(m.localPath))
+                        val d = ImageDecoder.decodeDrawable(src)
+                        if (d != null && d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                            if (d is AnimatedImageDrawable) {
+                                d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                                d.start()
+                            }
+                            image.setImageDrawable(d)
+                            shown = true
+                        }
+                    } catch (_: Exception) {
+                    }
+                    if (!shown) {
+                        // 老系统或个别 ROM 不认动画 WebP 时，至少显示第一帧，不能留空白。
+                        val bmp = BitmapFactory.decodeFile(m.localPath)
+                        if (bmp != null) {
+                            image.setImageBitmap(bmp)
+                            fitImage(image, bmp)
+                        } else {
+                            image.setImageBitmap(null)
+                        }
+                    }
+                } else if (img) {
                     val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
                     val cached = ImageCache.get(this@ThreadActivity).peek(url)
                     if (cached != null) {
@@ -3619,6 +4050,24 @@ class ThreadActivity : Activity(), Core.Listener {
             }
             if (m.state != "redacted") body.setTextColor(bubble.textColor(out))
             body.setTextSize(bubble.textSp())
+            if (m.kind == "sticker" && m.state != "redacted") {
+                // 贴纸是大号图案；动态贴纸在本机做一次缩放弹跳，其他客户端看到的是同一个 emoji 的静态版。
+                body.setTextSize(40f)
+                body.gravity = Gravity.CENTER
+                val pad = Ui.dp(this@ThreadActivity, 10f)
+                body.setPadding(pad, pad, pad, pad)
+                if (ex?.optBoolean("animated", false) == true) {
+                    body.scaleX = 1f
+                    body.scaleY = 1f
+                    body.animate().scaleX(1.12f).scaleY(1.12f).setDuration(360)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                        .withEndAction {
+                            body.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                                .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                                .start()
+                        }.start()
+                }
+            }
             bindExtras(m, out, extraBox)
 
             readRow.removeAllViews()
@@ -4041,16 +4490,46 @@ class ThreadActivity : Activity(), Core.Listener {
                 chip.setOnClickListener {
                     if (!backend.supportsReactions()) {
                         Ui.notice(this, "当前协议或服务器不支持表情回应")
-                    } else if (mine) {
-                        backend.removeReaction(session, m.msgId, key, object : ChatBackend.Callback<String> {
-                            override fun onOk(value: String) { reload(false) }
-                            override fun onErr(message: String) { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
-                        })
                     } else {
-                        backend.sendReaction(session, m.msgId, key, object : ChatBackend.Callback<String> {
-                            override fun onOk(value: String) { reload(false) }
-                            override fun onErr(message: String) { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
-                        })
+                        // 点已有回应只更新这一条消息，不调用 reload：否则列表会整段重排，
+                        // 看起来像“点了小表情又回了一次首页”。服务器回调成功后再由同步结果校正。
+                        fun local(add: Boolean) {
+                            try {
+                                val ex2 = extraOf(m) ?: JSONObject()
+                                val rs = ex2.optJSONObject("reactions") ?: JSONObject()
+                                val arr = rs.optJSONArray(key) ?: JSONArray()
+                                val ids = ArrayList<String>()
+                                for (j in 0 until arr.length()) ids.add(arr.optString(j))
+                                if (add) {
+                                    if (!ids.contains(account.userId)) ids.add(account.userId)
+                                } else {
+                                    ids.removeAll { it == account.userId }
+                                }
+                                val next = JSONArray()
+                                for (x in ids) next.put(x)
+                                if (next.length() == 0) rs.remove(key) else rs.put(key, next)
+                                ex2.put("reactions", rs)
+                                m.extra = ex2.toString()
+                                val pos = adapter.data.indexOfFirst { keyOf(it) == keyOf(m) }
+                                if (pos >= 0) adapter.notifyItemChanged(pos)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        local(!mine)
+                        val cb = object : ChatBackend.Callback<String> {
+                            override fun onOk(value: String) {
+                                // 服务器已经接受；不整页 reload，列表由后续同步事件校正。
+                            }
+
+                            override fun onErr(message: String) {
+                                runOnUiThread {
+                                    local(mine)
+                                    Ui.notice(this@ThreadActivity, Err.friendly(message))
+                                }
+                            }
+                        }
+                        if (mine) backend.removeReaction(session, m.msgId, key, cb)
+                        else backend.sendReaction(session, m.msgId, key, cb)
                     }
                 }
             }

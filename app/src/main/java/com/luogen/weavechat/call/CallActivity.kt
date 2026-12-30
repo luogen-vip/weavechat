@@ -21,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -61,6 +62,7 @@ class CallActivity : Activity(), CallCenter.Listener {
     private var avatarView: View? = null
     private var controlBar: LinearLayout? = null
     private var overlay: View? = null
+    private var reactionOverlay: View? = null
     private var started = false
     private var engineVideo = false
     private var remoteHasVideo = false
@@ -180,7 +182,7 @@ class CallActivity : Activity(), CallCenter.Listener {
         llp.topMargin = Ui.dp(this, 92f)
         llp.rightMargin = Ui.dp(this, 16f)
         root.addView(holder, llp)
-        holder.visibility = if (call.video) View.VISIBLE else View.GONE
+        holder.visibility = if (call.video && (!call.incoming || call.answered)) View.VISIBLE else View.GONE
         mine.visibility = View.GONE
 
         val bottom = Ui.col(this)
@@ -205,32 +207,39 @@ class CallActivity : Activity(), CallCenter.Listener {
         bottom.addView(controls)
         bottom.addView(Ui.spacer(this, 18f))
 
-        val hang = Ui.primary(this, if (call.incoming && !call.answered) "挂断" else "结束通话", Runnable {
+        // 呼出等待和已接通都使用真正的圆形挂断按钮，不再是横贯整屏的文字按钮。
+        val hang = actionCircle(
+            Glyph.PHONE,
+            if (call.incoming && !call.answered) "挂断" else "结束通话",
+            Theme.DANGER
+        ) {
             CallCenter.hangup(this, call)
             finish()
-        })
-        hang.background = Theme.panel(this, Theme.DANGER, Theme.LINE, 13f, 1.5f, 4f)
-        hang.setTextColor(Color.WHITE)
-        bottom.addView(hang)
+        }
+        bottom.addView(hang, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
         controlBar = bottom
+        bottom.tag = "callControls"
         root.addView(bottom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         val inc = Ui.row(this)
+        inc.tag = "incomingBar"
         inc.gravity = Gravity.CENTER
         inc.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 30f))
-        val decline = Ui.primary(this, "拒绝", Runnable {
+        val decline = actionCircle(Glyph.PHONE, "拒绝", Theme.DANGER) {
             CallCenter.decline(this, call)
             finish()
-        })
-        decline.background = Theme.panel(this, Theme.DANGER, Theme.LINE, 13f, 1.5f, 4f)
-        decline.setTextColor(Color.WHITE)
-        val answer = Ui.primary(this, "接听", Runnable { answerInPlace() })
-        answer.background = Theme.panel(this, Theme.ACCENT, Theme.LINE, 13f, 1.5f, 4f)
-        val lp1 = LinearLayout.LayoutParams(0, Ui.dp(this, 56f), 1f)
-        lp1.rightMargin = Ui.dp(this, 10f)
+        }
+        val answer = actionCircle(if (call.video) Glyph.VIDEO else Glyph.PHONE, "接听", Theme.ACCENT) {
+            answerInPlace()
+        }
+        val lp1 = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp1.rightMargin = Ui.dp(this, 16f)
         inc.addView(decline, lp1)
-        val lp2 = LinearLayout.LayoutParams(0, Ui.dp(this, 56f), 1f)
-        lp2.leftMargin = Ui.dp(this, 10f)
+        val lp2 = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp2.leftMargin = Ui.dp(this, 16f)
         inc.addView(answer, lp2)
         incomingBar = inc
         inc.visibility = View.GONE
@@ -266,6 +275,26 @@ class CallActivity : Activity(), CallCenter.Listener {
         ImageCache.get(this).load(account.id, url) { bmp ->
             if (bmp != null) runOnUiThread { v.bitmap(bmp) }
         }
+    }
+
+    /**
+     * 通话页圆形操作键：和系统来电界面一致，图标在圆里，文字在下面。
+     * 圆本身有真实描边和投影，不能再用一条横向大按钮代替接听/挂断。
+     */
+    private fun actionCircle(g: Glyph, label: String, color: Int, click: () -> Unit): LinearLayout {
+        val box = Ui.col(this)
+        box.gravity = Gravity.CENTER
+        val holder = FrameLayout(this)
+        holder.background = Theme.panel(this, color, Theme.LINE, 40f, 1.6f, 3f)
+        val ic = IconView(this).glyph(g).color(Color.WHITE).stroke(2.2f)
+        holder.addView(ic, FrameLayout.LayoutParams(Ui.dp(this, 28f), Ui.dp(this, 28f), Gravity.CENTER))
+        box.addView(holder, LinearLayout.LayoutParams(Ui.dp(this, 68f), Ui.dp(this, 68f)))
+        val t = Ui.title(this, label, 11f, 0xFFF3F4F7.toInt())
+        t.gravity = Gravity.CENTER
+        t.setPadding(0, Ui.dp(this, 8f), 0, 0)
+        box.addView(t)
+        Ui.tap(box) { click() }
+        return box
     }
 
     private fun iconButton(g: Glyph, label: String, click: () -> Unit): LinearLayout {
@@ -518,14 +547,29 @@ class CallActivity : Activity(), CallCenter.Listener {
     }
 
     private fun openReactions() {
+        // 再点一次“表情”必须收起，不能只能按返回；和输入法面板一样是可切换状态。
+        if (reactionOverlay != null) {
+            closeOverlay()
+            return
+        }
         closeOverlay()
+        val shell = Ui.col(this)
+        shell.background = Theme.panel(this, Theme.SURF, Theme.LINE, 18f, 1.5f, 3f)
+        shell.setPadding(Ui.dp(this, 8f), Ui.dp(this, 6f), Ui.dp(this, 8f), Ui.dp(this, 6f))
         val row = Ui.row(this)
-        row.background = Theme.panel(this, Theme.SURF, Theme.LINE, 18f, 1.5f, 3f)
-        row.setPadding(Ui.dp(this, 8f), Ui.dp(this, 8f), Ui.dp(this, 8f), Ui.dp(this, 8f))
-        for (e in listOf("👍", "❤️", "😂", "😮", "😢", "👏", "🔥", "🎉")) {
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        scroll.addView(row, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val emojis = listOf(
+            "👍", "❤️", "😂", "😮", "😢", "👏", "🔥", "🎉",
+            "😍", "🥰", "😎", "🤔", "😅", "🙈", "💯", "✅",
+            "❌", "🙏", "💪", "👀", "🌹", "🍻", "⭐", "🚀",
+            "🥳", "😴", "🤯", "🤝", "👌", "✌️", "💐", "🌈"
+        )
+        for (e in emojis) {
             val t = Ui.text(this, e, 24f, Theme.INK)
             t.gravity = Gravity.CENTER
-            t.setPadding(Ui.dp(this, 8f), Ui.dp(this, 6f), Ui.dp(this, 8f), Ui.dp(this, 6f))
+            t.setPadding(Ui.dp(this, 9f), Ui.dp(this, 7f), Ui.dp(this, 9f), Ui.dp(this, 7f))
             t.setOnClickListener {
                 CallCenter.sendReaction(call, e)
                 showReaction(e, true)
@@ -533,10 +577,18 @@ class CallActivity : Activity(), CallCenter.Listener {
             }
             row.addView(t)
         }
-        overlay = row
-        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        shell.addView(scroll)
+        overlay = shell
+        reactionOverlay = shell
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        )
+        lp.leftMargin = Ui.dp(this, 14f)
+        lp.rightMargin = Ui.dp(this, 14f)
         lp.bottomMargin = Ui.dp(this, 24f)
-        (window.decorView as ViewGroup).addView(row, lp)
+        (window.decorView as ViewGroup).addView(shell, lp)
     }
 
     private fun showReaction(emoji: String, mine: Boolean) {
@@ -566,6 +618,7 @@ class CallActivity : Activity(), CallCenter.Listener {
         val o = overlay ?: return
         try { (window.decorView as ViewGroup).removeView(o) } catch (_: Exception) {}
         overlay = null
+        reactionOverlay = null
     }
 
     private fun leave() {
@@ -577,6 +630,7 @@ class CallActivity : Activity(), CallCenter.Listener {
                 .putExtra("peer", session.peerId)
                 .putExtra("name", if (session.name.isEmpty()) session.peerId else session.name)
                 .putExtra("kind", session.kind)
+                .putExtra("fromCall", true)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             startActivity(i)
             return

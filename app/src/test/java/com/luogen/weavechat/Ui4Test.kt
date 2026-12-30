@@ -18,6 +18,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.AccountStore
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.call.CallCenter
+import com.luogen.weavechat.call.CallActivity
 import com.luogen.weavechat.core.ChatPrefs
 import com.luogen.weavechat.core.Msg
 import com.luogen.weavechat.core.Session
@@ -546,6 +548,132 @@ class Ui4Test {
         idle()
         assertTrue(content.childCount < afterOpen)
         c.pause().stop().destroy()
+    }
+
+    @Test
+    fun incomingCallUsesRoundButtons() {
+        val h = ContextHolder()
+        val acc = seed(h)
+        CallCenter.current = CallCenter.Call(
+            accountId = acc.id,
+            roomId = h.session!!.peerId,
+            callId = "call-incoming-test",
+            peerId = "@anna:matrix.org",
+            peerName = "Anna",
+            video = true,
+            incoming = true,
+            offerSdp = "v=0"
+        )
+        val i = Intent(ApplicationProvider.getApplicationContext(), CallActivity::class.java)
+        i.putExtra("account", acc.id)
+        i.putExtra("room", h.session!!.peerId)
+        i.putExtra("callId", "call-incoming-test")
+        i.putExtra("video", true)
+        i.putExtra("incoming", true)
+        val c = Robolectric.buildActivity(CallActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val bar = a.findViewById<View>(android.R.id.content).findViewWithTag<View>("incomingBar")
+        assertNotNull("来电条应该存在", bar)
+        assertTrue("来电时显示圆形拒绝/接听", bar!!.visibility == View.VISIBLE)
+        shoot(a, "20-call-incoming.png")
+        CallCenter.current = null
+        c.pause().stop().destroy()
+    }
+
+    @Test
+    fun inboxShowsRunningCallBanner() {
+        val h = ContextHolder()
+        val acc = seed(h)
+        val call = CallCenter.Call(
+            accountId = acc.id,
+            roomId = h.session!!.peerId,
+            callId = "call-test-1",
+            peerId = "@anna:matrix.org",
+            peerName = "Anna",
+            video = false,
+            incoming = false,
+            offerSdp = null
+        )
+        call.connectedAt = System.currentTimeMillis() - 65_000
+        CallCenter.current = call
+        val c = Robolectric.buildActivity(InboxActivity::class.java).setup()
+        val a = c.get()
+        idle()
+        val banner = a.findViewById<View>(android.R.id.content).findViewWithTag<View>("callBanner")
+        assertNotNull("首页应该显示正在通话入口", banner)
+        assertTrue(banner!!.visibility == View.VISIBLE)
+        val bannerText = banneredText(banner)
+        assertTrue("要显示语音通话状态，实际=" + bannerText, bannerText.contains("语音通话中"))
+        assertTrue("要显示通话时长", Regex("· \\d+:\\d{2} ·").containsMatchIn(bannerText))
+        shoot(a, "19-inbox-call.png")
+        banner.performClick()
+        idle()
+        val next = Shadows.shadowOf(a.application).nextStartedActivity
+        assertNotNull("点横幅应回到通话页", next)
+        assertEquals("com.luogen.weavechat.call.CallActivity", next!!.component?.className)
+        CallCenter.current = null
+        c.pause().stop().destroy()
+    }
+
+    private fun banneredText(v: View): String {
+        val out = StringBuilder()
+        fun collect(x: View) {
+            if (x is TextView) out.append(x.text?.toString().orEmpty()).append(' ')
+            if (x is ViewGroup) for (i in 0 until x.childCount) collect(x.getChildAt(i))
+        }
+        collect(v)
+        return out.toString()
+    }
+
+    @Test
+    fun emojiPanelRendersRealStickerAssets() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val smile = a.findViewById<View>(android.R.id.content).findViewWithTag<View>("emoji")
+        assertNotNull("输入栏应该有表情按钮", smile)
+        smile!!.performClick()
+        idle()
+        val panel = a.findViewById<View>(android.R.id.content).findViewWithTag<View>("emojiPanel")
+        assertNotNull("应该打开表情面板", panel)
+        assertTrue(panel!!.visibility == View.VISIBLE)
+        // 切到动态贴纸页，确认真实 GIF 资源能被面板加载。
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        clickText(content, "动态贴纸")
+        idle()
+        shoot(a, "17-emoji-panel.png")
+        // 点真实贴纸必须直接发出图片消息，而不是只插入一个字符。
+        val sticker = content.findViewWithTag<View>("sticker:stickers/heart-beat.webp")
+        assertNotNull("动态贴纸格应该有真实资源", sticker)
+        sticker!!.performClick()
+        idle()
+        val sent = Core.get(a).db.messages(h.acc!!.id, h.session!!.peerId, 40).lastOrNull()
+        assertEquals("image", sent?.kind)
+        val extra = JSONObject(sent?.extra ?: "{}")
+        assertEquals("stickers/heart-beat.webp", extra.optString("asset"))
+        assertTrue("本地消息要标记为贴纸", extra.optBoolean("sticker"))
+        assertTrue("动态贴纸要保留 animated", extra.optBoolean("animated"))
+        assertTrue("贴纸文件应真实存在", File(sent?.localPath ?: "").exists())
+        shoot(a, "18-sticker-sent.png")
+        c.pause().stop().destroy()
+    }
+
+    private fun clickText(root: ViewGroup, text: String): Boolean {
+        for (i in 0 until root.childCount) {
+            val v = root.getChildAt(i)
+            if (v is TextView && v.text?.toString() == text && v.performClick()) return true
+            if (v is ViewGroup && clickText(v, text)) return true
+        }
+        return false
     }
 
     private fun findSessionRow(root: ViewGroup): View? {

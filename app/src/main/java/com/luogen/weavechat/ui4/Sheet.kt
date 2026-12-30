@@ -147,10 +147,11 @@ class Sheet private constructor(private val act: Activity) {
     /** 塞入自定义内容（例如一个输入框） */
     fun custom(v: View): Sheet {
         // 弹层里的输入框、开关之间留一点呼吸，不再一块贴一块。
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
+        // 注意不能把控件自己的高度覆盖成 WRAP_CONTENT：Ui.primary 的 54dp、
+        // Ui.outline 的 50dp 会被压成一条细线，创建群和发起投票的按钮就是这样变形的。
+        val vp = v.layoutParams
+        val h = if (vp != null && vp.height > 0) vp.height else ViewGroup.LayoutParams.WRAP_CONTENT
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
         if (body.childCount > 0) lp.topMargin = Ui.dp(act, 7f)
         body.addView(v, lp)
         return this

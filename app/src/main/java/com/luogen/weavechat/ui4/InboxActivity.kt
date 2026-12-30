@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.Session
@@ -66,6 +67,17 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     private var discover: DiscoverPane? = null
     private var profile: ProfilePane? = null
     private var listening = false
+    private var callBanner: View? = null
+    private var callBannerText: TextView? = null
+    private val callTick = object : Runnable {
+        override fun run() {
+            refreshCallBanner()
+            val b = callBanner
+            if (b != null && b.visibility == View.VISIBLE && !isFinishing) {
+                b.postDelayed(this, 1000)
+            }
+        }
+    }
     private val avatarTried = HashSet<String>()
     private val searchSnippets = HashMap<String, String>()
     private val listHandler = Handler(Looper.getMainLooper())
@@ -104,6 +116,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         refreshList()
         val start = if (b != null) b.getInt("tab", 0) else intent.getIntExtra(EXTRA_TAB, 0)
         if (start != 0) switchTab(start)
+        refreshCallBanner()
         Perf.mark("收件箱创建", android.os.SystemClock.uptimeMillis() - t0)
         // 等主线程彻底空闲（首屏画完、没有待处理的点击和消息刷新）再预建另外两页。
         // 以前固定 1.2 秒后在主线程现建两页，正好撞上用户刚开始点的时候，表现为无故卡一下。
@@ -171,6 +184,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
         page.addView(buildHeader())
         page.addView(buildSearch())
+        callBanner = buildCallBanner()
+        page.addView(callBanner)
 
         content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
@@ -266,6 +281,50 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         tr.addView(countView, clp)
         head.addView(Ui.spacer(this, 10f))
         return head
+    }
+
+    /** 返回首页后仍能看到正在进行的通话，点一下就能回到通话页，不会被锁在通话页里。 */
+    private fun buildCallBanner(): View {
+        val row = Ui.row(this)
+        row.tag = "callBanner"
+        row.background = Theme.panel(this, Theme.ACCENT_SOFT, Theme.ACCENT, 13f, 1.4f, 3f)
+        row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 9f), Ui.dp(this, 14f), Ui.dp(this, 9f))
+        row.visibility = View.GONE
+        val icon = Ui.text(this, "📞", 17f, Theme.ACCENT)
+        row.addView(icon)
+        val t = Ui.text(this, "", 12.5f, Theme.INK)
+        t.setPadding(Ui.dp(this, 8f), 0, 0, 0)
+        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val open = Ui.text(this, "回到通话", 11.5f, Theme.ACCENT)
+        row.addView(open)
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.leftMargin = Ui.dp(this, 12f)
+        lp.rightMargin = Ui.dp(this, 12f)
+        lp.topMargin = Ui.dp(this, 4f)
+        row.layoutParams = lp
+        Ui.tap(row) { CallCenter.openCurrent(this) }
+        callBannerText = t
+        return row
+    }
+
+    private fun refreshCallBanner() {
+        val banner = callBanner ?: return
+        val c = CallCenter.current
+        if (c == null || c.ended) {
+            banner.visibility = View.GONE
+            return
+        }
+        val sec = if (c.connectedAt > 0) ((System.currentTimeMillis() - c.connectedAt) / 1000).coerceAtLeast(0) else 0
+        val dur = String.format("%d:%02d", sec / 60, sec % 60)
+        val type = if (c.video) "视频通话" else "语音通话"
+        callBannerText?.text = if (c.connectedAt > 0) {
+            type + "中 · " + dur + " · 点这里回到通话"
+        } else if (c.incoming) {
+            "有" + type + "来电 · 点这里接听"
+        } else {
+            type + "正在呼叫 · 点这里回到通话"
+        }
+        banner.visibility = View.VISIBLE
     }
 
     private fun buildSearch(): View {
@@ -966,6 +1025,11 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     override fun onResume() {
         super.onResume()
         Perf.stop("返回收件箱")
+        refreshCallBanner()
+        callBanner?.let {
+            it.removeCallbacks(callTick)
+            if (it.visibility == View.VISIBLE) it.postDelayed(callTick, 1000)
+        }
         // 返回收件箱时绝不整页重建：重建会重新 build 全套视图，低端机上就是 2–3 秒黑屏。
         // 这里只把账号字段换成最新的，列表用现有视图刷新；真正切号仍走 onSwitched 的 recreate。
         if (!::core.isInitialized) return
@@ -981,6 +1045,11 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             refreshHeader()
             refreshList()
         }
+    }
+
+    override fun onPause() {
+        callBanner?.removeCallbacks(callTick)
+        super.onPause()
     }
 
     @Deprecated("Deprecated in Java")
