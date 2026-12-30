@@ -80,7 +80,7 @@ class ChatPrefs(ctx: Context) {
         return if (allAt > perAt) all else per
     }
 
-    /** 单聊气泡样式；空字符串表示跟随当前界面风格。 */
+    /** 单聊气泡样式；空字符串表示没有单独设置，BUBBLE_FOLLOW 表示只跟随界面。 */
     fun bubble(accountId: String, peerId: String): String =
         sp.getString("bubble:" + key(accountId, peerId), "").orEmpty()
 
@@ -105,7 +105,7 @@ class ChatPrefs(ctx: Context) {
     /** 单聊覆盖优先，其次全部设置，最后跟随界面。 */
     fun effectiveBubble(accountId: String, peerId: String): String {
         val per = bubble(accountId, peerId)
-        if (per.isNotEmpty()) return per
+        if (per.isNotEmpty()) return if (per == BUBBLE_FOLLOW) "" else per
         return globalBubble()
     }
 
@@ -117,6 +117,11 @@ class ChatPrefs(ctx: Context) {
             if (k.startsWith("bubble:")) ed.remove(k)
         }
         ed.apply()
+    }
+
+    companion object {
+        /** 单聊里显式选择“跟随界面”，用于压过全局气泡，但只影响这个聊天。 */
+        const val BUBBLE_FOLLOW = "__ui__"
     }
 
     /** 全部聊天恢复默认：清掉这个账号下所有单聊背景和全局背景。 */

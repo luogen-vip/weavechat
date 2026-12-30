@@ -18,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.AccountStore
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.ChatPrefs
 import com.luogen.weavechat.core.Msg
 import com.luogen.weavechat.core.Session
 import com.luogen.weavechat.proto.Addr
@@ -1042,6 +1043,10 @@ class Ui4Test {
         assertEquals("pill", prefs.effectiveBubble(acc, peer))
         prefs.clearBubble(acc, peer)
         assertEquals("round", prefs.effectiveBubble(acc, peer))
+        // 单聊显式跟随界面，应该压过全局，但别的聊天仍用全局
+        prefs.setBubble(acc, peer, ChatPrefs.BUBBLE_FOLLOW)
+        assertEquals("", prefs.effectiveBubble(acc, peer))
+        assertEquals("round", prefs.effectiveBubble(acc, "@other:test"))
         prefs.clearAllBubbles(acc)
         assertEquals("", prefs.effectiveBubble(acc, peer))
     }

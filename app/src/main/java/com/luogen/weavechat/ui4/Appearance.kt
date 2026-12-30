@@ -138,6 +138,7 @@ object Appearance {
     fun bubbleSummary(prefs: ChatPrefs, accountId: String, peerId: String?): String {
         if (peerId != null) {
             val per = prefs.bubble(accountId, peerId)
+            if (per == ChatPrefs.BUBBLE_FOLLOW) return "跟随界面 · " + Theme.defaultBubble().label
             if (per.isNotEmpty()) return Theme.bubbleFor(per).label + " · 仅这个聊天"
         }
         val all = prefs.globalBubble()
@@ -222,8 +223,17 @@ object Appearance {
         prefs: ChatPrefs, accountId: String, peerId: String?, scope: Int, key: String
     ) {
         if (scope == 0 && peerId != null) {
-            if (key.isEmpty()) prefs.clearBubble(accountId, peerId)
-            else prefs.setBubble(accountId, peerId, key)
+            if (key.isEmpty()) {
+                // 如果设置了“全部聊天”气泡，单聊里的“跟随界面”要明确压过它，
+                // 否则用户会看到“已恢复跟随界面”但聊天里仍是全局气泡。
+                if (prefs.globalBubble().isNotEmpty()) {
+                    prefs.setBubble(accountId, peerId, ChatPrefs.BUBBLE_FOLLOW)
+                } else {
+                    prefs.clearBubble(accountId, peerId)
+                }
+            } else {
+                prefs.setBubble(accountId, peerId, key)
+            }
         } else {
             if (key.isEmpty()) {
                 prefs.clearAllBubbles(accountId)
@@ -294,7 +304,11 @@ object Appearance {
             this.scope = scope
             val key = if (scope == 0 && peerId != null) prefs.bubble(accountId, peerId)
             else prefs.globalBubble()
-            val selected = key == choice.key
+            val selected = if (choice.key.isEmpty()) {
+                key.isEmpty() || key == ChatPrefs.BUBBLE_FOLLOW
+            } else {
+                key == choice.key
+            }
             background = Theme.panel(
                 context,
                 if (selected) Theme.ACCENT_SOFT else Theme.SURF,
