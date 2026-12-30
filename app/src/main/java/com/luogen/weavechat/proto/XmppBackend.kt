@@ -411,7 +411,8 @@ class XmppBackend(
     /** 对方发来的消息（包括 carbon 副本）。 */
     private fun handleAnyMessage(m: Message?, fromBare: String?, outgoing: Boolean = false) {
         if (m == null || fromBare == null) return
-        if (m.body == null && m.getExtension(NS_CHATSTATES) == null) return
+        val geo = geoUriOf(m)
+        if (m.body == null && m.getExtension(NS_CHATSTATES) == null && geo == null) return
         val peer = fromBare
 
         // 输入状态
@@ -421,7 +422,7 @@ class XmppBackend(
             return
         }
 
-        val body = m.body ?: return
+        val body = m.body ?: ""
         if (DeliveryReceipt.NAMESPACE == (if (m.getExtension(DeliveryReceipt.NAMESPACE) == null) "" else "x")) {
             return
         }
@@ -440,7 +441,10 @@ class XmppBackend(
         msg.outgoing = outgoing
         msg.state = "ok"
         val media = oobUrl(m) ?: if (isMediaUrl(body)) body.trim() else null
-        if (media != null) {
+        if (geo != null) {
+            msg.kind = "location"
+            msg.body = geo
+        } else if (media != null) {
             msg.kind = mediaKind(media)
             msg.mediaUrl = media
             msg.body = body.replace(media, "").trim()
@@ -451,6 +455,15 @@ class XmppBackend(
         applyRich(msg, m)
         parseQuote(msg)
         core.onIncoming(acc.id, peer, msg, displayFor(peer), "dm", !outgoing && !core.isOpen(acc.id, peer))
+    }
+
+    /** XEP-0080 用户位置：有些客户端只发 geoloc 扩展、不带正文。 */
+    private fun geoUriOf(m: Message): String? {
+        val g = m.getExtension("geoloc", "http://jabber.org/protocol/geoloc") as? StandardExtensionElement ?: return null
+        val lat = g.getFirstElement("lat")?.text?.trim().orEmpty()
+        val lon = g.getFirstElement("lon")?.text?.trim().orEmpty()
+        if (lat.isEmpty() || lon.isEmpty()) return null
+        return "geo:$lat,$lon?q=$lat,$lon"
     }
 
     /** XHTML-IM（XEP-0071）富文本：保留加粗、颜色、链接等样式。 */

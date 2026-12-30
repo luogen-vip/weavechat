@@ -903,23 +903,36 @@ class ThreadActivity : Activity(), Core.Listener {
         s.custom(q.box)
         val optionsCol = Ui.col(this)
         val fields = ArrayList<Ui.Field>()
+        val rows = ArrayList<LinearLayout>()
+        fun removeOption(f: Ui.Field) {
+            if (fields.size <= 1) {
+                Ui.notice(this, "至少留一个选项")
+                return
+            }
+            val i = fields.indexOf(f)
+            if (i < 0) return
+            fields.removeAt(i)
+            optionsCol.removeView(rows.removeAt(i))
+        }
         fun addOption(text: String = "") {
             val f = Ui.field(this, "选项 " + (fields.size + 1), "填写一个选项")
             if (text.isNotEmpty()) f.setText(text)
+            val row = Ui.row(this)
+            row.addView(f.box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val del = Ui.text(this, "×", 20f, Theme.SUB)
+            del.gravity = Gravity.CENTER
+            del.setOnClickListener { removeOption(f) }
+            row.addView(del, LinearLayout.LayoutParams(Ui.dp(this, 38f), Ui.dp(this, 46f)))
             fields.add(f)
-            optionsCol.addView(f.box)
+            rows.add(row)
+            optionsCol.addView(row)
         }
         addOption()
         addOption()
         s.custom(optionsCol)
         s.item(Glyph.PLUS, "再加一个选项", Theme.ACCENT) { addOption() }
         s.item(Glyph.CLOSE, "删掉最后一个选项", Theme.SUB, Runnable {
-            if (fields.size <= 1) {
-                Ui.notice(this, "至少留一个选项")
-                return@Runnable
-            }
-            val last = fields.removeAt(fields.size - 1)
-            optionsCol.removeView(last.box)
+            if (fields.isNotEmpty()) removeOption(fields[fields.size - 1])
         })
         val max = Ui.field(this, "每人最多可选几项", "默认 1")
         max.edit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
