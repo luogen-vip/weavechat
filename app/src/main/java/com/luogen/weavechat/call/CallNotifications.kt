@@ -12,18 +12,27 @@ import com.luogen.weavechat.R
 
 /** 通话通知：锁屏全屏、接听/挂断按钮、通话中常驻。 */
 object CallNotifications {
-    private const val CHANNEL = "weavechat_calls"
+    private const val BASE_CHANNEL = "weavechat_calls"
     private const val ONGOING = "weavechat_calls_ongoing"
+
+    fun channelId(ctx: Context): String {
+        val tone = com.luogen.weavechat.core.ChatPrefs(ctx).callRingtone()
+        return if (tone.isEmpty()) BASE_CHANNEL else BASE_CHANNEL + "_" + Math.abs(tone.hashCode())
+    }
 
     fun install(ctx: Context) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val ch = NotificationChannel(CHANNEL, "语音和视频通话", NotificationManager.IMPORTANCE_HIGH)
+        val id = channelId(ctx)
+        val ch = NotificationChannel(id, "语音和视频通话", NotificationManager.IMPORTANCE_HIGH)
         ch.description = "来电、通话中状态"
         ch.setShowBadge(true)
         ch.enableVibration(true)
         ch.vibrationPattern = longArrayOf(0, 600, 500, 600)
+        val tone = com.luogen.weavechat.core.ChatPrefs(ctx).callRingtone()
+        val sound = if (tone.isEmpty()) RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        else android.net.Uri.parse(tone)
         ch.setSound(
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+            sound,
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -67,10 +76,18 @@ object CallNotifications {
                 .putExtra("callId", call.callId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val n = Notification.Builder(ctx, CHANNEL)
+        val subtitle = if (call.group) (if (call.video) "邀请你加入视频群通话" else "邀请你加入语音群通话")
+        else if (call.video) "邀请你视频通话" else "邀请你语音通话"
+        // 自定义通知布局：接听/挂断是真正的圆形图标按钮，不是两行文字。
+        val rv = android.widget.RemoteViews(ctx.packageName, R.layout.notification_call)
+        rv.setTextViewText(R.id.n_title, call.peerName)
+        rv.setTextViewText(R.id.n_text, subtitle)
+        rv.setOnClickPendingIntent(R.id.n_answer, answer)
+        rv.setOnClickPendingIntent(R.id.n_decline, decline)
+        val b = Notification.Builder(ctx, channelId(ctx))
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(call.peerName)
-            .setContentText(if (call.group) (if (call.video) "邀请你加入视频群通话" else "邀请你加入语音群通话") else if (call.video) "邀请你视频通话" else "邀请你语音通话")
+            .setContentText(subtitle)
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
@@ -80,7 +97,9 @@ object CallNotifications {
             .setTimeoutAfter(60_000L)
             .addAction(Notification.Action.Builder(R.drawable.ic_call, "接听", answer).build())
             .addAction(Notification.Action.Builder(R.drawable.ic_call_end, "挂断", decline).build())
-            .build()
+            .setCustomContentView(rv)
+            .setCustomBigContentView(rv)
+        val n = b.build()
         nm.notify(call.callId.hashCode(), n)
     }
 

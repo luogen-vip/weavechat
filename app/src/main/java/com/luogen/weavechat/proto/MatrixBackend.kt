@@ -457,8 +457,9 @@ class MatrixBackend(
     private fun isRenderable(type: String): Boolean =
         "m.room.message" == type || "m.room.encrypted" == type ||
             "m.sticker" == type ||
-            "m.poll.start" == type || "org.matrix.msc3381.poll.start" == type ||
-            "m.poll.response" == type || "org.matrix.msc3381.poll.response" == type
+            "m.poll.start" == type || "org.matrix.msc3381.poll.start" == type
+            // 不把 m.poll.response / m.poll.end 当独立消息：
+            // 它们是修改投票的关系事件，若也渲染，一个投票会被拆成“问题 + 每个回答”好几条。
 
     /** 投票：保留完整的选项、票数、是否公开，让界面可以真正投票，而不是只显示一段文字。 */
     private fun fillPoll(m: Msg, type: String, c: JSONObject) {
@@ -1568,18 +1569,31 @@ class MatrixBackend(
     }
 
     override fun addContact(userId: String, cb: ChatBackend.Callback<String>) {
+        val peer = userId.trim()
+        // 先复用已经存在的私聊房间。之前每次都 createRoom，搜索结果点一次就多一个
+        // 同用户的会话；两条都能聊，但列表里看起来像两个不同的人。
+        val existing = core.findDmSession(acc.id, peer)
+        if (existing != null && existing.joined) {
+            cb.onOk(existing.peerId)
+            return
+        }
         io.execute {
             try {
                 val body = JSONObject()
                 body.put("preset", "trusted_private_chat")
                 body.put("is_direct", true)
                 val invite = JSONArray()
-                invite.put(userId)
+                invite.put(peer)
                 body.put("invite", invite)
                 val r = raw("POST", "/_matrix/client/v3/createRoom", body)
                 val roomId = r.optString("room_id")
-                val s = core.ensureSession(acc.id, roomId, localpart(userId), "dm")
-                memberMap(roomId)[userId] = arrayOf(localpart(userId), "")
+                val s = core.ensureSession(acc.id, roomId, localpart(peer), "dm")
+                // 把真实对端 ID 记进 extra，列表刷新/重启后还能按 @user:server 找回这条私聊。
+                val tag = "peer:" + peer
+                if (!s.extra.contains(tag)) {
+                    s.extra = if (s.extra.isEmpty()) tag else s.extra + "," + tag
+                }
+                memberMap(roomId)[peer] = arrayOf(localpart(peer), "")
                 memberMap(roomId)[acc.userId] = arrayOf(acc.shortName(), "")
                 core.db.upsertSession(s)
                 cb.onOk(roomId)

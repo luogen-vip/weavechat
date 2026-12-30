@@ -20,7 +20,7 @@ class AccountStore(ctx: Context) {
 
     private fun loadLocked(): MutableList<Account> {
         cache?.let { return it }
-        val list = ArrayList<Account>()
+        val rawList = ArrayList<Account>()
         val raw = sp.getString(K_ACCOUNTS, "[]")
         try {
             val arr = JSONArray(raw)
@@ -28,14 +28,52 @@ class AccountStore(ctx: Context) {
                 // 一条账号数据坏了，不能把其余账号一起丢掉。
                 try {
                     val a = Account.fromJson(arr.getJSONObject(i))
-                    if (a.id.isNotEmpty()) list.add(a)
+                    if (a.id.isNotEmpty()) rawList.add(a)
                 } catch (_: Exception) {
                 }
             }
         } catch (_: Exception) {
         }
+        val list = dedupe(rawList)
+        // 旧版本已经写进存储的重复账号，在加载时顺手合并掉；下一次保存会落盘。
+        if (list.size != rawList.size) write(list)
         cache = list
         return list
+    }
+
+    /**
+     * 同一个协议 + 同一个账号 ID + 同一个服务器只保留一条。
+     *
+     * 之前只在 save() 时按身份覆盖，已经存在的重复记录不会被清掉；而且服务器地址为空、
+     * 带端口、带路径时会被当成不同账号，于是“添加同一个账号”看起来像新增了一条。
+     */
+    private fun dedupe(src: List<Account>): MutableList<Account> {
+        val out = ArrayList<Account>()
+        for (a in src) {
+            var found: Account? = null
+            for (x in out) {
+                if (x.id == a.id || sameIdentity(x, a)) {
+                    found = x
+                    break
+                }
+            }
+            if (found == null) {
+                out.add(a)
+                continue
+            }
+            // 保留旧 id，补齐新读到的资料和凭证；绝不能因为解密失败用空串覆盖。
+            if (found.token.isEmpty()) found.token = a.token
+            if (found.password.isEmpty()) found.password = a.password
+            if (found.refreshToken.isEmpty()) found.refreshToken = a.refreshToken
+            if (found.cryptoPass.isEmpty()) found.cryptoPass = a.cryptoPass
+            if (found.deviceId.isEmpty()) found.deviceId = a.deviceId
+            if (found.displayName.isEmpty()) found.displayName = a.displayName
+            if (found.avatarUrl.isEmpty()) found.avatarUrl = a.avatarUrl
+            if (found.userId.isEmpty()) found.userId = a.userId
+            if (found.server.isEmpty()) found.server = a.server
+            found.autoConnect = found.autoConnect || a.autoConnect
+        }
+        return out
     }
 
     fun accounts(): MutableList<Account> = synchronized(LOCK) {
@@ -66,7 +104,7 @@ class AccountStore(ctx: Context) {
             }
         }
         if (!replaced) list.add(acc)
-        write(list)
+        write(dedupe(list))
     }
 
     fun remove(id: String) = synchronized(LOCK) {
@@ -143,12 +181,38 @@ class AccountStore(ctx: Context) {
         private fun sameIdentity(a: Account?, b: Account?): Boolean {
             if (a == null || b == null) return false
             if (a.protocol != b.protocol) return false
-            val au = a.userId.trim()
-            val bu = b.userId.trim()
+            val au = normUser(a)
+            val bu = normUser(b)
+            if (au.isEmpty() || bu.isEmpty()) return false
             if (!au.equals(bu, ignoreCase = true)) return false
             val asHost = normHost(a)
             val bsHost = normHost(b)
-            return asHost.isNotEmpty() && asHost.equals(bsHost, ignoreCase = true)
+            // 服务器字段偶尔为空（旧版本/导入数据），此时用账号 ID 里的域名兜底。
+            val ah = if (asHost.isNotEmpty()) asHost else hostFromUser(a)
+            val bh = if (bsHost.isNotEmpty()) bsHost else hostFromUser(b)
+            return ah.isEmpty() || bh.isEmpty() || ah.equals(bh, ignoreCase = true)
+        }
+
+        private fun normUser(a: Account): String {
+            var u = a.userId.trim()
+            if (u.isEmpty()) u = a.username.trim()
+            if (u.isEmpty()) return ""
+            // XMPP 的 resource（/手机）不是账号身份；Matrix 的 @ 前缀保留。
+            val slash = u.indexOf('/')
+            if (slash > 0 && !u.startsWith("@")) u = u.substring(0, slash)
+            return u.lowercase()
+        }
+
+        private fun hostFromUser(a: Account): String {
+            val u = normUser(a)
+            val at = u.lastIndexOf('@')
+            if (at < 0) return ""
+            var h = u.substring(at + 1)
+            val slash = h.indexOf('/')
+            if (slash > 0) h = h.substring(0, slash)
+            val colon = h.indexOf(':')
+            if (colon > 0) h = h.substring(0, colon)
+            return h
         }
 
         private fun normHost(a: Account): String {
@@ -156,7 +220,9 @@ class AccountStore(ctx: Context) {
             s = s.replaceFirst(Regex("^https?://"), "")
             val slash = s.indexOf('/')
             if (slash > 0) s = s.substring(0, slash)
-            return s
+            val colon = s.indexOf(':')
+            if (colon > 0 && !s.startsWith("[")) s = s.substring(0, colon)
+            return s.trim().lowercase()
         }
     }
 }

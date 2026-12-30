@@ -23,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "2.4.0"
+        versionCode = 22
+        versionName = "2.5.0"
         resConfigs("zh", "en")
     }
 
@@ -122,6 +122,8 @@ dependencies {
     implementation("org.igniterealtime.smack:smack-extensions:4.4.8")
     implementation("org.igniterealtime.smack:smack-sasl-provided:4.4.8")
     implementation("org.igniterealtime.smack:smack-experimental:4.4.8")
+    implementation("org.igniterealtime.smack:smack-omemo:4.4.8")
+    implementation("org.igniterealtime.smack:smack-omemo-signal:4.4.8")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.12.2")

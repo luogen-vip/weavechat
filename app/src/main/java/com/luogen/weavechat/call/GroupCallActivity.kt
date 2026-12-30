@@ -493,8 +493,17 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
     }
 
     private fun leave() {
-        if (call.video && call.answered && Build.VERSION.SDK_INT >= 26) {
-            try { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16)).build()); return } catch (_: Exception) {}
+        // 和 1:1 通话一样：返回聊天不挂断，聊天页显示“通话中”横幅，可再点回来。
+        try {
+            val i = android.content.Intent(this, com.luogen.weavechat.ui4.ThreadActivity::class.java)
+                .putExtra("account", account.id)
+                .putExtra("peer", session.peerId)
+                .putExtra("name", if (session.name.isEmpty()) session.peerId else session.name)
+                .putExtra("kind", session.kind)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            startActivity(i)
+            return
+        } catch (_: Exception) {
         }
         moveTaskToBack(true)
     }

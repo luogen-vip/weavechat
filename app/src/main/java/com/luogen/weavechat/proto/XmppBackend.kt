@@ -45,6 +45,16 @@ import org.jivesoftware.smackx.muc.MUCRole
 import org.jivesoftware.smackx.muc.MultiUserChat
 import org.jivesoftware.smackx.muc.MultiUserChatManager
 import org.jivesoftware.smackx.muc.Occupant
+import org.jivesoftware.smack.packet.MessageBuilder
+import org.jivesoftware.smackx.omemo.OmemoManager
+import org.jivesoftware.smackx.omemo.OmemoMessage
+import org.jivesoftware.smackx.omemo.OmemoService
+import org.jivesoftware.smackx.omemo.internal.OmemoDevice
+import org.jivesoftware.smackx.omemo.listener.OmemoMessageListener
+import org.jivesoftware.smackx.omemo.signal.SignalOmemoService
+import org.jivesoftware.smackx.omemo.trust.OmemoFingerprint
+import org.jivesoftware.smackx.omemo.trust.OmemoTrustCallback
+import org.jivesoftware.smackx.omemo.trust.TrustState
 import org.jivesoftware.smackx.xhtmlim.packet.XHTMLExtension
 import org.json.JSONArray
 import org.json.JSONObject
@@ -105,6 +115,9 @@ class XmppBackend(
     private val chats = ConcurrentHashMap<String, Chat>()
     /** 已经给哪个 MultiUserChat 对象挂过监听，防止重复加入时同一条群消息被处理多次。 */
     private val mucBound = Collections.synchronizedMap(WeakHashMap<MultiUserChat, Boolean>())
+    @Volatile private var omemo: OmemoManager? = null
+    @Volatile private var omemoReady = false
+    private val omemoSupport = ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
     override fun connect() {
         if (acc.avatarUrl.isEmpty() && acc.userId.isNotEmpty()) {
@@ -199,6 +212,7 @@ class XmppBackend(
                 }
                 con = c
                 setup(c)
+                initOmemo(c)
                 backoff = 1
                 while (wantConnected && gen == generation && c.isConnected) {
                     Thread.sleep(2000)
@@ -233,6 +247,95 @@ class XmppBackend(
         }
         if (gen == generation && !wantConnected) {
             if (core.stateOf(acc.id) != Core.ST_ERROR) core.setState(acc.id, Core.ST_OFFLINE, "已断开")
+        }
+    }
+
+    /** OMEMO：只在单聊里启用；对方没有 OMEMO 设备时明确回退成普通消息并提示。 */
+    private fun initOmemo(c: AbstractXMPPConnection) {
+        Thread({
+            try {
+                if (!OmemoService.isServiceRegistered()) {
+                    SignalOmemoService.setup()
+                    try { SignalOmemoService.acknowledgeLicense() } catch (_: Throwable) {}
+                }
+                val om = OmemoManager.getInstanceFor(c)
+                om.setTrustCallback(object : OmemoTrustCallback {
+                    override fun getTrust(device: OmemoDevice, fingerprint: OmemoFingerprint): TrustState =
+                        TrustState.trusted
+                    override fun setTrust(device: OmemoDevice, fingerprint: OmemoFingerprint, state: TrustState) {}
+                })
+                om.addOmemoMessageListener(object : OmemoMessageListener {
+                    override fun onOmemoMessageReceived(stanza: org.jivesoftware.smack.packet.Stanza, msg: OmemoMessage.Received) {
+                        val raw = stanza as? Message ?: return
+                        val body = msg.body ?: return
+                        val m = Message()
+                        m.type = raw.type
+                        m.from = raw.from
+                        m.stanzaId = raw.stanzaId
+                        m.body = body
+                        val from = raw.from?.asEntityBareJidIfPossible()?.toString() ?: return
+                        handleAnyMessage(m, from, false)
+                    }
+
+                    override fun onOmemoCarbonCopyReceived(
+                        direction: CarbonExtension.Direction,
+                        carbon: Message,
+                        wrapped: Message,
+                        msg: OmemoMessage.Received
+                    ) {
+                        val body = msg.body ?: return
+                        val outgoing = direction == CarbonExtension.Direction.sent
+                        val actual = if (outgoing) wrapped.to else wrapped.from
+                        val peer = actual?.asEntityBareJidIfPossible()?.toString() ?: return
+                        val m = Message()
+                        m.type = wrapped.type
+                        m.from = wrapped.from
+                        m.stanzaId = wrapped.stanzaId
+                        m.body = body
+                        handleAnyMessage(m, peer, outgoing)
+                    }
+                })
+                om.initializeAsync(object : OmemoManager.InitializationFinishedCallback {
+                    override fun initializationFinished(manager: OmemoManager) {
+                        omemo = manager
+                        omemoReady = true
+                        core.setState(acc.id, Core.ST_ONLINE, "已连接（OMEMO 已就绪）")
+                    }
+
+                    override fun initializationFailed(cause: Exception) {
+                        omemoReady = false
+                        core.toast("OMEMO 没初始化成功，先按普通消息收发：" + shortMsg(cause))
+                    }
+                })
+            } catch (e: Exception) {
+                omemoReady = false
+                core.toast("OMEMO 不可用，先按普通消息收发：" + shortMsg(e))
+            }
+        }, "omemo-" + acc.host()).start()
+    }
+
+    private fun sendWithOmemo(chat: Chat, peer: String, text: String, local: Msg): Boolean {
+        val om = omemo ?: return false
+        if (!omemoReady) return false
+        return try {
+            val jid = JidCreate.entityBareFrom(peer)
+            val now = System.currentTimeMillis()
+            val cached = omemoSupport[peer]
+            val supports = if (cached != null && now - cached.second < 10 * 60_000L) cached.first
+            else om.contactSupportsOmemo(jid).also { omemoSupport[peer] = it to now }
+            if (!supports) return false
+            val sent = om.encrypt(jid, text)
+            val msg = sent.buildMessage(
+                MessageBuilder.buildMessage().ofType(Message.Type.chat).to(jid),
+                jid
+            )
+            chat.sendMessage(msg)
+            core.db.updateState(acc.id, local.localId, local.localId, "ok")
+            core.dispatchMessages(acc.id, peer)
+            true
+        } catch (e: Throwable) {
+            core.toast("OMEMO 加密没成功，已按普通消息发送")
+            false
         }
     }
 
@@ -561,12 +664,17 @@ class XmppBackend(
                     muc.sendMessage(m)
                 } else {
                     val chat = chatFor(s.peerId)
-                    val m = Message()
-                    m.type = Message.Type.chat
-                    m.body = send
-                    m.stanzaId = local.localId
-                    DeliveryReceiptManager.addDeliveryReceiptRequest(m)
-                    chat.sendMessage(m)
+                    // 对方支持 OMEMO 就加密发；不支持时退回普通消息，绝不让消息卡死。
+                    if (!sendWithOmemo(chat, s.peerId, send, local)) {
+                        val m = Message()
+                        m.type = Message.Type.chat
+                        m.body = send
+                        m.stanzaId = local.localId
+                        DeliveryReceiptManager.addDeliveryReceiptRequest(m)
+                        chat.sendMessage(m)
+                        core.db.updateState(acc.id, local.localId, local.localId, "ok")
+                        core.dispatchMessages(acc.id, s.peerId)
+                    }
                 }
                 core.db.updateState(acc.id, local.localId, local.localId, "ok")
                 core.dispatchMessages(acc.id, s.peerId)

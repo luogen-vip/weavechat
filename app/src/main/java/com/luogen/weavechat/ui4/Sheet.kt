@@ -146,6 +146,25 @@ class Sheet private constructor(private val act: Activity) {
     }
 
     fun item(label: String, action: Runnable?): Sheet = item(null, label, Theme.INK, action)
+    /** 和 item 一样，但点击后不自动关闭；由调用方在校验通过后自己 dismiss。 */
+    fun itemKeepOpen(g: Glyph?, label: String, color: Int, action: Runnable?): Sheet {
+        val row = Ui.row(act)
+        row.setPadding(Ui.dp(act, 20f), Ui.dp(act, 13f), Ui.dp(act, 20f), Ui.dp(act, 13f))
+        if (g != null) {
+            row.addView(Ui.icon(act, g, color, 20f))
+            val gap = View(act)
+            gap.layoutParams = LinearLayout.LayoutParams(Ui.dp(act, 14f), 1)
+            row.addView(gap)
+        }
+        row.addView(
+            Ui.title(act, label, 14.5f, color),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        Ui.tap(row, Runnable { if (action != null) Ui.guard(act, action) })
+        body.addView(row)
+        return this
+    }
+
 
     fun danger(g: Glyph?, label: String, action: Runnable?): Sheet =
         item(g, label, Theme.DANGER, action)

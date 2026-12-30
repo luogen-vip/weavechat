@@ -49,6 +49,7 @@ object CallCenter {
         @Volatile var muted: Boolean = false
         @Volatile var cameraOff: Boolean = false
         @Volatile var speaker: Boolean = false
+        @Volatile var connectedAt: Long = 0L
     }
 
     interface Listener {
@@ -187,6 +188,7 @@ object CallCenter {
                 if (sdp.isEmpty()) return
                 call.remoteAnswer = sdp
                 call.answered = true
+                if (call.connectedAt == 0L) call.connectedAt = System.currentTimeMillis()
                 if (call.group) listener?.onAnswer(sender, sdp) else listener?.onRemoteAnswer(sdp)
             }
             CANDIDATES -> {
@@ -217,7 +219,7 @@ object CallCenter {
                     else -> if (raw.isBlank()) "通话已结束" else raw
                 }
                 listener?.onEnded(reason)
-                finish(call)
+                finish(call, reason)
             }
             REACTION -> {
                 if (call == null || call.callId != callId) return
@@ -267,12 +269,14 @@ object CallCenter {
         c.put("reason", "timeout")
         if (call.group && call.hostParty.isNotEmpty() && incoming) c.put("to_party", call.hostParty)
         send(call, if (incoming) REJECT else HANGUP, c)
-        listener?.onEnded(if (incoming) "未接听" else "对方无应答")
-        finish(call)
+        val reason = if (incoming) "未接听" else "对方无应答"
+        listener?.onEnded(reason)
+        finish(call, reason)
     }
 
     fun accept(ctx: Context, call: Call) {
         call.answered = true
+        if (call.connectedAt == 0L) call.connectedAt = System.currentTimeMillis()
         CallNotifications.cancel(ctx, call)
         val cls = if (call.group) GroupCallActivity::class.java else CallActivity::class.java
         val i = Intent(ctx, cls)
@@ -292,29 +296,69 @@ object CallCenter {
         c.put("reason", "declined")
         if (call.group && call.hostParty.isNotEmpty()) c.put("to_party", call.hostParty)
         send(call, REJECT, c)
-        finish(call)
+        finish(call, "已拒绝")
     }
 
     fun leaveGroup(call: Call) {
         val c = JSONObject()
         c.put("reason", "leave")
         send(call, "m.call.leave", c)
-        finish(call)
+        finish(call, "已退出通话")
     }
 
     fun hangup(ctx: Context, call: Call, reason: String = "hangup") {
         val c = JSONObject()
         c.put("reason", reason)
         send(call, HANGUP, c)
-        finish(call)
+        finish(call, "已挂断")
     }
 
-    fun finish(call: Call) {
+    fun finish(call: Call, reason: String = "通话已结束") {
+        if (call.ended) return
         call.ended = true
         if (current?.callId == call.callId) current = null
+        writeCallRecord(call, reason)
         app?.let {
             CallNotifications.cancel(it, call)
             CallService.stop(it)
+        }
+    }
+
+    /** 通话结束后在会话里留一条真实记录：类型、时长、结果都能看到。 */
+    private fun writeCallRecord(call: Call, reason: String) {
+        val c = core() ?: return
+        try {
+            val sess = c.db.session(call.accountId, call.roomId) ?: return
+            val m = com.luogen.weavechat.core.Msg()
+            m.accountId = call.accountId
+            m.peerId = call.roomId
+            m.senderId = if (call.incoming) call.peerId else (c.accounts.get(call.accountId)?.userId ?: "")
+            m.senderName = if (call.incoming) call.peerName else "你"
+            m.ts = System.currentTimeMillis()
+            m.outgoing = !call.incoming
+            m.kind = "call"
+            m.state = "sent"
+            val sec = if (call.connectedAt > 0) ((m.ts - call.connectedAt) / 1000).coerceAtLeast(0) else 0
+            val type = if (call.video) "视频通话" else "语音通话"
+            val dur = if (sec > 0) String.format("%d:%02d", sec / 60, sec % 60) else ""
+            m.body = if (sec > 0) type + " · " + dur else type + " · " + reason
+            val ex = JSONObject()
+            ex.put("call", true)
+            ex.put("video", call.video)
+            ex.put("group", call.group)
+            ex.put("incoming", call.incoming)
+            ex.put("duration", sec)
+            ex.put("reason", reason)
+            m.extra = ex.toString()
+            c.db.insert(m)
+            val last = c.db.lastMessage(call.accountId, call.roomId)
+            if (last != null) {
+                sess.lastTs = last.ts
+                sess.lastText = if (!call.incoming) "你发起了" + type else "收到" + type
+                c.db.upsertSession(sess)
+            }
+            c.refreshSessions()
+        } catch (_: Exception) {
         }
     }
 

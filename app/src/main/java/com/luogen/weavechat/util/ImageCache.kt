@@ -43,6 +43,11 @@ class ImageCache private constructor(ctx: Context) {
     fun peek(url: String?): Bitmap? = url?.let { cache.get(it) }
 
     /** 头像重新上传后，旧的内存缓存必须清掉，否则“我”的页面会一直显示旧图。 */
+    /** 回到前台/重新进会话时清掉失败冷却，头像有就重新加载，不被 30 秒冷却挡住。 */
+    fun retryFailed() {
+        failed.clear()
+    }
+
     fun invalidate(url: String?) {
         if (!url.isNullOrEmpty()) {
             cache.remove(url)

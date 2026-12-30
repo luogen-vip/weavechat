@@ -128,6 +128,24 @@ class ProfilePane(
             core.accounts.setSendOnEnter(v)
         })
 
+        page.addView(Ui.spacer(c, 18f))
+        page.addView(Ui.label(c, "声音"))
+        page.addView(Ui.spacer(c, 8f))
+        val sounds = Ui.card(c)
+        page.addView(sounds)
+        row(sounds, Glyph.PHONE, "来电铃声", if (core.chatPrefs.callRingtone().isEmpty()) "默认" else "已自定义") {
+            pickTone(true)
+        }
+        row(sounds, Glyph.BELL, "消息提示音", if (core.chatPrefs.messageTone().isEmpty()) "默认" else "已自定义") {
+            pickTone(false)
+        }
+        row(sounds, Glyph.CLOSE, "恢复默认声音", "来电和消息都恢复系统默认") {
+            core.chatPrefs.setCallRingtone("")
+            core.chatPrefs.setMessageTone("")
+            com.luogen.weavechat.call.CallNotifications.install(context)
+            Ui.notice(context as Activity, "已恢复默认声音")
+        }
+
         page.addView(Ui.spacer(c, 22f))
         page.addView(Ui.label(c, "账号"))
         page.addView(Ui.spacer(c, 8f))
@@ -177,6 +195,9 @@ class ProfilePane(
             core.requestIgnoreBattery()
             Ui.notice(context as Activity, "已打开系统设置，请选择「允许」")
         }
+        row(about, Glyph.BELL, "自启动与后台运行", "开机自启、被杀后复活、厂商白名单") {
+            openKeepAlive()
+        }
         row(about, Glyph.LOCK, "版本", com.luogen.weavechat.BuildConfig.VERSION_NAME) {
             val d = Sheet.of(context as Activity).title("织语 " + com.luogen.weavechat.BuildConfig.VERSION_NAME)
             d.note(
@@ -189,6 +210,97 @@ class ProfilePane(
         }
 
         refresh()
+    }
+
+    /** 系统不允许 App 自己给自己“授权”，但可以把对应设置页直接打开，少让用户自己找。 */
+    private fun openKeepAlive() {
+        val act = context as Activity
+        val s = Sheet.of(act).title("自启动与后台运行")
+            .note(
+                "织语会常驻前台服务保持 Matrix / XMPP 长连接，开机和被杀后会尝试复活。\n" +
+                    "但 Android 和厂商 ROM 仍可能拦截，需要你在系统里允许：自启动、后台活动、关联启动、忽略电池优化。"
+            )
+        s.item(Glyph.BELL, "允许忽略电池优化", Theme.ACCENT) {
+            core.requestIgnoreBattery()
+        }
+        s.item(Glyph.INFO, "打开应用详情（权限/自启动）", Theme.INK) {
+            try {
+                val i = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                i.data = Uri.parse("package:" + act.packageName)
+                act.startActivity(i)
+            } catch (_: Exception) {
+                Ui.notice(act, "打不开应用详情")
+            }
+        }
+        s.item(Glyph.USERS, "厂商自启动管理", Theme.INK) {
+            openOemAutostart(act)
+        }
+        s.cancelRow().show()
+    }
+
+    private fun openOemAutostart(act: Activity) {
+        val candidates = arrayOf(
+            "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity",
+            "com.huawei.systemmanager/com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            "com.huawei.systemmanager/com.huawei.systemmanager.optimize.process.ProtectActivity",
+            "com.coloros.safecenter/com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter/com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oppo.safe/com.oppo.safe.permission.startup.StartupAppListActivity",
+            "com.vivo.permissionmanager/com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            "com.iqoo.secure/com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+            "com.meizu.safe/com.meizu.safe.permission.SmartBGActivity",
+            "com.samsung.android.lool/com.samsung.android.sm.ui.battery.BatteryActivity"
+        )
+        for (c in candidates) {
+            try {
+                val i = Intent()
+                i.setClassName(c.substringBefore("/"), c.substringAfter("/"))
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                act.startActivity(i)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            val i = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            i.data = Uri.parse("package:" + act.packageName)
+            act.startActivity(i)
+            Ui.notice(act, "这台手机没有公开的自启动页，请在应用详情里允许自启动和后台活动")
+        } catch (_: Exception) {
+            Ui.notice(act, "请在系统设置里允许织语自启动和后台运行")
+        }
+    }
+
+    private fun pickTone(call: Boolean) {
+        val act = context as Activity
+        val i = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+        i.putExtra(
+            android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+            if (call) android.media.RingtoneManager.TYPE_RINGTONE
+            else android.media.RingtoneManager.TYPE_NOTIFICATION
+        )
+        i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+        i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+        i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, if (call) "选择来电铃声" else "选择消息提示音")
+        val cur = if (call) core.chatPrefs.callRingtone() else core.chatPrefs.messageTone()
+        if (cur.isNotEmpty()) {
+            try { i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(cur)) } catch (_: Exception) {}
+        }
+        act.startActivityForResult(i, if (call) 2002 else 2003)
+    }
+
+    fun onTonePicked(req: Int, uri: Uri?) {
+        val act = context as Activity
+        val value = uri?.toString().orEmpty()
+        if (req == 2002) {
+            core.chatPrefs.setCallRingtone(value)
+            // 通知通道的声音创建后不可改，必须用新通道重新注册。
+            com.luogen.weavechat.call.CallNotifications.install(act)
+            Ui.notice(act, if (value.isEmpty()) "来电铃声已恢复默认" else "来电铃声已更新")
+        } else if (req == 2003) {
+            core.chatPrefs.setMessageTone(value)
+            Ui.notice(act, if (value.isEmpty()) "消息提示音已恢复默认" else "消息提示音已更新")
+        }
     }
 
     private fun addSwitch(parent: LinearLayout, title: String, sub: String, def: Boolean, on: Bool) {
@@ -252,15 +364,19 @@ class ProfilePane(
             s.setPadding(0, Ui.dp(context, 3f), 0, 0)
             mid.addView(s)
             if (a.id == account.id) {
-                val tag = Ui.title(context, "使用中", 10f, Theme.ON_ACCENT)
+                val tag = Ui.title(context, "当前", 10f, Theme.ON_ACCENT)
                 tag.setPadding(
-                    Ui.dp(context, 8f), Ui.dp(context, 4f),
-                    Ui.dp(context, 8f), Ui.dp(context, 4f)
+                    Ui.dp(context, 7f), Ui.dp(context, 3f),
+                    Ui.dp(context, 7f), Ui.dp(context, 3f)
                 )
                 tag.typeface = Theme.BLACK
                 tag.background = Theme.panel(context, Theme.ACCENT, Theme.LINE, 5f, 1.2f, 1.5f)
                 r.addView(tag)
             }
+            val out = Ui.text(context, "退出", 11.5f, Theme.DANGER)
+            out.setPadding(Ui.dp(context, 10f), Ui.dp(context, 7f), Ui.dp(context, 2f), Ui.dp(context, 7f))
+            Ui.tap(out) { confirmLogout(a) }
+            r.addView(out)
             Ui.press(r) {
                 if (a.id != account.id) {
                     core.accounts.setCurrent(a.id)
@@ -271,17 +387,6 @@ class ProfilePane(
             }
             box.addView(r)
             box.addView(Ui.hair(context, 18f))
-
-            val util = Ui.row(context)
-            util.setPadding(
-                Ui.dp(context, 16f), 0,
-                Ui.dp(context, 12f), Ui.dp(context, 10f)
-            )
-            val out = Ui.text(context, "退出这个账号", 12f, Theme.DANGER)
-            out.setPadding(0, Ui.dp(context, 4f), 0, Ui.dp(context, 4f))
-            Ui.tap(out) { confirmLogout(a) }
-            util.addView(out)
-            box.addView(util)
         }
         val add = Ui.row(context)
         add.setPadding(

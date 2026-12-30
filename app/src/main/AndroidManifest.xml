@@ -42,6 +42,7 @@
 
         <activity android:name=".ui4.InboxActivity" android:exported="false" />
         <activity android:name=".ui4.VerifyActivity" android:exported="false" />
+        <activity android:name=".ui4.SearchActivity" android:exported="false" />
         <activity android:name=".ui4.ThreadActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui4.SsoActivity" android:exported="false"
@@ -86,6 +87,7 @@
         <service
             android:name=".service.LinkService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
 
         <receiver
@@ -95,6 +97,9 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.REBOOT" />
             </intent-filter>
         </receiver>
             <provider

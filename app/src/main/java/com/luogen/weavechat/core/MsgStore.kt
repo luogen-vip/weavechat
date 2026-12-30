@@ -171,6 +171,23 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         writableDatabase.delete("messages", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
     }
 
+    /** 清空会话内容，同时清掉列表预览和未读数；会话本身保留，仍可继续聊。 */
+    fun clearConversation(accountId: String, peerId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("messages", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
+            db.delete("read_receipts", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
+            db.execSQL(
+                "UPDATE sessions SET last_ts=0,last_text='',unread=0 WHERE account_id=? AND peer_id=?",
+                arrayOf<Any>(accountId, peerId)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun deleteSession(accountId: String, peerId: String) {
         val db = writableDatabase
         db.delete("sessions", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
@@ -333,6 +350,20 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         }
     }
 
+    /** 找最近一条同类型、同正文的消息，用来合并服务器投票回显/重复事件。 */
+    fun recentMessage(accountId: String, peerId: String, kind: String, body: String, windowMs: Long): Msg? {
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE account_id=? AND peer_id=? AND kind=? AND body=?" +
+                " AND ts>=? ORDER BY ts DESC LIMIT 1",
+            arrayOf(accountId, peerId, kind, body, (System.currentTimeMillis() - windowMs).toString())
+        )
+        try {
+            return if (c.moveToFirst()) readMsg(c) else null
+        } finally {
+            c.close()
+        }
+    }
+
     fun lastMessage(accountId: String, peerId: String): Msg? {
         val c = readableDatabase.rawQuery(
             "SELECT * FROM messages WHERE account_id=? AND peer_id=? ORDER BY ts DESC LIMIT 1",
@@ -343,6 +374,95 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         } finally {
             c.close()
         }
+    }
+
+
+    // ---------------- 全文检索 ----------------
+
+    class SearchHit {
+        @JvmField var msg: Msg = Msg()
+        @JvmField var sessionName: String = ""
+        @JvmField var sessionKind: String = ""
+    }
+
+    /**
+     * 搜索消息。peerId 为空表示全局搜索，否则只搜这个会话。
+     * kind 为空表示全部；text 表示非媒体；image/video/file/audio 按类型。
+     */
+    fun searchMessages(
+        accountId: String,
+        peerId: String,
+        query: String,
+        kind: String,
+        limit: Int = 300
+    ): MutableList<SearchHit> {
+        val out = ArrayList<SearchHit>()
+        val args = ArrayList<String>()
+        val where = StringBuilder("m.account_id=?")
+        args.add(accountId)
+        if (peerId.isNotEmpty()) {
+            where.append(" AND m.peer_id=?")
+            args.add(peerId)
+        }
+        val q = query.trim()
+        if (q.isNotEmpty()) {
+            where.append(" AND (m.body LIKE ? OR m.sender_name LIKE ? OR m.msg_id LIKE ?)")
+            val like = "%" + q.replace("%", "\\%").replace("_", "\\_") + "%"
+            args.add(like); args.add(like); args.add(like)
+        }
+        when (kind) {
+            "image", "video", "file", "audio" -> {
+                where.append(" AND m.kind=?")
+                args.add(kind)
+            }
+            "text" -> where.append(" AND m.kind NOT IN ('image','video','file','audio')")
+            "media" -> where.append(" AND m.kind IN ('image','video','file','audio')")
+        }
+        args.add(limit.toString())
+        val sql = "SELECT m.*, s.name AS s_name, s.kind AS s_kind FROM messages m " +
+            "LEFT JOIN sessions s ON s.account_id=m.account_id AND s.peer_id=m.peer_id " +
+            "WHERE " + where + " ORDER BY m.ts DESC LIMIT ?"
+        val c = readableDatabase.rawQuery(sql, args.toTypedArray())
+        try {
+            while (c.moveToNext()) {
+                val hit = SearchHit()
+                hit.msg = readMsg(c)
+                hit.sessionName = str(c, "s_name")
+                hit.sessionKind = str(c, "s_kind")
+                out.add(hit)
+            }
+        } finally {
+            c.close()
+        }
+        return out
+    }
+
+    /** 从某条消息的时间点附近取一页，用于搜索结果跳转后不用把几千条全部加载。 */
+    fun messagesAround(accountId: String, peerId: String, ts: Long, limit: Int = 80): MutableList<Msg> {
+        val out = ArrayList<Msg>()
+        val before = limit / 2
+        val after = limit - before
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM (" +
+                "SELECT * FROM messages WHERE account_id=? AND peer_id=? AND ts<=? ORDER BY ts DESC LIMIT ?" +
+                ") ORDER BY ts ASC",
+            arrayOf(accountId, peerId, ts.toString(), before.toString())
+        )
+        try {
+            while (c.moveToNext()) out.add(readMsg(c))
+        } finally {
+            c.close()
+        }
+        val c2 = readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE account_id=? AND peer_id=? AND ts>? ORDER BY ts ASC LIMIT ?",
+            arrayOf(accountId, peerId, (ts + 1).toString(), after.toString())
+        )
+        try {
+            while (c2.moveToNext()) out.add(readMsg(c2))
+        } finally {
+            c2.close()
+        }
+        return out
     }
 
     private fun readMsg(c: Cursor): Msg {

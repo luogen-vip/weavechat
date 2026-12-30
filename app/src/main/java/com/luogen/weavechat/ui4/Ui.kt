@@ -54,9 +54,13 @@ object Ui {
     /** 把任意 http/https/裸域名变成高亮链接，点击走内置 WebActivity，而不是跳出 App。 */
     @JvmStatic
     fun linkify(tv: TextView, ctx: Context) {
-        val cs = tv.text
-        if (cs !is Spannable) return
-        val sp = cs
+        // TextView.setText(String) 的 getText() 是 String，不是 Spannable；
+        // 之前这里直接 return，导致所有链接都只是普通文字。
+        val raw = tv.text ?: return
+        if (raw.isEmpty()) return
+        val sp: android.text.Spannable = if (raw is android.text.Spannable) raw
+        else android.text.SpannableStringBuilder(raw)
+        if (raw !is android.text.Spannable) tv.text = sp
         // 先兜住不带 http:// 的裸域名；Android 自带 WEB_URLS 只认协议或 www.
         Linkify.addLinks(sp, BARE_DOMAIN, "https://")
         Linkify.addLinks(sp, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)

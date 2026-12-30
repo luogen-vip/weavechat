@@ -55,6 +55,30 @@ class LinkService : Service() {
         return b.build()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 用户从最近任务里划掉 App 后，系统会回调这里；先尝试立刻重启，
+        // 再挂一个 AlarmManager 兜底，避免被 ROM 直接冻结后就再也不连。
+        try {
+            val restart = Intent(applicationContext, LinkService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(restart) else startService(restart)
+        } catch (_: Exception) {
+        }
+        try {
+            val am = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
+            val pi = PendingIntent.getService(
+                this, 7711,
+                Intent(this, LinkService::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.set(
+                android.app.AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + 1500L, pi
+            )
+        } catch (_: Exception) {
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
     }

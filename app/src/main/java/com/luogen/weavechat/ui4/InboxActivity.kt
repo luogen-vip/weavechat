@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -128,6 +129,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     }
 
     /** 发现页：给当前账号加一个别的协议的账号 */
+    override fun pickRoomAvatar() {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = "image/*"
+        startActivityForResult(i, 2010)
+    }
+
     override fun addAccount(protocol: String) {
         val i = Intent(this, SignInActivity::class.java)
         i.putExtra("add", true)
@@ -382,10 +389,14 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             if (filter.isEmpty()) {
                 out.add(s)
             } else {
-                val hay = (s.name + " " + s.lastText + " " + s.peerId).lowercase()
+                val hay = (s.name + " " + core.chatPrefs.remark(account.id, s.peerId) + " " +
+                    s.lastText + " " + s.peerId).lowercase()
                 if (hay.contains(filter)) out.add(s)
             }
         }
+        out.sortWith(compareByDescending<Session> {
+            core.chatPrefs.pinned(account.id, it.peerId)
+        }.thenByDescending { it.lastTs })
         adapter.set(out)
         countView.text = if (unread > 0) "$unread 条未读" else if (all.isEmpty()) "" else "${all.size} 个会话"
         val empty = out.isEmpty()
@@ -513,7 +524,10 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             }
             av.online("online" == s.presence)
             av.dot(!s.isGroup() && s.unread > 0)
-            name.text = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val remark = core.chatPrefs.remark(account.id, s.peerId)
+            val realName = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            name.text = (if (core.chatPrefs.pinned(account.id, s.peerId)) "★ " else "") +
+                (if (remark.isNotEmpty()) remark else realName)
             name.typeface = if (s.unread > 0) Theme.BLACK else Theme.BOLD
             preview.text = s.lastText
             preview.setTextColor(if (s.unread > 0) Theme.INK else Theme.SUB)
@@ -610,6 +624,24 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 refreshList()
             }
         }
+        val pin = core.chatPrefs.pinned(account.id, s.peerId)
+        sh.item(Glyph.STAR, if (pin) "取消置顶" else "置顶聊天", Theme.INK) {
+            core.chatPrefs.setPinned(account.id, s.peerId, !pin)
+            refreshList()
+        }
+        sh.item(Glyph.EDIT, if (core.chatPrefs.remark(account.id, s.peerId).isEmpty()) "设置备注" else "修改备注", Theme.INK) {
+            val box = Ui.col(this)
+            box.setPadding(Ui.dp(this, 20f), 0, Ui.dp(this, 20f), Ui.dp(this, 6f))
+            val f = Ui.field(this, "备注名", "留空即取消备注")
+            f.setText(core.chatPrefs.remark(account.id, s.peerId))
+            box.addView(f.box)
+            val d = Sheet.of(this).title("备注").custom(box)
+            d.item(Glyph.CHECK, "保存", Theme.ACCENT) {
+                core.chatPrefs.setRemark(account.id, s.peerId, f.value())
+                refreshList()
+            }
+            d.cancelRow().show()
+        }
         sh.item(Glyph.USERS, "查看资料", Theme.INK) {
             val d = Sheet.of(this).title(if (TextUtils.isEmpty(s.name)) s.peerId else s.name)
             d.note(
@@ -641,6 +673,11 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         val s = Sheet.of(this).title(account.shortName()).group("当前账号")
         s.item(Glyph.PLUS, "发起新对话", Theme.INK) { newChatMenu() }
         s.item(Glyph.SEARCH, "找人 / 找公开房间", Theme.INK) { switchTab(1) }
+        s.item(Glyph.SEARCH, "搜索全部聊天记录", Theme.INK) {
+            val i = Intent(this, SearchActivity::class.java)
+            i.putExtra("account", account.id)
+            startActivity(i)
+        }
         s.group("外观与设置")
         s.item(
             if (Theme.dark) Glyph.SUN else Glyph.MOON,
@@ -668,6 +705,11 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         s.item(Glyph.HASH, "找一个公开房间", Theme.INK) {
             switchTab(1)
             switchDiscover(1)
+        }
+        s.item(Glyph.USERS, "创建群聊 / 公开房间", Theme.ACCENT) {
+            switchTab(1)
+            switchDiscover(1)
+            discover?.openCreate()
         }
         s.item(Glyph.USERS, "看我的资料", Theme.INK) { switchTab(2) }
         s.cancelRow().show()
@@ -827,6 +869,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             Ui.notice(this, bad)
             return
         }
+        // 已经私聊过的人，直接从已有会话进去；不然 Matrix 会再创建一条新的私聊房间。
+        val old = core.findDmSession(account.id, userId)
+        if (old != null) {
+            openChat(old.peerId, old.name, old.kind)
+            return
+        }
         Ui.notice(this, "正在和 " + (if (name.isEmpty()) userId else name) + " 建立会话…")
         core.ensureBackend(account).addContact(userId, object : ChatBackend.Callback<String> {
             override fun onOk(value: String) {
@@ -867,8 +915,15 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        if (req == 2010) {
+            if (res == RESULT_OK) discover?.onRoomAvatarPicked(data?.data)
+            return
+        }
         if (req == 2001 && res == RESULT_OK && data != null && profile != null) {
             profile?.onPicked(data.data)
+        } else if ((req == 2002 || req == 2003) && res == RESULT_OK && data != null && profile != null) {
+            val uri = data.getParcelableExtra<Uri>(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            profile?.onTonePicked(req, uri)
         }
     }
 
@@ -881,6 +936,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         val cur = core.accounts.current()
         if (cur != null && ::account.isInitialized && cur.id != account.id) {
             account = cur
+            refreshHeader()
+            refreshList()
+        } else if (::account.isInitialized) {
+            // 从别的 App 切回来：清掉头像失败冷却并重刷，头像有就必须显示。
+            ImageCache.get(this).retryFailed()
+            avatarTried.clear()
             refreshHeader()
             refreshList()
         }

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import android.net.Uri
@@ -88,6 +89,10 @@ class ThreadActivity : Activity(), Core.Listener {
     private var replyWho: TextView? = null
     private var replyText: TextView? = null
     private var moreTip: TextView? = null
+    private var callBanner: View? = null
+    private var callBannerText: TextView? = null
+    private var mentionSheet: Sheet? = null
+    private var suppressMention = false
     /** 私聊详情里显示对方地址，而不是 Matrix 房间 ID */
     private var peerAddress = ""
     private var refreshAtBottom = true
@@ -95,8 +100,36 @@ class ThreadActivity : Activity(), Core.Listener {
     private var restoringDraft = false
     private var pendingCameraUri: Uri? = null
     private var pendingVideoUri: Uri? = null
+    private var shellView: FrameLayout? = null
+    private var pendingBgAll = false
     private var recorder: android.media.MediaRecorder? = null
     private var audioPlayer: android.media.MediaPlayer? = null
+    private var inlinePlayer: android.media.MediaPlayer? = null
+    private var inlineKey: String = ""
+    private var inlineSeek: android.widget.SeekBar? = null
+    private var inlineTime: TextView? = null
+    private var inlinePlay: TextView? = null
+    private var inlineTotal: Int = 0
+    private val inlineTick = object : Runnable {
+        override fun run() {
+            val p = inlinePlayer ?: return
+            try {
+                if (p.isPlaying) {
+                    val total = if (inlineTotal > 0) inlineTotal else p.duration.coerceAtLeast(1)
+                    inlineSeek?.progress = (p.currentPosition * 1000 / total).coerceIn(0, 1000)
+                    inlineTime?.text = fmtMs(p.currentPosition) + " / " + fmtMs(total)
+                    inlinePlay?.text = "Ⅱ"
+                    Handler(Looper.getMainLooper()).postDelayed(this, 300)
+                } else {
+                    inlinePlay?.text = "▶"
+                }
+            } catch (_: Exception) {
+                inlinePlay?.text = "▶"
+            }
+        }
+    }
+    private var voicePreviewPlayer: android.media.MediaPlayer? = null
+    private var voiceStartAt: Long = 0L
     private var voiceFile: File? = null
     private var voiceOverlay: LinearLayout? = null
     private var voiceTick: Runnable? = null
@@ -167,6 +200,7 @@ class ThreadActivity : Activity(), Core.Listener {
         peerAddress = session.address()
         if (!backend.isConnected()) core.connect(account)
         setContentView(build())
+        applyChatBackground()
         Perf.mark("会话.建视图", android.os.SystemClock.uptimeMillis() - t0)
         core.addListener(this)
         core.openPeer = session.peerId
@@ -177,6 +211,10 @@ class ThreadActivity : Activity(), Core.Listener {
         val jumpMsgId = intent.getStringExtra("msgId")
         if (!TextUtils.isEmpty(jumpMsgId)) {
             list.postDelayed({ jumpToMessage(jumpMsgId) }, 700)
+        }
+        val jumpTs = intent.getLongExtra("jumpTs", 0L)
+        if (jumpTs > 0) {
+            list.postDelayed({ loadAround(jumpTs) }, 260)
         }
         if (b != null) {
             restoringDraft = true
@@ -250,6 +288,7 @@ class ThreadActivity : Activity(), Core.Listener {
     private fun build(): View {
         val shell = FrameLayout(this)
         shell.background = Theme.canvas()
+        shellView = shell
 
         val page = Ui.col(this)
         shell.addView(
@@ -267,6 +306,7 @@ class ThreadActivity : Activity(), Core.Listener {
         bar.addView(Ui.iconButton(this, Glyph.BACK) { finish() })
         avatar = Ui.Avatar(this)
         bar.addView(avatar, LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 36f)))
+        Ui.tap(avatar) { showInfo() }
         val avatarLp = avatar.layoutParams as LinearLayout.LayoutParams
         avatarLp.leftMargin = Ui.dp(this, 2f)
         val who = Ui.col(this)
@@ -393,6 +433,8 @@ class ThreadActivity : Activity(), Core.Listener {
         typing.setPadding(Ui.dp(this, 22f), 0, Ui.dp(this, 22f), Ui.dp(this, 2f))
         page.addView(typing)
 
+        callBanner = buildCallBanner()
+        page.addView(callBanner)
         page.addView(buildReplyBar())
         page.addView(buildComposer())
 
@@ -466,12 +508,22 @@ class ThreadActivity : Activity(), Core.Listener {
         replyWho?.text = "回复 $who"
         replyText?.text = previewOf(m)
         rb.visibility = View.VISIBLE
+        refreshJumpOffset()
         if (focus) input.requestFocus()
     }
 
     private fun clearReply() {
         replyTarget = null
         replyBar?.visibility = View.GONE
+        refreshJumpOffset()
+    }
+
+    /** 回复条出现时把“一键回到底部”抬高，避免它的叉号和回底按钮重叠。 */
+    private fun refreshJumpOffset() {
+        if (!::jump.isInitialized) return
+        val lp = jump.layoutParams as? FrameLayout.LayoutParams ?: return
+        lp.bottomMargin = Ui.dp(this, if (replyBar?.visibility == View.VISIBLE) 142f else 84f)
+        jump.layoutParams = lp
     }
 
     private fun previewOf(m: Msg?): String {
@@ -481,6 +533,54 @@ class ThreadActivity : Activity(), Core.Listener {
         var body = m.body.replace('\n', ' ')
         if (body.length > 70) body = body.substring(0, 70) + "…"
         return body
+    }
+
+    private fun buildCallBanner(): View {
+        val row = Ui.row(this)
+        row.background = Theme.panel(this, Theme.ACCENT_SOFT, Theme.ACCENT, 12f, 1.4f, 3f)
+        row.setPadding(Ui.dp(this, 12f), Ui.dp(this, 7f), Ui.dp(this, 12f), Ui.dp(this, 7f))
+        row.visibility = View.GONE
+        val icon = Ui.text(this, "📞", 16f, Theme.ACCENT)
+        row.addView(icon)
+        val t = Ui.text(this, "", 12f, Theme.INK)
+        t.setPadding(Ui.dp(this, 8f), 0, 0, 0)
+        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val open = Ui.text(this, "回到通话", 11.5f, Theme.ACCENT)
+        row.addView(open)
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.leftMargin = Ui.dp(this, 10f); lp.rightMargin = Ui.dp(this, 10f)
+        row.layoutParams = lp
+        Ui.tap(row) {
+            val c = CallCenter.current ?: return@tap
+            if (c.ended) return@tap
+            val i = Intent(
+                this,
+                if (c.group) com.luogen.weavechat.call.GroupCallActivity::class.java
+                else com.luogen.weavechat.call.CallActivity::class.java
+            )
+            i.putExtra("account", c.accountId)
+            i.putExtra("room", c.roomId)
+            i.putExtra("callId", c.callId)
+            i.putExtra("video", c.video)
+            i.putExtra("group", c.group)
+            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            startActivity(i)
+        }
+        callBannerText = t
+        return row
+    }
+
+    private fun refreshCallBanner() {
+        val banner = callBanner ?: return
+        val c = CallCenter.current
+        if (c == null || c.ended || c.accountId != account.id || c.roomId != session.peerId) {
+            banner.visibility = View.GONE
+            return
+        }
+        val sec = if (c.connectedAt > 0) ((System.currentTimeMillis() - c.connectedAt) / 1000).coerceAtLeast(0) else 0
+        val dur = String.format("%d:%02d", sec / 60, sec % 60)
+        callBannerText?.text = (if (c.video) "视频通话" else "语音通话") + "中 · " + dur + " · 点这里回到通话"
+        banner.visibility = View.VISIBLE
     }
 
     private fun buildComposer(): View {
@@ -532,6 +632,11 @@ class ThreadActivity : Activity(), Core.Listener {
             }
 
             override fun afterTextChanged(e: Editable?) {
+                val text = e?.toString().orEmpty()
+                if (text.endsWith("@") && !suppressMention && session.isGroup()) {
+                    showMentionPicker()
+                }
+                if (suppressMention && !text.endsWith("@")) suppressMention = false
                 if (restoringDraft || !core.accounts.sendTyping()) return
                 val now = System.currentTimeMillis()
                 if (e.isNullOrEmpty()) {
@@ -557,6 +662,84 @@ class ThreadActivity : Activity(), Core.Listener {
             }
         }
         return bar
+    }
+
+    private fun showMentionPicker() {
+        if (!session.isGroup()) return
+        if (memberList.isEmpty()) {
+            backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
+                override fun onOk(value: List<UserInfo>) {
+                    runOnUiThread {
+                        memberList.clear()
+                        if (value != null) memberList.addAll(value)
+                        showMentionPicker()
+                    }
+                }
+                override fun onErr(message: String) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                }
+            })
+            return
+        }
+        mentionSheet?.dismiss()
+        val s = Sheet.of(this).title("提及成员")
+        s.note("输入名字或 ID 搜索；点谁就把 @昵称 插进输入框。也可以直接打字发普通消息。")
+        val sf = Ui.field(this, "搜索成员", "昵称、名字或准确 ID")
+        s.custom(sf.box)
+        val rows = ArrayList<Pair<UserInfo, View>>()
+        val all = UserInfo()
+        all.id = "@all"
+        all.name = "所有人"
+        val allRow = memberRow(all) {
+            insertMention("所有人")
+            mentionSheet?.dismiss()
+        }
+        rows.add(all to allRow)
+        s.custom(allRow)
+        val sorted = ArrayList(memberList)
+        sorted.sortWith(compareByDescending<UserInfo> { it.creator }
+            .thenByDescending { it.admin }
+            .thenByDescending { it.power }
+            .thenBy { if (it.name.isEmpty()) it.id else it.name })
+        for (u in sorted) {
+            val row = memberRow(u) {
+                insertMention(if (u.name.isEmpty()) u.id else u.name)
+                mentionSheet?.dismiss()
+            }
+            rows.add(u to row)
+            s.custom(row)
+        }
+        sf.edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) {
+                val q = e?.toString()?.trim()?.lowercase().orEmpty()
+                for ((u, v) in rows) {
+                    val hay = (u.name + " " + u.id).lowercase()
+                    v.visibility = if (q.isEmpty() || hay.contains(q)) View.VISIBLE else View.GONE
+                }
+            }
+        })
+        s.cancelRow().show()
+        mentionSheet = s
+        sf.edit.postDelayed({ sf.edit.requestFocus() }, 120)
+    }
+
+    private fun insertMention(name: String) {
+        val text = input.text.toString()
+        val cursor = input.selectionStart.coerceIn(0, text.length)
+        val at = text.lastIndexOf('@', (cursor - 1).coerceAtLeast(0))
+        if (at < 0) {
+            input.setText(text + "@" + name + " ")
+            input.setSelection(input.text.length)
+            return
+        }
+        val insert = "@" + name + " "
+        val end = if (cursor > at) cursor else at + 1
+        val next = text.substring(0, at) + insert + text.substring(end.coerceAtMost(text.length))
+        suppressMention = true
+        input.setText(next)
+        input.setSelection((at + insert.length).coerceAtMost(next.length))
     }
 
     private fun buildJump(): View {
@@ -620,7 +803,9 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun updateHeader() {
-        title.text = if (TextUtils.isEmpty(session.name)) session.peerId else session.name
+        val realName = if (TextUtils.isEmpty(session.name)) session.peerId else session.name
+        val remark = core.chatPrefs.remark(account.id, session.peerId)
+        title.text = if (remark.isNotEmpty()) remark else realName
         if (::e2ee.isInitialized) {
             val enc = session.extra.contains("e2ee")
             e2ee.visibility = if (enc) View.VISIBLE else View.GONE
@@ -652,7 +837,8 @@ class ThreadActivity : Activity(), Core.Listener {
         } else if (session.isGroup()) {
             subtitle.text = "群聊 · " + session.peerId
         } else {
-            subtitle.text = peerAddress
+            subtitle.text = if (core.chatPrefs.remark(account.id, session.peerId).isNotEmpty())
+                realName + " · " + peerAddress else peerAddress
         }
     }
 
@@ -734,6 +920,19 @@ class ThreadActivity : Activity(), Core.Listener {
             finishHistoryLoad()
         }
         Perf.mark("消息刷新", android.os.SystemClock.uptimeMillis() - t0)
+    }
+
+    /** 从搜索结果跳进会话：只取目标附近一页，不把几千条历史全部铺开。 */
+    private fun loadAround(ts: Long) {
+        val around = core.db.messagesAround(account.id, session.peerId, ts, 120)
+        if (around.isEmpty()) return
+        adapter.set(around)
+        val idx = around.indexOfFirst { it.ts >= ts }
+        val target = if (idx >= 0) idx else around.size - 1
+        list.post {
+            (list.layoutManager as? LinearLayoutManager)
+                ?.scrollToPositionWithOffset(target, Ui.dp(this, 90f))
+        }
     }
 
     private fun keyOf(m: Msg): String {
@@ -876,27 +1075,43 @@ class ThreadActivity : Activity(), Core.Listener {
         val s = Sheet.of(this).title(if (kind == "image") "发送图片" else if (kind == "video") "发送视频" else "发送文件")
         val f = Ui.field(this, "标题 / 说明（可不填）", "例如：今天的照片")
         s.custom(f.box)
+        val original = booleanArrayOf(false)
+        if (kind == "image") {
+            val og = Ui.SwitchRow(this, "原图", "不勾选会压到 1600px 并去掉拍摄信息；勾选按原文件发送", false, original)
+            og.onChange { original[0] = it }
+            s.custom(og)
+        } else if (kind == "video") {
+            s.note("视频按原文件发送，不做二次压缩。")
+        }
         val send = Ui.primary(this, "发送", Runnable {
             val caption = f.value()
             s.dismiss()
-            sendChosen(uri, kind, caption)
+            sendChosen(uri, kind, caption, original[0])
         })
         s.custom(send)
-        s.item(null, "不写标题，直接发送", Theme.SUB, Runnable { s.dismiss(); sendChosen(uri, kind, "") })
+        s.item(null, "不写标题，直接发送", Theme.SUB, Runnable { s.dismiss(); sendChosen(uri, kind, "", original[0]) })
         s.cancelRow().show()
     }
 
-    private fun sendChosen(uri: Uri, kind: String, caption: String) {
+    private fun sendChosen(uri: Uri, kind: String, caption: String, original: Boolean = false) {
         Thread {
             try {
                 val name = displayName(uri, if (kind == "image") "image.jpg" else if (kind == "video") "video.mp4" else "file")
-                val f = copyToCache(uri, name)
+                var f = copyToCache(uri, name)
+                if (kind == "image" && !original) {
+                    val small = compressImageForSend(f)
+                    if (small != null && small.exists()) {
+                        if (small.absolutePath != f.absolutePath) f.delete()
+                        f = small
+                    }
+                }
+                val out = f
                 runOnUiThread {
                     when (kind) {
-                        "image" -> core.sendImage(account, session, Uri.fromFile(f), "image/*", caption)
-                        "video" -> core.sendVideo(account, session, Uri.fromFile(f), name, caption)
-                        "audio" -> core.sendAudio(account, session, Uri.fromFile(f), name)
-                        else -> core.sendFile(account, session, Uri.fromFile(f), name, caption)
+                        "image" -> core.sendImage(account, session, Uri.fromFile(out), "image/*", caption)
+                        "video" -> core.sendVideo(account, session, Uri.fromFile(out), name, caption)
+                        "audio" -> core.sendAudio(account, session, Uri.fromFile(out), name)
+                        else -> core.sendFile(account, session, Uri.fromFile(out), name, caption)
                     }
                     reload(true)
                 }
@@ -904,6 +1119,62 @@ class ThreadActivity : Activity(), Core.Listener {
                 runOnUiThread { Ui.notice(this, "这个文件读不出来：" + Err.friendly(e.message ?: "")) }
             }
         }.start()
+    }
+
+    /** 不勾原图时压到长边 1600px、JPEG 88；重新编码会去掉 EXIF 定位等拍摄信息。 */
+    private fun compressImageForSend(src: File): File? {
+        try {
+            val bounds = android.graphics.BitmapFactory.Options()
+            bounds.inJustDecodeBounds = true
+            android.graphics.BitmapFactory.decodeFile(src.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            var w = bounds.outWidth
+            var h = bounds.outHeight
+            while (maxOf(w, h) / sample > 3200) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options()
+            opts.inSampleSize = sample
+            var bmp = android.graphics.BitmapFactory.decodeFile(src.absolutePath, opts) ?: return null
+            val longSide = maxOf(bmp.width, bmp.height)
+            if (longSide > 1600) {
+                val scale = 1600f / longSide
+                val scaled = android.graphics.Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (scaled !== bmp) bmp.recycle()
+                bmp = scaled
+            }
+            // 读取方向并转正，否则竖拍照片发出去会躺倒。
+            try {
+                val exif = android.media.ExifInterface(src.absolutePath)
+                val ori = exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+                val deg = when (ori) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+                if (deg != 0f) {
+                    val m = android.graphics.Matrix()
+                    m.postRotate(deg)
+                    val rotated = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                    if (rotated !== bmp) bmp.recycle()
+                    bmp = rotated
+                }
+            } catch (_: Exception) {
+            }
+            val out = File(cacheDir, "send_" + System.currentTimeMillis() + ".jpg")
+            java.io.FileOutputStream(out).use { fos ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, fos)
+            }
+            bmp.recycle()
+            return out
+        } catch (_: Throwable) {
+            return null
+        }
     }
 
     private fun openPollComposer() {
@@ -939,10 +1210,14 @@ class ThreadActivity : Activity(), Core.Listener {
         addOption()
         addOption()
         s.custom(optionsCol)
-        s.item(Glyph.PLUS, "再加一个选项", Theme.ACCENT) { addOption() }
-        s.item(Glyph.CLOSE, "删掉最后一个选项", Theme.SUB, Runnable {
+        // 这里不能用 Sheet.item：item 的通用行为是先 dismiss 再执行 action，
+        // 所以“再加一个选项”一点就把整个编辑页关了。自定义按钮不触发 dismiss。
+        val add = Ui.outline(this, "＋ 再加一个选项") { addOption() }
+        s.custom(add)
+        val delLast = Ui.outline(this, "删掉最后一个选项") {
             if (fields.isNotEmpty()) removeOption(fields[fields.size - 1])
-        })
+        }
+        s.custom(delLast)
         val max = Ui.field(this, "每人最多可选几项", "默认 1")
         max.edit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
         max.setText("1")
@@ -1054,6 +1329,7 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun showVoiceBar() {
+        removeVoiceOverlay()
         val root = findViewById<ViewGroup>(android.R.id.content)
         val bar = Ui.row(this)
         bar.background = Theme.panel(this, Theme.SURF, Theme.DANGER, 14f, 1.6f, 4f)
@@ -1064,14 +1340,11 @@ class ThreadActivity : Activity(), Core.Listener {
         val time = Ui.mono(this, "正在录音 0:00", 12f, Theme.DANGER)
         time.setPadding(Ui.dp(this, 9f), 0, 0, 0)
         bar.addView(time, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val again = Ui.pill(this, "重录", false, Runnable {
-            finishVoice(false)
-            input.postDelayed({ startVoiceRecord() }, 350)
-        })
+        val again = Ui.pill(this, "重录", false, Runnable { cancelVoiceAndRecordAgain() })
         bar.addView(again)
-        val cancel = Ui.pill(this, "取消", false, Runnable { finishVoice(false) })
+        val cancel = Ui.pill(this, "取消", false, Runnable { cancelVoice() })
         bar.addView(cancel)
-        val ok = Ui.pill(this, "发送", true, Runnable { finishVoice(true) })
+        val ok = Ui.pill(this, "完成", true, Runnable { stopToPreview() })
         val okLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
         okLp.leftMargin = Ui.dp(this, 6f)
         bar.addView(ok, okLp)
@@ -1083,15 +1356,16 @@ class ThreadActivity : Activity(), Core.Listener {
         lp.leftMargin = Ui.dp(this, 12f)
         lp.rightMargin = Ui.dp(this, 12f)
         lp.bottomMargin = Ui.dp(this, 82f)
+        bar.tag = "voiceOverlay"
         root.addView(bar, lp)
         voiceOverlay = bar
-        val started = System.currentTimeMillis()
+        voiceStartAt = System.currentTimeMillis()
         val h = Handler(Looper.getMainLooper())
         val tick = object : Runnable {
             override fun run() {
                 if (recorder == null) return
-                val s = ((System.currentTimeMillis() - started) / 1000).toInt()
-                time.text = "正在录音 " + String.format("%d:%02d", s / 60, s % 60)
+                val sec = ((System.currentTimeMillis() - voiceStartAt) / 1000).toInt()
+                time.text = "正在录音 " + String.format("%d:%02d", sec / 60, sec % 60)
                 h.postDelayed(this, 500)
             }
         }
@@ -1099,24 +1373,141 @@ class ThreadActivity : Activity(), Core.Listener {
         h.post(tick)
     }
 
-    private fun finishVoice(send: Boolean) {
+    /** 停止录音后不直接发，先进入试听；不满意可以重录，满意再发。 */
+    private fun stopToPreview() {
         val r = recorder ?: return
         recorder = null
         try { r.stop() } catch (_: Exception) {}
         try { r.release() } catch (_: Exception) {}
         voiceTick = null
-        voiceOverlay?.let {
-            (it.parent as? ViewGroup)?.removeView(it)
-        }
-        voiceOverlay = null
         val f = voiceFile
-        voiceFile = null
-        if (send && f != null && f.exists() && f.length() > 0) {
-            core.sendAudio(account, session, Uri.fromFile(f), "语音消息")
-            reload(true)
-        } else {
-            f?.delete()
+        if (f == null || !f.exists() || f.length() <= 0) {
+            cancelVoice()
+            Ui.notice(this, "这段录音没有声音，重录一次吧")
+            return
         }
+        showVoicePreview(f)
+    }
+
+    private fun showVoicePreview(f: File) {
+        removeVoiceOverlay()
+        val root = findViewById<ViewGroup>(android.R.id.content)
+        val bar = Ui.row(this)
+        bar.background = Theme.panel(this, Theme.SURF, Theme.ACCENT, 14f, 1.6f, 4f)
+        bar.setPadding(Ui.dp(this, 10f), Ui.dp(this, 9f), Ui.dp(this, 10f), Ui.dp(this, 9f))
+        val play = Ui.pill(this, "▶ 试听", false, null)
+        bar.addView(play, LinearLayout.LayoutParams(Ui.dp(this, 76f), Ui.dp(this, 34f)))
+        val time = Ui.mono(this, "0:00", 11f, Theme.SUB)
+        time.setPadding(Ui.dp(this, 8f), 0, 0, 0)
+        bar.addView(time, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val again = Ui.pill(this, "重录", false, Runnable {
+            releaseVoicePreview()
+            f.delete()
+            voiceFile = null
+            removeVoiceOverlay()
+            input.postDelayed({ startVoiceRecord() }, 250)
+        })
+        bar.addView(again)
+        val cancel = Ui.pill(this, "取消", false, Runnable {
+            releaseVoicePreview()
+            f.delete()
+            voiceFile = null
+            removeVoiceOverlay()
+        })
+        bar.addView(cancel)
+        val send = Ui.pill(this, "发送", true, Runnable {
+            releaseVoicePreview()
+            voiceFile = null
+            removeVoiceOverlay()
+            sendVoiceFile(f)
+        })
+        val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
+        slp.leftMargin = Ui.dp(this, 6f)
+        bar.addView(send, slp)
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        )
+        lp.leftMargin = Ui.dp(this, 12f)
+        lp.rightMargin = Ui.dp(this, 12f)
+        lp.bottomMargin = Ui.dp(this, 82f)
+        bar.tag = "voiceOverlay"
+        root.addView(bar, lp)
+        voiceOverlay = bar
+        val p = android.media.MediaPlayer()
+        voicePreviewPlayer = p
+        try {
+            p.setDataSource(f.absolutePath)
+            p.prepare()
+        } catch (_: Exception) {
+            Ui.notice(this, "这段录音试听不了，可以直接发送或重录")
+        }
+        val duration = try { p.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
+        time.text = "0:00 / " + fmtMs(duration)
+        play.setOnClickListener {
+            try {
+                if (p.isPlaying) {
+                    p.pause()
+                    play.text = "▶ 试听"
+                } else {
+                    p.start()
+                    play.text = "Ⅱ 暂停"
+                }
+            } catch (_: Exception) {
+            }
+        }
+        p.setOnCompletionListener {
+            play.text = "▶ 重听"
+            time.text = fmtMs(duration)
+        }
+        val h = Handler(Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                try {
+                    if (p.isPlaying) {
+                        time.text = fmtMs(p.currentPosition) + " / " + fmtMs(duration)
+                    }
+                } catch (_: Exception) {
+                }
+                if (voiceOverlay != null && p === voicePreviewPlayer) h.postDelayed(this, 250)
+            }
+        }
+        h.post(tick)
+    }
+
+    private fun sendVoiceFile(f: File) {
+        core.sendAudio(account, session, Uri.fromFile(f), "语音消息")
+        reload(true)
+    }
+
+    private fun cancelVoiceAndRecordAgain() {
+        cancelVoice()
+        input.postDelayed({ startVoiceRecord() }, 300)
+    }
+
+    private fun cancelVoice() {
+        val r = recorder
+        recorder = null
+        if (r != null) {
+            try { r.stop() } catch (_: Exception) {}
+            try { r.release() } catch (_: Exception) {}
+        }
+        voiceTick = null
+        releaseVoicePreview()
+        voiceFile?.delete()
+        voiceFile = null
+        removeVoiceOverlay()
+    }
+
+    private fun releaseVoicePreview() {
+        try { voicePreviewPlayer?.release() } catch (_: Exception) {}
+        voicePreviewPlayer = null
+    }
+
+    private fun removeVoiceOverlay() {
+        voiceOverlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        voiceOverlay = null
     }
 
     private fun pickImage() {
@@ -1202,6 +1593,14 @@ class ThreadActivity : Activity(), Core.Listener {
             }.start()
             return
         }
+        if (req == REQ_BG) {
+            val f = copyUri(uri, "chatbg_" + System.currentTimeMillis() + ".jpg") ?: return
+            if (pendingBgAll) core.chatPrefs.setGlobalBackground(f.absolutePath)
+            else core.chatPrefs.setBackground(account.id, session.peerId, f.absolutePath)
+            applyChatBackground()
+            Ui.notice(this, "聊天背景已更新")
+            return
+        }
         if (req == REQ_ROOM_AVATAR) {
             val uri = data?.data ?: return
             val f = copyUri(uri, "room_avatar_" + System.currentTimeMillis() + ".jpg") ?: return
@@ -1239,14 +1638,28 @@ class ThreadActivity : Activity(), Core.Listener {
         val s = Sheet.of(this).title(if (TextUtils.isEmpty(session.name)) session.peerId else session.name)
             .note((if (session.isGroup()) "群聊" else "私聊") + " · " + peerAddress)
         s.item(Glyph.USERS, "会话资料", Theme.INK) { showInfo() }
+        val pinned = core.chatPrefs.pinned(account.id, session.peerId)
+        s.item(Glyph.STAR, if (pinned) "取消置顶" else "置顶聊天", Theme.INK) {
+            core.chatPrefs.setPinned(account.id, session.peerId, !pinned)
+            Ui.notice(this, if (pinned) "已取消置顶" else "已置顶，回首页就能看到")
+        }
+        val remark = core.chatPrefs.remark(account.id, session.peerId)
+        s.item(Glyph.EDIT, if (remark.isEmpty()) "设置备注" else "修改备注（$remark）", Theme.INK) {
+            editRemark()
+        }
+        s.item(Glyph.SEARCH, "查找聊天记录", Theme.INK) { openSearch() }
+        s.item(Glyph.IMAGE, "聊天背景", Theme.INK) { backgroundMenu() }
         val muted = core.isSessionMuted(account.id, session.peerId)
         s.item(Glyph.BELL, if (muted) "恢复这个会话的通知" else "静音这个会话", Theme.INK) {
             core.setSessionMuted(account.id, session.peerId, !muted)
             Ui.notice(this, if (muted) "已恢复通知" else "已静音：这个会话来消息不再弹通知")
         }
         if (session.isGroup()) s.item(Glyph.USERS, "看看成员", Theme.INK) { showMembers() }
-        if (session.isGroup() && (!account.isMatrix() || backend.myPower(session.peerId) >= 50)) {
-            s.item(Glyph.EDIT, if (account.isMatrix()) "群管理（管理员）" else "群配置", Theme.INK) { manageGroup() }
+        if (session.isGroup()) {
+            // 群菜单必须始终长一样：不再因为成员状态还没同步就少几项。
+            // 真正没有权限时由服务器拒绝，并给出明确提示，而不是把入口藏起来。
+            val admin = !account.isMatrix() || backend.myPower(session.peerId) >= 50
+            s.item(Glyph.EDIT, if (account.isMatrix()) (if (admin) "群管理（管理员）" else "群管理") else "群配置", Theme.INK) { manageGroup() }
         }
         s.item(Glyph.INFO, "这个协议能做什么", Theme.INK) {
             val d = Sheet.of(this).title(if (account.isMatrix()) "Matrix 能力" else "XMPP 能力")
@@ -1257,7 +1670,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val c = Sheet.of(this).title("清掉本机记录")
             c.note("会删除这个会话在这台手机上的全部消息记录，服务器和对方那边的消息不受影响。删除后不能恢复。")
             c.danger(Glyph.TRASH, "全部清掉") {
-                core.db.deleteMessages(account.id, session.peerId)
+                core.clearHistory(account.id, session.peerId)
                 historyDone = false
                 localLimit = 80
                 reload(true)
@@ -1341,6 +1754,9 @@ class ThreadActivity : Activity(), Core.Listener {
                 override fun onErr(message: String) { }
             })
         }
+        s.item(Glyph.SEND, "分享" + (if (session.isGroup()) "群名片" else "个人名片"), Theme.ACCENT) {
+            shareCard()
+        }
         s.item(Glyph.COPY, "复制地址", Theme.INK) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText("peer", peerAddress))
@@ -1349,8 +1765,149 @@ class ThreadActivity : Activity(), Core.Listener {
         s.cancelRow().show()
     }
 
+    private fun shareCard() {
+        if (session.isGroup()) {
+            core.sendCard(
+                account, session, "room", session.peerId,
+                if (TextUtils.isEmpty(session.name)) session.peerId else session.name,
+                session.avatar
+            )
+        } else {
+            val peer = session.address()
+            val name = if (TextUtils.isEmpty(session.name)) peer else session.name
+            core.sendCard(account, session, "user", peer, name, session.avatar)
+        }
+        reload(true)
+        Ui.notice(this, "名片已发送")
+    }
+
+    private fun editRemark() {
+        val old = core.chatPrefs.remark(account.id, session.peerId)
+        val box = Ui.col(this)
+        box.setPadding(Ui.dp(this, 20f), 0, Ui.dp(this, 20f), Ui.dp(this, 6f))
+        val f = Ui.field(this, "备注名", "留空就是取消备注，仍会显示对方最新名字")
+        f.setText(old)
+        box.addView(f.box)
+        val act = this
+        val s = Sheet.of(this).title("设置备注").custom(box)
+        s.item(Glyph.CHECK, "保存备注", Theme.ACCENT) {
+            core.chatPrefs.setRemark(account.id, session.peerId, f.value())
+            updateHeader()
+            Ui.notice(act, if (f.value().isEmpty()) "已取消备注" else "备注已保存")
+        }
+        s.cancelRow().show()
+    }
+
+    private fun openSearch() {
+        val i = Intent(this, SearchActivity::class.java)
+        i.putExtra("account", account.id)
+        i.putExtra("peer", session.peerId)
+        i.putExtra("name", if (TextUtils.isEmpty(session.name)) session.peerId else session.name)
+        startActivity(i)
+    }
+
+    private fun backgroundMenu() {
+        val s = Sheet.of(this).title("聊天背景")
+        s.note("只影响本机显示，不会发给对方。图片会自动铺满屏幕。")
+        s.item(Glyph.IMAGE, "为这个聊天选图片", Theme.INK) {
+            pendingBgAll = false
+            pickBackground()
+        }
+        s.item(Glyph.IMAGE, "为全部聊天选图片", Theme.INK) {
+            pendingBgAll = true
+            pickBackground()
+        }
+        s.item(Glyph.CLOSE, "这个聊天恢复默认", Theme.INK) {
+            core.chatPrefs.setBackground(account.id, session.peerId, "")
+            applyChatBackground()
+        }
+        s.item(Glyph.CLOSE, "全部聊天恢复默认", Theme.INK) {
+            core.chatPrefs.setGlobalBackground("")
+            applyChatBackground()
+        }
+        val history = core.chatPrefs.backgroundHistory()
+        if (history.isNotEmpty()) {
+            s.item(Glyph.IMAGE, "从历史背景里选（" + history.size + "）", Theme.ACCENT) {
+                showBackgroundHistory()
+            }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun pickBackground() {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = "image/*"
+        startActivityForResult(i, REQ_BG)
+    }
+
+    private fun applyChatBackground() {
+        val shell = shellView ?: return
+        val path = core.chatPrefs.background(account.id, session.peerId)
+            .ifEmpty { core.chatPrefs.globalBackground() }
+        if (path.isEmpty()) {
+            shell.background = Theme.canvas()
+            return
+        }
+        try {
+            val bmp = BitmapFactory.decodeFile(path)
+            if (bmp == null) {
+                shell.background = Theme.canvas()
+                return
+            }
+            val d = android.graphics.drawable.BitmapDrawable(resources, bmp)
+            d.setGravity(Gravity.FILL)
+            shell.background = d
+        } catch (_: Exception) {
+            shell.background = Theme.canvas()
+        }
+    }
+
+    private fun showBackgroundHistory() {
+        val s = Sheet.of(this).title("历史背景")
+        val list = core.chatPrefs.backgroundHistory()
+        if (list.isEmpty()) s.note("还没有用过背景图片")
+        for (path in list) {
+            val row = Ui.row(this)
+            row.setPadding(Ui.dp(this, 16f), Ui.dp(this, 7f), Ui.dp(this, 16f), Ui.dp(this, 7f))
+            val iv = android.widget.ImageView(this)
+            iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            try {
+                val b = BitmapFactory.decodeFile(path)
+                if (b != null) iv.setImageBitmap(b)
+            } catch (_: Exception) {}
+            iv.background = Theme.panel(this, Theme.SURF, Theme.LINE, 8f, 1f, 1f)
+            row.addView(iv, LinearLayout.LayoutParams(Ui.dp(this, 72f), Ui.dp(this, 48f)))
+            val col = Ui.col(this)
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            lp.leftMargin = Ui.dp(this, 10f)
+            row.addView(col, lp)
+            col.addView(Ui.text(this, "背景 " + (list.indexOf(path) + 1), 12.5f, Theme.INK))
+            col.addView(Ui.mono(this, if (path == core.chatPrefs.globalBackground()) "当前全局" else "本机历史", 9.5f, Theme.SUB))
+            val use = Ui.pill(this, "使用", false, Runnable {
+                if (pendingBgAll) core.chatPrefs.setGlobalBackground(path)
+                else core.chatPrefs.setBackground(account.id, session.peerId, path)
+                applyChatBackground()
+                s.dismiss()
+            })
+            row.addView(use)
+            val del = Ui.text(this, "删", 12f, Theme.DANGER)
+            del.setPadding(Ui.dp(this, 8f), 0, 0, 0)
+            Ui.tap(del) {
+                core.chatPrefs.deleteBackgroundHistory(path)
+                s.dismiss()
+                showBackgroundHistory()
+            }
+            row.addView(del)
+            s.custom(row)
+        }
+        s.cancelRow().show()
+    }
+
     private fun manageGroup() {
         val s = Sheet.of(this).title(if (account.isMatrix()) "群管理" else "群配置")
+        if (account.isMatrix() && backend.myPower(session.peerId) < 50) {
+            s.note("你在群里的权限不是管理员；可以查看设置，但保存修改会被服务器拒绝。")
+        }
         val name = Ui.field(this, "群名称", session.name)
         s.custom(name.box)
         val topic = Ui.field(this, "群简介", backend.topicOf(session.peerId))
@@ -1581,6 +2138,8 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun showMembers() {
+        // 先把已经读到的成员立刻显示出来，网络刷新在后台做；不让用户干等 3-6 秒。
+        if (memberList.isNotEmpty()) renderMembers()
         backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
             override fun onOk(value: List<UserInfo>) {
                 runOnUiThread {
@@ -1592,19 +2151,48 @@ class ThreadActivity : Activity(), Core.Listener {
                         memberAvatars[u.id] = u.avatar
                         memberNames[u.id] = if (u.name.isEmpty()) u.id else u.name
                     }
-                    val s = Sheet.of(this@ThreadActivity).title("成员（" + memberList.size + "）")
-                    s.note("创建者和管理员会标出来。点任意成员可以看资料、私聊或邀请进群。")
-                    for (u in memberList) {
-                        s.custom(memberRow(u) { openMember(u) })
-                    }
-                    s.cancelRow().show()
+                    memberList.sortWith(
+                        compareByDescending<UserInfo> { it.creator }
+                            .thenByDescending { it.admin }
+                            .thenByDescending { it.power }
+                            .thenBy { if (it.name.isEmpty()) it.id else it.name }
+                    )
+                    if (memberList.isEmpty()) renderMembers()
                 }
             }
 
             override fun onErr(message: String) {
-                runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                if (memberList.isEmpty()) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                }
             }
         })
+    }
+
+    private fun renderMembers() {
+        if (isFinishing) return
+        val s = Sheet.of(this@ThreadActivity).title("成员（" + memberList.size + "）")
+        s.note("创建者、管理员排在最上面。可搜索名字或 ID；点成员看资料、私聊或邀请。")
+        val sf = Ui.field(this@ThreadActivity, "搜索成员", "输入昵称、名字或准确 ID")
+        s.custom(sf.box)
+        val rows = ArrayList<Pair<UserInfo, View>>()
+        for (u in memberList) {
+            val row = memberRow(u) { openMember(u) }
+            rows.add(u to row)
+            s.custom(row)
+        }
+        sf.edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) {
+                val q = e?.toString()?.trim()?.lowercase().orEmpty()
+                for ((u, v) in rows) {
+                    val hay = (u.name + " " + u.id).lowercase()
+                    v.visibility = if (q.isEmpty() || hay.contains(q)) View.VISIBLE else View.GONE
+                }
+            }
+        })
+        s.cancelRow().show()
     }
 
     private fun memberRow(u: UserInfo, action: Runnable): View {
@@ -1628,6 +2216,7 @@ class ThreadActivity : Activity(), Core.Listener {
         nameRow.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (u.creator) nameRow.addView(badge("创建者", Theme.ACCENT))
         else if (u.admin) nameRow.addView(badge("管理员", Theme.SUB))
+        else if (u.power > 0) nameRow.addView(badge("协管员", Theme.SUB))
         col.addView(nameRow)
         val id = Ui.mono(this, u.id, 9.5f, Theme.SUB)
         id.isSingleLine = true
@@ -1732,6 +2321,11 @@ class ThreadActivity : Activity(), Core.Listener {
                 })
             }
         }
+        s.item(Glyph.SEND, "分享名片到这里", Theme.ACCENT) {
+            core.sendCard(account, session, "user", u.id, if (TextUtils.isEmpty(u.name)) u.id else u.name, u.avatar)
+            reload(true)
+            Ui.notice(this, "名片已发送")
+        }
         s.item(Glyph.COPY, "复制 ID", Theme.INK) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText("id", u.id))
@@ -1749,12 +2343,10 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun openDm(u: UserInfo) {
-        for (x in core.db.sessions(account.id)) {
-            if (x == null || x.isGroup()) continue
-            if (u.id == x.peerId || u.id == x.address()) {
-                openThread(x)
-                return
-            }
+        val old = core.findDmSession(account.id, u.id)
+        if (old != null) {
+            openThread(old)
+            return
         }
         if (!account.isMatrix()) {
             openThread(
@@ -1907,9 +2499,37 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun msgMenu(m: Msg) {
         val s = Sheet.of(this).title("这条消息")
-        s.item(Glyph.SEND, "回复这条消息", Theme.INK) { startReply(m) }
+        if (m.kind == "poll") {
+            val pex = extraOf(m)
+            val closed = pex?.optBoolean("closed", false) ?: false
+            s.item(Glyph.CHAT, "回复这条投票", Theme.INK) { startReply(m) }
+            if (m.outgoing && !closed && backend.supportsPolls()) {
+                s.item(Glyph.CHECK, "结束这个投票", Theme.DANGER) {
+                    backend.endPoll(session, m.msgId, object : ChatBackend.Callback<String> {
+                        override fun onOk(value: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, "投票已结束"); reload(false) }
+                        }
+                        override fun onErr(message: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                        }
+                    })
+                }
+            }
+            s.item(Glyph.COPY, "复制投票内容", Theme.INK) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("poll", m.body))
+                Ui.notice(this, "投票内容已复制")
+            }
+        } else {
+            s.item(Glyph.SEND, "回复这条消息", Theme.INK) { startReply(m) }
+        }
         if (backend.supportsReactions()) {
             s.item(Glyph.STAR, "表情回应", Theme.INK) { pickReaction(m) }
+        }
+        s.item(Glyph.SEND, "转发这条消息", Theme.INK) { forwardSheet(listOf(m)) }
+        s.item(Glyph.CHECK, "多选消息转发", Theme.INK) { pickMessagesForForward() }
+        if (!m.outgoing || ("text" != m.kind && "notice" != m.kind)) {
+            s.item(Glyph.EDIT, "重新编辑后发送", Theme.INK) { editAsNew(m) }
         }
         if (m.outgoing && backend.supportsEdits() && ("text" == m.kind || "notice" == m.kind)) {
             s.item(Glyph.EDIT, "编辑这条消息", Theme.INK) { editMessage(m) }
@@ -1972,6 +2592,159 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
 
+    /** 多选最近的消息，再选择转发目标。所有选择都是真实消息，不做占位。 */
+    private fun pickMessagesForForward() {
+        val all = core.db.messages(account.id, session.peerId, 200)
+        if (all.isEmpty()) {
+            Ui.notice(this, "这个会话还没有可转发的消息")
+            return
+        }
+        val sheet = Sheet.of(this).title("选择要转发的消息")
+        val box = Ui.col(this)
+        val picked = LinkedHashSet<Long>()
+        val views = ArrayList<Pair<Msg, TextView>>()
+        for (m in all.reversed()) {
+            val row = Ui.row(this)
+            row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 8f), Ui.dp(this, 14f), Ui.dp(this, 8f))
+            val mark = Ui.text(this, "○", 18f, Theme.SUB)
+            row.addView(mark, LinearLayout.LayoutParams(Ui.dp(this, 26f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val col = Ui.col(this)
+            val kind = when (m.kind) {
+                "image" -> "图片"; "video" -> "视频"; "audio" -> "语音"; "file" -> "文件"; "poll" -> "投票"
+                else -> if (m.outgoing) "我" else (m.senderName.ifEmpty { "对方" })
+            }
+            val t = Ui.text(this, "[" + kind + "] " + previewOf(m), 12f, Theme.INK)
+            t.maxLines = 2
+            col.addView(t)
+            col.addView(Ui.mono(this, Fmt.chatTime(m.ts), 9f, Theme.SUB))
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            Ui.tap(row) {
+                if (picked.contains(m.id)) picked.remove(m.id) else picked.add(m.id)
+                mark.text = if (picked.contains(m.id)) "●" else "○"
+                mark.setTextColor(if (picked.contains(m.id)) Theme.ACCENT else Theme.SUB)
+            }
+            views.add(m to mark)
+            sheet.custom(row)
+        }
+        val go = Ui.primary(this, "下一步（已选 0 条）", Runnable {
+            if (picked.isEmpty()) {
+                Ui.notice(this, "先勾选要转发的消息")
+                return@Runnable
+            }
+            val chosen = all.filter { picked.contains(it.id) }
+            sheet.dismiss()
+            forwardSheet(chosen)
+        })
+        sheet.custom(go)
+        // 行内的圆点已经能看出勾选状态；按钮文字用定时器更新，避免再去改 Sheet 的内部结构。
+        val tick = object : Runnable {
+            override fun run() {
+                go.text = "下一步（已选 " + picked.size + " 条）"
+                if (go.isAttachedToWindow) go.postDelayed(this, 300)
+            }
+        }
+        sheet.show()
+        go.post(tick)
+    }
+
+    private fun forwardSheet(msgs: List<Msg>) {
+        val targets = core.db.sessions(account.id).filter { it.joined }
+        if (targets.isEmpty()) {
+            Ui.notice(this, "还没有可以转发的会话")
+            return
+        }
+        val sheet = Sheet.of(this).title("转发 " + msgs.size + " 条消息")
+        val picked = LinkedHashSet<String>()
+        for (t in targets) {
+            val row = Ui.row(this)
+            row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 9f), Ui.dp(this, 14f), Ui.dp(this, 9f))
+            val mark = Ui.text(this, "○", 18f, Theme.SUB)
+            row.addView(mark, LinearLayout.LayoutParams(Ui.dp(this, 26f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val col = Ui.col(this)
+            col.addView(Ui.text(this, if (t.name.isEmpty()) t.peerId else t.name, 13.5f, Theme.INK))
+            col.addView(Ui.mono(this, if (t.isGroup()) "群聊/房间" else "私聊", 9.5f, Theme.SUB))
+            row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            Ui.tap(row) {
+                if (picked.contains(t.peerId)) picked.remove(t.peerId) else picked.add(t.peerId)
+                mark.text = if (picked.contains(t.peerId)) "●" else "○"
+                mark.setTextColor(if (picked.contains(t.peerId)) Theme.ACCENT else Theme.SUB)
+            }
+            sheet.custom(row)
+        }
+        val go = Ui.primary(this, "转发给 0 个会话", Runnable {
+            if (picked.isEmpty()) {
+                Ui.notice(this, "先选择转发目标")
+                return@Runnable
+            }
+            val selected = targets.filter { picked.contains(it.peerId) }
+            sheet.dismiss()
+            doForward(msgs, selected)
+        })
+        sheet.custom(go)
+        val tick = object : Runnable {
+            override fun run() {
+                go.text = "转发给 " + picked.size + " 个会话"
+                if (go.isAttachedToWindow) go.postDelayed(this, 300)
+            }
+        }
+        sheet.show()
+        go.post(tick)
+    }
+
+    private fun doForward(msgs: List<Msg>, targets: List<Session>) {
+        Ui.notice(this, "正在转发…")
+        Thread {
+            var ok = 0
+            var bad = 0
+            for (t in targets) {
+                for (m in msgs) {
+                    try {
+                        forwardOne(t, m)
+                        ok++
+                    } catch (_: Exception) {
+                        bad++
+                    }
+                }
+            }
+            runOnUiThread {
+                if (!isFinishing) {
+                    if (bad == 0) Ui.notice(this, "已转发 " + ok + " 条")
+                    else Ui.notice(this, "转发完成 " + ok + " 条，失败 " + bad + " 条")
+                }
+            }
+        }.start()
+    }
+
+    private fun forwardOne(t: Session, m: Msg) {
+        when (m.kind) {
+            "image" -> cacheMedia(m, "forward.jpg") { f ->
+                if (f != null) core.sendImage(account, t, Uri.fromFile(f), mediaMime(m, f), "")
+            }
+            "video" -> cacheMedia(m, "forward.mp4") { f ->
+                if (f != null) core.sendVideo(account, t, Uri.fromFile(f), if (m.body.isEmpty()) "视频" else m.body, "")
+            }
+            "audio" -> cacheMedia(m, "forward.m4a") { f ->
+                if (f != null) core.sendAudio(account, t, Uri.fromFile(f), "语音消息")
+            }
+            "file" -> cacheMedia(m, if (m.body.isEmpty()) "附件" else m.body) { f ->
+                if (f != null) core.sendFile(account, t, Uri.fromFile(f), if (m.body.isEmpty()) "附件" else m.body)
+            }
+            "poll" -> core.sendText(account, t, "【投票】" + m.body)
+            else -> core.sendText(account, t, m.body)
+        }
+    }
+
+    private fun editAsNew(m: Msg) {
+        if (TextUtils.isEmpty(m.body)) {
+            Ui.notice(this, "这条消息没有可编辑的文字")
+            return
+        }
+        input.setText(m.body)
+        input.setSelection(input.text.length)
+        input.requestFocus()
+        Ui.notice(this, "内容已放进输入框；修改后点发送会作为新消息发出")
+    }
+
     private fun pickReaction(m: Msg) {
         val s = Sheet.of(this).title("回应这条消息")
         s.note("点一个表情，对方会实时看到。再点一次已回应的表情可以取消。")
@@ -2003,17 +2776,17 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         val f = Ui.field(this, "其他表情", "用输入法打任意 emoji，比如 🥳")
         s.custom(f.box)
-        s.item(Glyph.SEND, "发送这个表情", Theme.INK) {
+        s.itemKeepOpen(Glyph.SEND, "发送这个表情", Theme.INK) {
             val e = f.value().trim()
             if (e.isEmpty()) {
                 Ui.notice(this, "先输入一个表情")
-                return@item
+            } else {
+                s.dismiss()
+                backend.sendReaction(session, m.msgId, e, object : ChatBackend.Callback<String> {
+                    override fun onOk(value: String) { runOnUiThread { reload(false) } }
+                    override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
+                })
             }
-            s.dismiss()
-            backend.sendReaction(session, m.msgId, e, object : ChatBackend.Callback<String> {
-                override fun onOk(value: String) { runOnUiThread { reload(false) } }
-                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
-            })
         }
         s.cancelRow().show()
     }
@@ -2106,6 +2879,8 @@ class ThreadActivity : Activity(), Core.Listener {
     override fun onBackPressed() {
         val root = findViewById<ViewGroup>(android.R.id.content)
         val overlay = root.findViewWithTag<View>("imageOverlay")
+            ?: root.findViewWithTag<View>("audioOverlay")
+            ?: root.findViewWithTag<View>("videoOverlay")
         if (overlay != null) {
             root.removeView(overlay)
             return
@@ -2166,6 +2941,11 @@ class ThreadActivity : Activity(), Core.Listener {
         val image: ImageView
         val mediaBox: FrameLayout
         val play: TextView
+        val audioBox: LinearLayout
+        val audioPlay: TextView
+        val audioSeek: android.widget.SeekBar
+        val audioTime: TextView
+        val fileBox: LinearLayout
         val caption: TextView
         val extraBox: LinearLayout
         val av: Ui.Avatar
@@ -2292,8 +3072,8 @@ class ThreadActivity : Activity(), Core.Listener {
             image.adjustViewBounds = true
             // 按原图比例完整显示，绝不裁切成统一宽度/高度。
             image.scaleType = ImageView.ScaleType.FIT_CENTER
-            image.maxWidth = (resources.displayMetrics.widthPixels * 0.62f).toInt()
-            image.maxHeight = Ui.dp(this@ThreadActivity, 320f)
+            image.maxWidth = (resources.displayMetrics.widthPixels * 0.56f).toInt()
+            image.maxHeight = Ui.dp(this@ThreadActivity, 240f)
             image.setPadding(
                 Ui.dp(this@ThreadActivity, 3f), Ui.dp(this@ThreadActivity, 3f),
                 Ui.dp(this@ThreadActivity, 3f), Ui.dp(this@ThreadActivity, 3f)
@@ -2337,6 +3117,48 @@ class ThreadActivity : Activity(), Core.Listener {
             )
             clp.gravity = Gravity.START
             content.addView(caption, clp)
+
+            audioBox = LinearLayout(this@ThreadActivity)
+            audioBox.orientation = LinearLayout.HORIZONTAL
+            audioBox.gravity = Gravity.CENTER_VERTICAL
+            audioBox.setPadding(
+                Ui.dp(this@ThreadActivity, 9f), Ui.dp(this@ThreadActivity, 8f),
+                Ui.dp(this@ThreadActivity, 10f), Ui.dp(this@ThreadActivity, 8f)
+            )
+            audioBox.background = Theme.panel(this@ThreadActivity, Theme.SURF, Theme.LINE, 14f, 1.4f, 3f)
+            audioBox.visibility = View.GONE
+            audioPlay = Ui.text(this@ThreadActivity, "▶", 16f, Theme.ON_ACCENT)
+            audioPlay.gravity = Gravity.CENTER
+            audioPlay.typeface = Theme.BLACK
+            audioPlay.background = Theme.panel(this@ThreadActivity, Theme.ACCENT, Theme.LINE, 18f, 1.2f, 1.5f)
+            audioBox.addView(audioPlay, LinearLayout.LayoutParams(Ui.dp(this@ThreadActivity, 36f), Ui.dp(this@ThreadActivity, 36f)))
+            val audioCol = Ui.col(this@ThreadActivity)
+            val audioColLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            audioColLp.leftMargin = Ui.dp(this@ThreadActivity, 9f)
+            audioBox.addView(audioCol, audioColLp)
+            audioSeek = android.widget.SeekBar(this@ThreadActivity)
+            audioSeek.max = 1000
+            audioSeek.progress = 0
+            audioCol.addView(audioSeek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ThreadActivity, 24f)))
+            audioTime = Ui.mono(this@ThreadActivity, "语音", 9.5f, Theme.SUB)
+            audioCol.addView(audioTime)
+            content.addView(audioBox, LinearLayout.LayoutParams(
+                minOf((resources.displayMetrics.widthPixels * 0.72f).toInt(), Ui.dp(this@ThreadActivity, 280f)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+
+            fileBox = LinearLayout(this@ThreadActivity)
+            fileBox.orientation = LinearLayout.VERTICAL
+            fileBox.setPadding(
+                Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 10f),
+                Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 10f)
+            )
+            fileBox.background = Theme.panel(this@ThreadActivity, Theme.SURF, Theme.LINE, 14f, 1.4f, 3f)
+            fileBox.visibility = View.GONE
+            content.addView(fileBox, LinearLayout.LayoutParams(
+                minOf((resources.displayMetrics.widthPixels * 0.72f).toInt(), Ui.dp(this@ThreadActivity, 290f)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
 
             extraBox = LinearLayout(this@ThreadActivity)
             extraBox.orientation = LinearLayout.VERTICAL
@@ -2400,6 +3222,14 @@ class ThreadActivity : Activity(), Core.Listener {
                 val avUrl = if (session.isGroup()) memberAvatars[m.senderId] else session.avatar
                 avatarInto(av, if (session.isGroup()) m.senderName else session.name, avUrl)
                 av.online(false)
+                av.setOnClickListener {
+                    if (session.isGroup()) {
+                        val u = memberList.firstOrNull { it.id == m.senderId }
+                        if (u != null) openMember(u)
+                    } else {
+                        showInfo()
+                    }
+                }
             } else if (!grouped) {
                 avatarInto(
                     avOut,
@@ -2418,7 +3248,14 @@ class ThreadActivity : Activity(), Core.Listener {
             boxLp.gravity = if (out) Gravity.END else Gravity.START
 
             sender.visibility = if (!out && session.isGroup() && !grouped) View.VISIBLE else View.GONE
-            sender.text = m.senderName
+            val su = if (session.isGroup()) memberList.firstOrNull { it.id == m.senderId } else null
+            sender.text = m.senderName + when {
+                su == null -> ""
+                su.creator -> " · 创建者"
+                su.admin -> " · 管理员"
+                su.power > 0 -> " · 协管员"
+                else -> ""
+            }
 
             val hasReply = !TextUtils.isEmpty(m.replyTo) || !TextUtils.isEmpty(m.replyBody)
             quote.visibility = if (hasReply) View.VISIBLE else View.GONE
@@ -2438,6 +3275,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val audio = "audio" == m.kind
             val file = "file" == m.kind
             val poll = "poll" == m.kind
+            val card = "card" == m.kind
             val msgKey = keyOf(m)
             val ex = extraOf(m)
             val videoThumb = if (video) ex?.optString("thumb").orEmpty() else ""
@@ -2453,10 +3291,14 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
             }
             image.tag = msgKey
-            body.visibility = if (img || poll || (video && showMedia)) View.GONE else View.VISIBLE
+            body.visibility = if (img || poll || card || (video && showMedia) || audio || file) View.GONE else View.VISIBLE
             mediaBox.visibility = if (showMedia) View.VISIBLE else View.GONE
             image.visibility = if (showMedia) View.VISIBLE else View.GONE
             play.visibility = if (video && showMedia) View.VISIBLE else View.GONE
+            audioBox.visibility = if (audio) View.VISIBLE else View.GONE
+            fileBox.visibility = if (file) View.VISIBLE else View.GONE
+            if (audio) bindInlineAudio(m, this)
+            if (file) bindFileCard(m, this)
             val bg = body.background
             if (bg !is Ui.BubbleBg || bg.outgoing() != out) {
                 body.background = Ui.BubbleBg(this@ThreadActivity, out, 18f)
@@ -2526,6 +3368,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     video -> "▶  " + (mediaTitle(m).ifEmpty { "视频" }) + "\n点击播放"
                     audio -> "🎙  " + (mediaTitle(m).ifEmpty { "语音消息" }) + "\n点击播放"
                     m.kind == "location" -> "📍 " + (if (TextUtils.isEmpty(m.body)) "位置" else m.body) + "\n点击打开地图"
+                    m.kind == "call" -> "📞 " + m.body
                     else -> richText(m)
                 }
                 Ui.linkify(body, this@ThreadActivity)
@@ -2616,8 +3459,8 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun fitImage(iv: ImageView, bmp: Bitmap) {
         // adjustViewBounds + FIT_CENTER 会按图片真实宽高比显示；这里只负责别超过气泡宽度。
-        val maxW = (resources.displayMetrics.widthPixels * 0.62f).toInt()
-        val maxH = Ui.dp(this, 320f)
+        val maxW = (resources.displayMetrics.widthPixels * 0.56f).toInt()
+        val maxH = Ui.dp(this, 240f)
         var w = bmp.width
         var h = bmp.height
         if (w > maxW) {
@@ -2670,11 +3513,237 @@ class ThreadActivity : Activity(), Core.Listener {
         return if (b.isEmpty() || looksLikeFileName(b)) "" else b
     }
 
+    private fun bindInlineAudio(m: Msg, h: H) {
+        val key = keyOf(m)
+        h.audioBox.tag = key
+        val ex = extraOf(m)
+        val known = ex?.optLong("duration", 0L) ?: 0L
+        h.audioSeek.setOnSeekBarChangeListener(null)
+        h.audioSeek.progress = 0
+        h.audioTime.text = if (known > 0) "点击播放 · " + fmtMs(known.toInt()) else "点击播放"
+        h.audioPlay.text = "▶"
+        h.audioBox.setOnClickListener { toggleInlineAudio(m, h) }
+        h.audioBox.setOnLongClickListener { msgMenu(m); true }
+        h.audioBox.setOnClickListener { toggleInlineAudio(m, h) }
+        h.audioPlay.setOnClickListener { toggleInlineAudio(m, h) }
+        h.audioSeek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && inlineKey == key) {
+                    val total = if (inlineTotal > 0) inlineTotal else 1
+                    try { inlinePlayer?.seekTo(total * progress / 1000) } catch (_: Exception) {}
+                }
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+        })
+        if (inlineKey == key) {
+            inlineSeek = h.audioSeek
+            inlineTime = h.audioTime
+            inlinePlay = h.audioPlay
+            val p = inlinePlayer
+            if (p != null) {
+                try {
+                    h.audioPlay.text = if (p.isPlaying) "Ⅱ" else "▶"
+                    val total = if (inlineTotal > 0) inlineTotal else p.duration.coerceAtLeast(1)
+                    h.audioSeek.progress = (p.currentPosition * 1000 / total).coerceIn(0, 1000)
+                    h.audioTime.text = fmtMs(p.currentPosition) + " / " + fmtMs(total)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun toggleInlineAudio(m: Msg, h: H) {
+        val key = keyOf(m)
+        if (inlineKey == key && inlinePlayer != null) {
+            val p = inlinePlayer!!
+            try {
+                if (p.isPlaying) {
+                    p.pause()
+                    h.audioPlay.text = "▶"
+                } else {
+                    p.start()
+                    h.audioPlay.text = "Ⅱ"
+                    inlineSeek = h.audioSeek
+                    inlineTime = h.audioTime
+                    inlinePlay = h.audioPlay
+                    Handler(Looper.getMainLooper()).post(inlineTick)
+                }
+            } catch (_: Exception) {
+                releaseInlineAudio()
+            }
+            return
+        }
+        releaseInlineAudio()
+        val hint = m.body.ifEmpty { "voice.m4a" }
+        cacheMedia(m, hint) { f ->
+            if (f == null) return@cacheMedia
+            val p = android.media.MediaPlayer()
+            try {
+                p.setDataSource(f.absolutePath)
+                p.prepare()
+            } catch (_: Exception) {
+                try { p.release() } catch (_: Exception) {}
+                Ui.notice(this, "语音播放失败")
+                return@cacheMedia
+            }
+            inlinePlayer = p
+            inlineKey = key
+            inlineTotal = p.duration.coerceAtLeast(0)
+            inlineSeek = h.audioSeek
+            inlineTime = h.audioTime
+            inlinePlay = h.audioPlay
+            h.audioTime.text = "0:00 / " + fmtMs(inlineTotal)
+            h.audioPlay.text = "Ⅱ"
+            p.setOnCompletionListener {
+                h.audioPlay.text = "▶"
+                h.audioSeek.progress = 0
+                h.audioTime.text = fmtMs(inlineTotal)
+            }
+            try { p.start() } catch (_: Exception) {}
+            Handler(Looper.getMainLooper()).post(inlineTick)
+        }
+    }
+
+    private fun releaseInlineAudio() {
+        try { inlinePlayer?.release() } catch (_: Exception) {}
+        inlinePlayer = null
+        inlineKey = ""
+        inlineTotal = 0
+    }
+
+    private fun fmtMs(ms: Int): String {
+        val s = (ms.coerceAtLeast(0)) / 1000
+        return String.format("%d:%02d", s / 60, s % 60)
+    }
+
+    private fun bindFileCard(m: Msg, h: H) {
+        h.fileBox.removeAllViews()
+        val ex = extraOf(m)
+        val name = ex?.optString("filename").orEmpty().ifEmpty {
+            if (m.body.isNotEmpty() && !m.body.contains('\n')) m.body else "附件"
+        }
+        val top = Ui.row(this)
+        val icon = Ui.text(this, "📄", 22f, Theme.ACCENT)
+        icon.gravity = Gravity.CENTER
+        top.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 40f)))
+        val col = Ui.col(this)
+        val t = Ui.title(this, name, 13.5f, Theme.INK)
+        t.isSingleLine = true
+        t.ellipsize = TextUtils.TruncateAt.MIDDLE
+        col.addView(t)
+        val ext = name.substringAfterLast('.', "").uppercase()
+        val sub = Ui.mono(
+            this,
+            (if (ext.isEmpty()) "文件" else ext + " 文件") +
+                (if (m.mediaSize > 0) " · " + fmtSize(m.mediaSize) else "") +
+                " · 点击打开",
+            9.5f, Theme.SUB
+        )
+        col.addView(sub)
+        top.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        h.fileBox.addView(top)
+        h.fileBox.setOnClickListener { openAttachment(m) }
+        h.fileBox.setOnLongClickListener { msgMenu(m); true }
+    }
+
+    private fun fmtSize(n: Long): String {
+        if (n < 1024) return "$n B"
+        if (n < 1024 * 1024) return String.format("%.1f KB", n / 1024.0)
+        return String.format("%.1f MB", n / 1024.0 / 1024.0)
+    }
+
+    private fun bindCard(m: Msg, ex: org.json.JSONObject, out: Boolean, box: LinearLayout) {
+        val isRoom = ex.optString("cardType") == "room"
+        val name = ex.optString("cardName").ifEmpty { ex.optString("cardId") }
+        val id = ex.optString("cardId")
+        val av = ex.optString("cardAvatar")
+        val card = Ui.col(this)
+        card.setPadding(Ui.dp(this, 11f), Ui.dp(this, 9f), Ui.dp(this, 11f), Ui.dp(this, 9f))
+        card.background = Theme.panel(this, Theme.SURF, Theme.LINE, 14f, 1.4f, 3f)
+        val head = Ui.row(this)
+        val a = Ui.Avatar(this)
+        head.addView(a, LinearLayout.LayoutParams(Ui.dp(this, 34f), Ui.dp(this, 34f)))
+        avatarInto(a, name, av)
+        val col = Ui.col(this)
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.leftMargin = Ui.dp(this, 10f)
+        head.addView(col, lp)
+        val kind = Ui.mono(this, if (isRoom) "群名片" else "个人名片", 9f, Theme.SUB)
+        col.addView(kind)
+        val t = Ui.title(this, name, 14f, Theme.INK)
+        t.isSingleLine = true
+        t.ellipsize = TextUtils.TruncateAt.END
+        col.addView(t)
+        val sub = Ui.mono(this, id, 9f, Theme.SUB)
+        sub.isSingleLine = true
+        sub.ellipsize = TextUtils.TruncateAt.MIDDLE
+        col.addView(sub)
+        card.addView(head)
+        card.setOnClickListener {
+            if (isRoom) openSharedRoom(id, name) else showSharedUser(id, name, av)
+        }
+        card.setOnLongClickListener { msgMenu(m); true }
+        box.addView(card)
+    }
+
+    private fun showSharedUser(id: String, name: String, avatar: String) {
+        val s = Sheet.of(this).title(name.ifEmpty { id })
+        s.note("个人名片 · " + id)
+        if (account.userId != id) {
+            s.item(Glyph.SEND, "发消息", Theme.ACCENT) {
+                val u = UserInfo()
+                u.id = id
+                u.name = name
+                u.avatar = avatar
+                openDm(u)
+            }
+        }
+        s.item(Glyph.COPY, "复制 ID", Theme.INK) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("id", id))
+            Ui.notice(this, "已复制")
+        }
+        if (session.isGroup()) {
+            s.item(Glyph.USERS, "邀请进当前群", Theme.INK) {
+                val u = UserInfo()
+                u.id = id
+                u.name = name
+                inviteToCurrentRoom(u)
+            }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun openSharedRoom(id: String, name: String) {
+        if (TextUtils.isEmpty(id)) return
+        val old = core.db.session(account.id, id)
+        if (old != null) {
+            openThread(old)
+            return
+        }
+        Ui.notice(this, "正在加入房间…")
+        backend.joinRoom(id, object : ChatBackend.Callback<String> {
+            override fun onOk(value: String) {
+                runOnUiThread {
+                    val session = core.ensureSession(account.id, id, name.ifEmpty { id }, "group")
+                    openThread(session)
+                }
+            }
+            override fun onErr(message: String) {
+                runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+            }
+        })
+    }
+
     private fun bindExtras(m: Msg, out: Boolean, box: LinearLayout) {
         box.removeAllViews()
         val ex = extraOf(m)
         if (m.kind == "poll" && ex != null) {
             bindPoll(m, ex, out, box)
+        }
+        if (m.kind == "card" && ex != null) {
+            bindCard(m, ex, out, box)
         }
         val reactions = ex?.optJSONObject("reactions")
         if (reactions != null && reactions.length() > 0) {
@@ -2859,6 +3928,11 @@ class ThreadActivity : Activity(), Core.Listener {
             (resources.displayMetrics.widthPixels * 0.78f).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
+        card.isLongClickable = true
+        card.setOnLongClickListener {
+            msgMenu(m)
+            true
+        }
         box.addView(card, cardLp)
     }
 
@@ -2942,6 +4016,7 @@ class ThreadActivity : Activity(), Core.Listener {
     private fun openVideo(m: Msg) {
         val root = findViewById<ViewGroup>(android.R.id.content)
         val holder = FrameLayout(this)
+        holder.tag = "videoOverlay"
         holder.setBackgroundColor(0xFF000000.toInt())
         val vv = VideoView(this)
         holder.addView(
@@ -3014,6 +4089,14 @@ class ThreadActivity : Activity(), Core.Listener {
         card.addView(time)
         val btn = Ui.primary(this, "播放", null)
         card.addView(btn)
+        val closeTop = Ui.outline(this, "关闭") {
+            try { audioPlayer?.stop() } catch (_: Exception) {}
+            try { audioPlayer?.release() } catch (_: Exception) {}
+            audioPlayer = null
+            root.removeView(holder)
+        }
+        card.addView(closeTop)
+        holder.tag = "audioOverlay"
         val lp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3308,10 +4391,24 @@ class ThreadActivity : Activity(), Core.Listener {
         core.openPeer = session.peerId
         core.openAccount = account.id
         markRead()
+        ImageCache.get(this).retryFailed()
+        loadMemberAvatars()
+        adapter.notifyDataSetChanged()
+        updateHeader()
+        refreshCallBanner()
+        callBanner?.postDelayed(callBannerTick, 500)
+    }
+
+    private val callBannerTick = object : Runnable {
+        override fun run() {
+            refreshCallBanner()
+            if (callBanner?.visibility == View.VISIBLE) callBanner?.postDelayed(this, 1000)
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        callBanner?.removeCallbacks(callBannerTick)
         if (::core.isInitialized) {
             core.openPeer = null
             core.openAccount = null
@@ -3368,6 +4465,7 @@ class ThreadActivity : Activity(), Core.Listener {
         private const val REQ_VIDEO_CAPTURE = 3005
         private const val REQ_MIC = 3006
         private const val REQ_ROOM_AVATAR = 3007
+        private const val REQ_BG = 3008
 
         private fun sameDay(a: Long, b: Long): Boolean {
             val ca = Calendar.getInstance()

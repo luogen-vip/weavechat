@@ -486,11 +486,18 @@ class CallActivity : Activity(), CallCenter.Listener {
     }
 
     private fun leave() {
-        if (call.video && call.answered && Build.VERSION.SDK_INT >= 26) {
-            try {
-                enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16)).build())
-                return
-            } catch (_: Exception) {}
+        // 返回聊天时通话不能断：把聊天页放到前面，通话页留在栈里继续采集/播放。
+        // 聊天页顶部会出现“语音/视频通话中 + 时长”，点一下就能回到这里。
+        try {
+            val i = android.content.Intent(this, com.luogen.weavechat.ui4.ThreadActivity::class.java)
+                .putExtra("account", account.id)
+                .putExtra("peer", session.peerId)
+                .putExtra("name", if (session.name.isEmpty()) session.peerId else session.name)
+                .putExtra("kind", session.kind)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            startActivity(i)
+            return
+        } catch (_: Exception) {
         }
         moveTaskToBack(true)
     }

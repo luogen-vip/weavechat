@@ -38,6 +38,7 @@ class Core private constructor(private val app: Context) {
 
     @JvmField val accounts: AccountStore = AccountStore(app)
     @JvmField val db: MsgStore = MsgStore.get(app)
+    @JvmField val chatPrefs: ChatPrefs = ChatPrefs(app)
 
     private val backends = ConcurrentHashMap<String, ChatBackend>()
     private val states = ConcurrentHashMap<String, Int>()
@@ -132,6 +133,37 @@ class Core private constructor(private val app: Context) {
         return s
     }
 
+    /**
+     * 找一个已经存在的私聊会话。Matrix 私聊的真实地址是房间 ID，不能直接拿对方
+     * @user:server 去 db.session() 查，否则每次从搜索结果点“私聊”都会再建一个房间。
+     */
+    fun findDmSession(accountId: String, userId: String): Session? {
+        val want = userId.trim()
+        if (want.isEmpty()) return null
+        for (s in db.sessions(accountId)) {
+            if (s.isGroup()) continue
+            if (s.peerId == want || s.address() == want) return s
+            for (tag in s.extra.split(',')) {
+                if (tag.trim() == "peer:$want") return s
+            }
+        }
+        return null
+    }
+
+    /** 备注优先；没有备注才用协议里的最新名字。 */
+    fun titleOf(s: Session): String {
+        val remark = chatPrefs.remark(s.accountId, s.peerId)
+        if (remark.isNotEmpty()) return remark
+        return if (s.name.isEmpty()) s.peerId else s.name
+    }
+
+    /** 备注之后仍要能看到对方在协议里的最新名字。 */
+    fun subtitleOf(s: Session): String {
+        val remark = chatPrefs.remark(s.accountId, s.peerId)
+        val real = if (s.name.isEmpty()) s.peerId else s.name
+        return if (remark.isNotEmpty() && remark != real) real else ""
+    }
+
     fun sendText(a: Account, s: Session, text: String): Msg {
         val m = Msg()
         m.accountId = a.id
@@ -146,6 +178,41 @@ class Core private constructor(private val app: Context) {
         m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
         db.insert(m)
         db.touchSession(a.id, s.peerId, text, m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendText(s, text, m)
+        return m
+    }
+
+    /** 分享个人/群名片：文本里带标准 matrix.to 链接，别的客户端也能点开；织语自己渲染成卡片。 */
+    fun sendCard(a: Account, s: Session, cardType: String, cardId: String, cardName: String, cardAvatar: String): Msg {
+        val user = cardType != "room"
+        val title = if (user) "个人名片" else "群名片"
+        val link = if (a.isMatrix()) {
+            "https://matrix.to/#/" + cardId
+        } else {
+            if (user) "xmpp:" + cardId else "xmpp:" + cardId
+        }
+        val text = "【" + title + "】" + cardName + "\n" + cardId + "\n" + link
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = text
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.kind = "card"
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        val ex = org.json.JSONObject()
+        ex.put("card", true)
+        ex.put("cardType", if (user) "user" else "room")
+        ex.put("cardId", cardId)
+        ex.put("cardName", cardName)
+        ex.put("cardAvatar", cardAvatar)
+        m.extra = ex.toString()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, "[" + title + "] " + cardName, m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
         ensureBackend(a).sendText(s, text, m)
         return m
@@ -288,6 +355,14 @@ class Core private constructor(private val app: Context) {
         m.localPath = f.absolutePath
         m.mediaUrl = f.absolutePath
         m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        try {
+            val mmr = android.media.MediaMetadataRetriever()
+            mmr.setDataSource(f.absolutePath)
+            val d = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            mmr.release()
+            if (d > 0) m.extra = org.json.JSONObject().put("duration", d).toString()
+        } catch (_: Exception) {
+        }
         db.insert(m)
         db.touchSession(a.id, s.peerId, "🎙 语音", m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
@@ -305,6 +380,38 @@ class Core private constructor(private val app: Context) {
         incUnread: Boolean
     ): Msg? {
         if (m.msgId.isNotEmpty() && db.exists(accountId, m.msgId)) return null
+        // 投票在服务器上可能回显成多个事件（不同客户端/不同 MSC 版本）。
+        // 同一个会话、同一个问题在两分钟内只保留一张投票卡片，后面的只绑定 event_id。
+        // 名片以普通文本发出去，其他客户端也能看到并点开 matrix.to 链接；
+        // 织语收到后还原成卡片，不依赖私有事件类型。
+        if (m.kind == "text" && m.body.startsWith("【个人名片】") || m.kind == "text" && m.body.startsWith("【群名片】")) {
+            val lines = m.body.split("\n")
+            if (lines.size >= 2) {
+                val type = if (m.body.startsWith("【个人名片】")) "user" else "room"
+                val ex = org.json.JSONObject()
+                ex.put("card", true)
+                ex.put("cardType", type)
+                ex.put("cardId", lines[1].trim())
+                ex.put("cardName", lines[0].removePrefix("【个人名片】").removePrefix("【群名片】").trim())
+                ex.put("cardAvatar", "")
+                m.kind = "card"
+                m.extra = ex.toString()
+            }
+        }
+        if (m.kind == "poll" && m.msgId.isNotEmpty()) {
+            val prev = db.recentMessage(accountId, peerId, "poll", m.body, 180_000L)
+            if (prev != null && !prev.msgId.equals(m.msgId)) {
+                if (prev.msgId.isEmpty()) {
+                    db.updateState(accountId, prev.localId, m.msgId, "ok")
+                    if (m.extra.isNotEmpty()) db.updateExtra(accountId, m.msgId, m.extra)
+                }
+                return null
+            }
+        }
+        // 清空本机记录后，Matrix 的 /sync 回填、XMPP 的 MAM 历史都会把旧消息再送回来。
+        // 用清除时间点做硬过滤：只有清除之后的消息才允许重新入库。
+        val clearedAt = chatPrefs.clearedAt(accountId, peerId)
+        if (clearedAt > 0 && m.ts > 0 && m.ts <= clearedAt) return null
         // 自己发出去的消息被服务器回显时，绝不能当“别人发来的”消息再入库/通知一次
         val self = accounts.get(accountId)
         var unread = incUnread
@@ -324,6 +431,14 @@ class Core private constructor(private val app: Context) {
 
     fun isOpen(accountId: String, peerId: String): Boolean =
         accountId == openAccount && peerId == openPeer
+
+    /** 真正清空本机记录：先记清除时间点，再删库，防止同步/历史把旧消息补回来。 */
+    fun clearHistory(accountId: String, peerId: String) {
+        chatPrefs.setClearedAt(accountId, peerId, System.currentTimeMillis())
+        db.clearConversation(accountId, peerId)
+        for (l in listeners) l.onMessagesChanged(accountId, peerId)
+        for (l in listeners) l.onSessionsChanged()
+    }
 
     fun refreshSessions() {
         for (l in listeners) l.onSessionsChanged()
@@ -368,9 +483,23 @@ class Core private constructor(private val app: Context) {
         if (now - (lastNotify[key] ?: 0L) < 700) return
         lastNotify[key] = now
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val ch = NotificationChannel("msg", "新消息", NotificationManager.IMPORTANCE_HIGH)
+        val tone = chatPrefs.messageTone()
+        val chId = if (tone.isEmpty()) "msg" else "msg_" + Math.abs(tone.hashCode())
+        val ch = NotificationChannel(chId, "新消息", NotificationManager.IMPORTANCE_HIGH)
         ch.setShowBadge(true)
         ch.enableVibration(true)
+        if (tone.isNotEmpty()) {
+            try {
+                ch.setSound(
+                    Uri.parse(tone),
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+            } catch (_: Exception) {
+            }
+        }
         nm.createNotificationChannel(ch)
 
         val it = Intent(app, ThreadActivity::class.java)
@@ -388,12 +517,19 @@ class Core private constructor(private val app: Context) {
         val nid = (accountId + s.peerId).hashCode()
         fun make(icon: Bitmap?, big: Bitmap? = null): Notification {
             val b = if (Build.VERSION.SDK_INT >= 26) {
-                Notification.Builder(app, "msg")
+                Notification.Builder(app, chId)
             } else {
                 Notification.Builder(app)
             }
             val who = if (s.isGroup() && !TextUtils.isEmpty(m.senderName)) m.senderName + "：" else ""
-            val text = who + preview
+            val acc = accounts.get(accountId)
+            val mention = acc != null && s.isGroup() &&
+                (m.body.contains("@" + acc.shortName()) || m.body.contains("@所有人") ||
+                    m.body.contains("@all") || m.body.contains("@" + acc.userId))
+            val whoMention = if (mention) {
+                (if (TextUtils.isEmpty(m.senderName)) "有人" else m.senderName) + " @了你 · "
+            } else ""
+            val text = whoMention + who + preview
             b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
                 .setContentTitle(if (TextUtils.isEmpty(s.name)) s.peerId else s.name)
                 .setContentText(if (text.length > 120) text.substring(0, 120) + "…" else text)
@@ -414,10 +550,47 @@ class Core private constructor(private val app: Context) {
         try {
             val fallback = letterAvatar(if (TextUtils.isEmpty(s.name)) s.peerId else s.name, 192, avatarColor(s.peerId))
             nm.notify(nid, make(fallback))
-            if (s.avatar.isNotEmpty()) {
+            fun loadAvatar() {
+                if (s.avatar.isEmpty()) return
                 ImageCache.get(app).load(accountId, s.avatar) { bmp ->
                     if (bmp != null) {
                         try { nm.notify(nid, make(bmp)) } catch (_: SecurityException) {}
+                    }
+                }
+            }
+            if (s.avatar.isNotEmpty()) {
+                loadAvatar()
+            } else {
+                // 通知不能等网络：先用首字母立刻弹出，同时补全会话/发送者头像后再用同一通知 ID 替换。
+                val b = backend(accountId)
+                if (b != null) {
+                    try {
+                        b.enrichSession(s, object : ChatBackend.Callback<Session> {
+                            override fun onOk(value: Session) {
+                                if (!TextUtils.isEmpty(value?.avatar)) {
+                                    s.avatar = value!!.avatar
+                                    loadAvatar()
+                                }
+                            }
+                            override fun onErr(message: String) {}
+                        })
+                    } catch (_: Exception) {}
+                    if (s.isGroup()) {
+                        try {
+                            b.members(s.peerId, object : ChatBackend.Callback<List<UserInfo>> {
+                                override fun onOk(value: List<UserInfo>) {
+                                    val u = value?.firstOrNull { it.id == m.senderId }
+                                    if (u != null && !TextUtils.isEmpty(u.avatar)) {
+                                        ImageCache.get(app).load(accountId, u.avatar) { bmp ->
+                                            if (bmp != null) {
+                                                try { nm.notify(nid, make(bmp)) } catch (_: SecurityException) {}
+                                            }
+                                        }
+                                    }
+                                }
+                                override fun onErr(message: String) {}
+                            })
+                        } catch (_: Exception) {}
                     }
                 }
             }

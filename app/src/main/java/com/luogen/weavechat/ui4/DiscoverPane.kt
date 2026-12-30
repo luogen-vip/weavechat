@@ -36,6 +36,9 @@ class DiscoverPane(
 
         /** 当前账号加不了这个网络的人时，引导去添加一个对应协议的账号 */
         fun addAccount(protocol: String)
+
+        /** 创建房间时选头像，由 Activity 统一转发结果 */
+        fun pickRoomAvatar()
     }
 
     private val seg: Ui.Seg
@@ -49,6 +52,8 @@ class DiscoverPane(
     private var searchSeq = 0
     private var lastRooms: List<RoomInfo> = ArrayList()
     private var lastRoomQuery = ""
+    private var newRoomAvatar: java.io.File? = null
+    private var newRoomAvatarLabel: TextView? = null
 
     init {
         isFillViewport = true
@@ -155,6 +160,10 @@ class DiscoverPane(
         return v
     }
 
+    fun openCreate() {
+        createRoomDialog()
+    }
+
     private fun createRoomDialog() {
         val ctx = context
         val s = Sheet.of(ctx as android.app.Activity).title(if (account.isXmpp()) "创建 XMPP 群" else "创建公开群 / 房间")
@@ -163,6 +172,43 @@ class DiscoverPane(
         s.custom(name.box)
         val topic = Ui.field(ctx, "简介（可不填）", "这个群聊什么")
         s.custom(topic.box)
+        val invites = Ui.field(ctx, "邀请成员（可不填）", "填用户 ID，多个用逗号分隔")
+        s.custom(invites.box)
+        // 从现有私聊里点选联系人，避免让用户手打一长串 ID。
+        val invitePick = LinkedHashSet<String>()
+        val contacts = core.db.sessions(account.id).filter { !it.isGroup() }.take(12)
+        if (contacts.isNotEmpty()) {
+            val picked = LinkedHashSet<String>()
+            val chips = Ui.col(ctx)
+            for (c in contacts) {
+                val row = Ui.row(ctx)
+                row.setPadding(Ui.dp(ctx, 18f), Ui.dp(ctx, 6f), Ui.dp(ctx, 18f), Ui.dp(ctx, 6f))
+                val av = Ui.Avatar(ctx)
+                row.addView(av, LinearLayout.LayoutParams(Ui.dp(ctx, 30f), Ui.dp(ctx, 30f)))
+                av.set(if (c.name.isEmpty()) c.peerId.take(1) else c.name.take(1))
+                val t = Ui.text(ctx, if (c.name.isEmpty()) c.peerId else c.name, 13f, Theme.INK)
+                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                lp.leftMargin = Ui.dp(ctx, 10f)
+                row.addView(t, lp)
+                val mark = Ui.text(ctx, "选择", 10.5f, Theme.SUB)
+                row.addView(mark)
+                Ui.tap(row) {
+                    val id = c.address()
+                    if (picked.contains(id)) {
+                        picked.remove(id)
+                        mark.text = "选择"
+                        mark.setTextColor(Theme.SUB)
+                    } else {
+                        picked.add(id)
+                        mark.text = "已选"
+                        mark.setTextColor(Theme.ACCENT)
+                    }
+                }
+                chips.addView(row)
+            }
+            s.custom(chips)
+            for (x in picked) invitePick.add(x)
+        }
         s.group("谁能加入")
         val join = Ui.Seg(ctx, "任何人", "需要申请", "仅邀请")
         join.select(0)
@@ -177,6 +223,14 @@ class DiscoverPane(
         if (!account.isXmpp()) s.custom(enc)
         val pwd = if (account.isXmpp()) Ui.field(ctx, "房间密码（可不填）", "留空就是不设密码") else null
         if (pwd != null) s.custom(pwd.box)
+        if (account.isMatrix()) {
+            newRoomAvatar = null
+            val label = Ui.text(ctx, "群头像：使用默认", 12f, Theme.ACCENT)
+            label.setPadding(Ui.dp(ctx, 20f), Ui.dp(ctx, 10f), Ui.dp(ctx, 20f), Ui.dp(ctx, 10f))
+            Ui.tap(label) { host.pickRoomAvatar() }
+            newRoomAvatarLabel = label
+            s.custom(label)
+        }
         val btn = Ui.primary(ctx, "创建", Runnable {
             val n = name.value()
             if (n.isEmpty()) {
@@ -199,7 +253,35 @@ class DiscoverPane(
                 object : ChatBackend.Callback<String> {
                 override fun onOk(value: String) {
                     if (value.isEmpty()) return
-                    (ctx as android.app.Activity).runOnUiThread { host.openPeer(value, n, "group") }
+                    (ctx as android.app.Activity).runOnUiThread {
+                        val av = newRoomAvatar
+                        if (av != null && av.exists()) {
+                            core.ensureBackend(account).setRoomAvatar(value, av, object : ChatBackend.Callback<String> {
+                                override fun onOk(url: String) { }
+                                override fun onErr(message: String) {
+                                    (ctx as android.app.Activity).runOnUiThread {
+                                        Ui.notice(ctx, "群建好了，但头像没传上去：" + Err.friendly(message))
+                                    }
+                                }
+                            })
+                        }
+                        val ids = LinkedHashSet<String>()
+                        for (x in invitePick) ids.add(x)
+                        for (x in invites.value().split(',', '，', ';', '；', ' ')) {
+                            if (x.trim().isNotEmpty()) ids.add(x.trim())
+                        }
+                        for (uid in ids) {
+                            core.ensureBackend(account).inviteToRoom(value, uid, object : ChatBackend.Callback<String> {
+                                override fun onOk(v: String) {}
+                                override fun onErr(message: String) {
+                                    (ctx as android.app.Activity).runOnUiThread {
+                                        Ui.notice(ctx, "邀请 " + uid + " 失败：" + Err.friendly(message))
+                                    }
+                                }
+                            })
+                        }
+                        host.openPeer(value, n, "group")
+                    }
                 }
                 override fun onErr(message: String) {
                     (ctx as android.app.Activity).runOnUiThread { Ui.notice(ctx, Err.friendly(message)) }
@@ -208,6 +290,25 @@ class DiscoverPane(
         })
         s.custom(btn)
         s.cancelRow().show()
+    }
+
+    fun onRoomAvatarPicked(uri: android.net.Uri?) {
+        if (uri == null) return
+        try {
+            val dir = java.io.File(context.cacheDir, "room")
+            if (!dir.exists()) dir.mkdirs()
+            val f = java.io.File(dir, "new_room_" + System.currentTimeMillis() + ".jpg")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                f.outputStream().use { out -> input.copyTo(out) }
+            }
+            if (f.exists() && f.length() > 0) {
+                newRoomAvatar = f
+                newRoomAvatarLabel?.text = "群头像：已选择，创建后自动上传"
+                Ui.notice(context as android.app.Activity, "群头像已选好，点创建就会上传")
+            }
+        } catch (_: Exception) {
+            Ui.notice(context as android.app.Activity, "这张图读不出来")
+        }
     }
 
     private fun hintForMode() {
