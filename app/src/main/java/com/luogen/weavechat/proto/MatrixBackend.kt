@@ -508,6 +508,7 @@ class MatrixBackend(
         if (key.isNotEmpty() && iv.isNotEmpty()) {
             url = "$url|k=$key|iv=$iv|sha=$sha"
         }
+        if (url.isEmpty()) url = info?.optString("thumbnail_url").orEmpty()
         m.mediaUrl = url
         m.mediaSize = info?.optLong("size") ?: 0
         val ex = JSONObject()
@@ -530,6 +531,10 @@ class MatrixBackend(
                 m.kind = "image"
                 val fn = c.optString("filename")
                 m.body = if (body == fn || body.matches(Regex("(?i).*\\.(jpg|jpeg|png|gif|webp|heic|bmp)$"))) "" else body
+            }
+            "m.sticker" -> {
+                m.kind = "image"
+                m.body = if (body.matches(Regex("(?i).*\\.(jpg|jpeg|png|gif|webp|heic|bmp)$"))) "" else body
             }
             "m.file" -> {
                 m.kind = "file"

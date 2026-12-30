@@ -349,7 +349,18 @@ class Core private constructor(private val app: Context) {
 
     // ---------------- 通知 ----------------
 
+    /** 会话级静音只影响这台手机的通知，不改服务器状态，也不影响对方发消息。 */
+    fun isSessionMuted(accountId: String, peerId: String): Boolean =
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .getBoolean("mute:$accountId|$peerId", false)
+
+    fun setSessionMuted(accountId: String, peerId: String, muted: Boolean) {
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE).edit()
+            .putBoolean("mute:$accountId|$peerId", muted).apply()
+    }
+
     private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {
+        if (isSessionMuted(accountId, s.peerId)) return
         if (!accounts.notifyEnabled()) return
         val now = System.currentTimeMillis()
         // 同一个会话 0.7 秒内只弹一条，不同会话之间不互相吞掉。

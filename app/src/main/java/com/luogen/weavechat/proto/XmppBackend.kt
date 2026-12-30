@@ -328,6 +328,16 @@ class XmppBackend(
                 chats[chat.participant.asEntityBareJidIfPossible().toString()] = chat
             }
         })
+        // headline（公告）和 error（错误回执）不经过 ChatManager，但也是服务器/联系人真发来的
+        // 消息；不挂这个监听，它们会被 Smack 直接丢掉。只接这两类，避免和单聊重复入库。
+        c.addAsyncStanzaListener({ stanza ->
+            val m = stanza as? Message ?: return@addAsyncStanzaListener
+            if (m.type != Message.Type.headline && m.type != Message.Type.error) return@addAsyncStanzaListener
+            val body = m.body
+            if (body.isNullOrEmpty()) return@addAsyncStanzaListener
+            val peer = directoryOf(m.from)
+            if (peer != null) handleAnyMessage(m, peer, false)
+        }, org.jivesoftware.smack.filter.StanzaTypeFilter(Message::class.java))
 
         // 回执
         val rm = DeliveryReceiptManager.getInstanceFor(c)
