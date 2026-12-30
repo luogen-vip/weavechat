@@ -93,6 +93,17 @@ class ThreadActivity : Activity(), Core.Listener {
             if (refreshAtBottom) markRead()
         }
     }
+    /** 顶栏资料单独合并刷新，不要每条新消息都同步读一次数据库。 */
+    private val headerRunnable = Runnable {
+        if (isFinishing || !::session.isInitialized) return@Runnable
+        val fresh = core.db.session(account.id, session.peerId) ?: return@Runnable
+        session.name = fresh.name
+        session.avatar = fresh.avatar
+        session.kind = fresh.kind
+        session.extra = fresh.extra
+        session.presence = fresh.presence
+        updateHeader()
+    }
 
     override fun onCreate(b: Bundle?) {
         val t0 = android.os.SystemClock.uptimeMillis()
@@ -1649,15 +1660,8 @@ class ThreadActivity : Activity(), Core.Listener {
             refreshAtBottom = atBottom()
             refreshHandler.removeCallbacks(refreshRunnable)
             refreshHandler.postDelayed(refreshRunnable, 100)
-            val fresh = core.db.session(account.id, session.peerId)
-            if (fresh != null) {
-                session.name = fresh.name
-                session.avatar = fresh.avatar
-                session.kind = fresh.kind
-                session.extra = fresh.extra
-                session.presence = fresh.presence
-                updateHeader()
-            }
+            refreshHandler.removeCallbacks(headerRunnable)
+            refreshHandler.postDelayed(headerRunnable, 120)
         }
     }
 

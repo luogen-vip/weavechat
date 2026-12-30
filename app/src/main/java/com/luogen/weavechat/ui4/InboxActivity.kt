@@ -70,6 +70,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     private val refreshRunnable = Runnable {
         if (!isFinishing) refreshList()
     }
+    private val searchRunnable = Runnable {
+        if (!isFinishing) refreshList()
+    }
 
     override fun onCreate(b: Bundle?) {
         val t0 = android.os.SystemClock.uptimeMillis()
@@ -291,7 +294,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
             override fun afterTextChanged(e: Editable?) {
                 filter = e?.toString()?.trim()?.lowercase() ?: ""
-                refreshList()
+                // 连续输入时不要每敲一个字就查一次库、整表刷新一次。
+                listHandler.removeCallbacks(searchRunnable)
+                listHandler.postDelayed(searchRunnable, 180)
             }
         })
         return searchBar
