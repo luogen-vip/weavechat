@@ -29,6 +29,7 @@ class VerifyActivity : Activity() {
     private var openFlow: String? = null
     private var decimals: List<Int> = ArrayList()
     @Volatile private var alive = true
+    private var polling = false
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -103,17 +104,29 @@ class VerifyActivity : Activity() {
     }
 
     private fun tick() {
-        if (!alive) return
+        // 页面按钮也会触发刷新；没有这个开关每点一次就多一条永不停止的轮询线程。
+        if (!alive || polling) return
+        polling = true
         Thread({
-            val got = backend.verificationRequests()
-            val dec = openFlow?.let { backend.sasDecimals(it) } ?: ArrayList()
-            ui.post {
-                if (!alive) return@post
-                rows.clear()
-                rows.addAll(got)
-                decimals = dec
-                render()
-                ui.postDelayed({ tick() }, 1500)
+            try {
+                val got = backend.verificationRequests()
+                val dec = openFlow?.let { backend.sasDecimals(it) } ?: ArrayList()
+                ui.post {
+                    polling = false
+                    if (!alive) return@post
+                    rows.clear()
+                    rows.addAll(got)
+                    decimals = dec
+                    render()
+                    ui.postDelayed({ tick() }, 1500)
+                }
+            } catch (e: Exception) {
+                ui.post {
+                    polling = false
+                    if (!alive) return@post
+                    Ui.notice(this, "验证状态刷新失败：" + (e.message ?: "网络错误"))
+                    ui.postDelayed({ tick() }, 2500)
+                }
             }
         }, "verify-poll").start()
     }
@@ -167,17 +180,27 @@ class VerifyActivity : Activity() {
                     val act = Ui.row(this)
                     act.addView(btn("三个数字一致", Theme.ACCENT) {
                         Thread {
-                            backend.confirmSas(flow)
-                            ui.post {
-                                Ui.notice(this, "已确认，正在完成验证…")
-                                openFlow = null
-                                decimals = ArrayList()
-                                tick()
+                            try {
+                                backend.confirmSas(flow)
+                                ui.post {
+                                    Ui.notice(this, "已确认，正在完成验证…")
+                                    openFlow = null
+                                    decimals = ArrayList()
+                                    tick()
+                                }
+                            } catch (e: Exception) {
+                                ui.post { Ui.notice(this, "确认失败：" + (e.message ?: "网络错误")) }
                             }
                         }.start()
                     }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                     val no = btn("不一致 / 取消", Theme.DANGER) {
-                        Thread { backend.cancelVerification(flow) }.start()
+                        Thread {
+                            try {
+                                backend.cancelVerification(flow)
+                            } catch (e: Exception) {
+                                ui.post { Ui.notice(this, "取消失败：" + (e.message ?: "网络错误")) }
+                            }
+                        }.start()
                         openFlow = null
                         decimals = ArrayList()
                         tick()
@@ -191,7 +214,13 @@ class VerifyActivity : Activity() {
                     wait.setPadding(0, Ui.dp(this, 4f), 0, Ui.dp(this, 8f))
                     card.addView(wait)
                     card.addView(btn("取消这次验证", Theme.DANGER) {
-                        Thread { backend.cancelVerification(flow) }.start()
+                        Thread {
+                            try {
+                                backend.cancelVerification(flow)
+                            } catch (e: Exception) {
+                                ui.post { Ui.notice(this, "取消失败：" + (e.message ?: "网络错误")) }
+                            }
+                        }.start()
                         openFlow = null
                         tick()
                     })
@@ -205,10 +234,18 @@ class VerifyActivity : Activity() {
                     openFlow = flow
                     decimals = ArrayList()
                     Thread {
-                        val d = backend.acceptVerification(flow)
-                        ui.post {
-                            decimals = d ?: ArrayList()
-                            render()
+                        try {
+                            val d = backend.acceptVerification(flow)
+                            ui.post {
+                                decimals = d ?: ArrayList()
+                                render()
+                            }
+                        } catch (e: Exception) {
+                            ui.post {
+                                openFlow = null
+                                Ui.notice(this, "接受验证失败：" + (e.message ?: "网络错误"))
+                                tick()
+                            }
                         }
                     }.start()
                 }

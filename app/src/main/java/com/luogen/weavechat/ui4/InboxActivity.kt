@@ -490,6 +490,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                         }
 
                         override fun onErr(message: String) {
+                            // 离线/超时不能永久拉黑这个会话，联网后要允许重试。
+                            avatarTried.remove(s.peerId)
                         }
                     })
                 }
@@ -555,8 +557,14 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             Ui.notice(this, "地址已复制")
         }
         sh.danger(Glyph.TRASH, "删除会话") {
-            core.db.deleteSession(account.id, s.peerId)
-            refreshList()
+            val c = Sheet.of(this).title("删除会话")
+            c.note("会删除这台手机上的全部本地消息，服务器和对方那边的记录不受影响。")
+            c.danger(Glyph.TRASH, "删除") {
+                core.db.deleteSession(account.id, s.peerId)
+                refreshList()
+                Ui.notice(this, "会话已删除")
+            }
+            c.cancelRow().show()
         }
         sh.cancelRow().show()
     }
@@ -697,6 +705,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             .danger(Glyph.EXIT, "退出 " + account.shortName()) {
                 core.logout(account)
                 core.accounts.remove(account.id)
+                core.syncLinkService()
                 applyAccount(core.accounts.current())
             }
             .cancelRow().show()
@@ -724,8 +733,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
     override fun onConnectionChanged(accountId: String?, state: Int, detail: String?) {
         if (::account.isInitialized && account.id == accountId) {
+            if (state == Core.ST_ONLINE) avatarTried.clear()
             runOnUiThread {
-                if (!isFinishing) refreshHeader()
+                if (!isFinishing) {
+                    refreshHeader()
+                    if (state == Core.ST_ONLINE) refreshList()
+                }
             }
         }
     }

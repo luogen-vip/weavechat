@@ -182,7 +182,9 @@ class SsoActivity : Activity() {
                             code = param(query, "code")
                             err = param(query, "error_description")
                             if (err == null) err = param(query, "error")
-                            if (state != null && gotState != null && state != gotState) {
+                            // 必须严格相等。回调里没有 state（gotState == null）时
+                            // 不能放行，否则别人构造一个带 code 的回调就能塞进来。
+                            if (state == null || gotState != state) {
                                 reply(s, "授权失败", "state 不匹配，请重新发起。")
                                 throw Exception("授权 state 不匹配，出于安全已中止")
                             }
@@ -317,11 +319,18 @@ class SsoActivity : Activity() {
             return null
         }
 
+        private fun esc(v: String): String {
+            return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;")
+        }
+
         private fun reply(s: Socket, title: String, body: String) {
             try {
+                val t = esc(title)
+                val b = esc(body)
                 val html = "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>" +
-                    "<title>$title</title><body style='font-family:sans-serif;padding:32px;line-height:1.7'>" +
-                    "<h2>$title</h2><p>$body</p></body>"
+                    "<title>$t</title><body style='font-family:sans-serif;padding:32px;line-height:1.7'>" +
+                    "<h2>$t</h2><p>$b</p></body>"
                 val bytes = html.toByteArray(charset("UTF-8"))
                 val out: OutputStream = s.getOutputStream()
                 out.write(

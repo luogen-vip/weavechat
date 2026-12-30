@@ -20,6 +20,7 @@ import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.util.Err
 import com.luogen.weavechat.util.ImageCache
 import java.util.ArrayList
+import java.util.HashSet
 
 /** 发现：搜人私聊，或搜公开房间加入。 */
 class DiscoverPane(
@@ -42,6 +43,8 @@ class DiscoverPane(
     private val results: LinearLayout
     private val status: TextView
     private var mode = 0
+    /** 正在加入的房间，防止连点发两次 join。 */
+    private val joining = HashSet<String>()
     private var searching = false
     private var searchSeq = 0
     private var lastRooms: List<RoomInfo> = ArrayList()
@@ -318,9 +321,12 @@ class DiscoverPane(
         lastRoomQuery = query
         results.removeAllViews()
         if (list == null || list.isEmpty()) {
-            status.text = "没搜到公开房间。也可以直接输入房间地址加入。"
             if (query.startsWith("#") || query.startsWith("!")) {
-                addJoin(query, query, "按地址加入")
+                // 这是“目录里没这个房间”，不是“这个房间不存在”；按地址仍然可以尝试加入。
+                status.text = "公开目录里没有这个房间，但可以按地址直接尝试加入。"
+                addJoin(query, query, "按地址直接加入")
+            } else {
+                status.text = "没搜到公开房间。也可以直接输入房间地址加入。"
             }
             return
         }
@@ -343,11 +349,22 @@ class DiscoverPane(
     }
 
     private fun join(r: RoomInfo) {
+        if (!joining.add(r.id)) return
+        if (r.joined) {
+            // 已经加入过的房间直接打开，不要再走一次 join，也不要把状态改成“正在加入”。
+            val s = core.ensureSession(account.id, r.id, if (r.name.isEmpty()) r.id else r.name, "group")
+            s.joined = true
+            core.db.upsertSession(s)
+            joining.remove(r.id)
+            host.openPeer(r.id, s.name, "group")
+            return
+        }
         status.text = "正在进入 " + (if (r.name.isEmpty()) r.id else r.name) + "…"
         val backend: ChatBackend
         try {
             backend = core.ensureBackend(account)
         } catch (e: RuntimeException) {
+            joining.remove(r.id)
             status.text = "还没连上：" + e.message
             return
         }
@@ -361,7 +378,9 @@ class DiscoverPane(
                 s.joined = true
                 core.db.upsertSession(s)
                 post {
+                    joining.remove(r.id)
                     r.joined = true
+                    for (x in lastRooms) if (x.id == r.id) x.joined = true
                     searchSeq++
                     renderRooms(lastRooms, lastRoomQuery)
                     status.text = "已加入 " + (if (r.name.isEmpty()) r.id else r.name) + "，正在打开…"
@@ -370,7 +389,10 @@ class DiscoverPane(
             }
 
             override fun onErr(message: String) {
-                post { status.text = "进不去：$message" }
+                post {
+                    joining.remove(r.id)
+                    status.text = "进不去：$message"
+                }
             }
         })
     }

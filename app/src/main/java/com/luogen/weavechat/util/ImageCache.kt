@@ -61,7 +61,8 @@ class ImageCache private constructor(ctx: Context) {
             var bmp: Bitmap? = null
             try {
                 bmp = decode(accountId, url)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                // OutOfMemoryError 不是 Exception；不接住会让整个图片线程池直接挂掉。
             }
             val result = bmp
             if (result != null) cache.put(url, result)
@@ -74,28 +75,42 @@ class ImageCache private constructor(ctx: Context) {
 
     @Throws(Exception::class)
     private fun decode(accountId: String, url: String): Bitmap? {
+        val bounds = BitmapFactory.Options()
+        bounds.inJustDecodeBounds = true
+        open(accountId, url)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        // 先算采样率再解码，别把整张原图读进内存再缩——大图会直接 OOM。
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+        val o = BitmapFactory.Options()
+        o.inSampleSize = sample
+        o.inPreferredConfig = Bitmap.Config.ARGB_8888
+        var bmp = open(accountId, url)?.use { input ->
+            BitmapFactory.decodeStream(input, null, o)
+        } ?: return null
+        if (maxOf(bmp.width, bmp.height) > 2048) {
+            val scale = 2048f / maxOf(bmp.width, bmp.height)
+            val small = Bitmap.createScaledBitmap(
+                bmp,
+                Math.round(bmp.width * scale),
+                Math.round(bmp.height * scale),
+                true
+            )
+            if (small !== bmp) bmp.recycle()
+            bmp = small
+        }
+        return bmp
+    }
+
+    private fun open(accountId: String, url: String): InputStream? {
         if (url.startsWith("content:") || url.startsWith("file:")) {
-            app.contentResolver.openInputStream(Uri.parse(url)).use { input ->
-                return if (input == null) null else BitmapFactory.decodeStream(input)
-            }
+            return app.contentResolver.openInputStream(Uri.parse(url))
         }
         val b: ChatBackend = Core.get(app).backend(accountId) ?: return null
-        b.openMedia(url).use { input ->
-            if (input == null) return null
-            val o = BitmapFactory.Options()
-            o.inSampleSize = 1
-            var bmp = BitmapFactory.decodeStream(input, null, o)
-            if (bmp != null && maxOf(bmp.width, bmp.height) > 2048) {
-                val scale = 2048f / maxOf(bmp.width, bmp.height)
-                bmp = Bitmap.createScaledBitmap(
-                    bmp,
-                    Math.round(bmp.width * scale),
-                    Math.round(bmp.height * scale),
-                    true
-                )
-            }
-            return bmp
-        }
+        return b.openMedia(url)
     }
 
     companion object {

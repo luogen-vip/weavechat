@@ -32,10 +32,12 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.Collections
 import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -81,15 +83,20 @@ class MatrixBackend(
     private val encryptedRooms: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     /** roomId -> (userId -> [displayName, avatarUrl]) */
-    private val members = HashMap<String, MutableMap<String, Array<String>>>()
-    private val roomNames = HashMap<String, String>()
+    private val members = ConcurrentHashMap<String, MutableMap<String, Array<String>>>()
+    private val roomNames = ConcurrentHashMap<String, String>()
     /** roomId -> 往前翻页的 end token；拿到空 token 表示到底了 */
-    private val historyEnd = HashMap<String, String>()
-    private val roomAvatars = HashMap<String, String>()
-    private val roomTopics = HashMap<String, String>()
-    private val eventTs: MutableMap<String, Long> = object : LinkedHashMap<String, Long>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 600
-    }
+    private val historyEnd = ConcurrentHashMap<String, String>()
+    private val historyDone = Collections.synchronizedSet(HashSet<String>())
+    private val historyLoading = Collections.synchronizedSet(HashSet<String>())
+    private val gapLoading = Collections.synchronizedSet(HashSet<String>())
+    private val roomAvatars = ConcurrentHashMap<String, String>()
+    private val roomTopics = ConcurrentHashMap<String, String>()
+    private val eventTs: MutableMap<String, Long> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Long>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 600
+        }
+    )
 
     init {
         since = if (acc.extra.startsWith("since:")) acc.extra.substring(6) else ""
@@ -130,6 +137,7 @@ class MatrixBackend(
             } catch (_: Exception) {
             }
         }
+        io.shutdown()
         core.setState(acc.id, Core.ST_OFFLINE, "已退出登录")
     }
 
@@ -177,15 +185,24 @@ class MatrixBackend(
                     cryptoError = ce.message ?: ce.toString()
                 }
                 val nb = json.optString("next_batch", "")
+                val initialSync = since.isEmpty()
+                try {
+                    handleSync(json, initialSync)
+                } catch (he: Exception) {
+                    // 处理失败绝不能推进 since：否则这批消息永远补不回来。
+                    // 保持原游标重试，服务器会把同一批再发一次。
+                    core.toast("同步中有数据没处理成功，正在重试：" + msg(he))
+                    if (!running) break
+                    try {
+                        Thread.sleep(600)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
                 if (nb.isNotEmpty() && nb != since) {
                     since = nb
                     saveSince(nb)
-                }
-                try {
-                    handleSync(json)
-                } catch (he: Exception) {
-                    // 单个房间/单条事件解析失败，不能把整条连接判死
-                    core.toast("同步中有数据没处理成功：" + msg(he))
                 }
             } catch (e: Exception) {
                 if (!running) break
@@ -225,7 +242,7 @@ class MatrixBackend(
         core.accounts.save(acc)
     }
 
-    private fun handleSync(json: JSONObject) {
+    private fun handleSync(json: JSONObject, initialSync: Boolean) {
         val rooms = json.optJSONObject("rooms")
         val presence = json.optJSONArray("presence")
         if (presence != null && presence.length() > 0) {
@@ -255,10 +272,7 @@ class MatrixBackend(
         val join = rooms.optJSONObject("join")
         if (join != null) {
             for (roomId in keys(join)) {
-                try {
-                    handleRoom(roomId, join.optJSONObject(roomId))
-                } catch (_: Exception) {
-                }
+                handleRoom(roomId, join.optJSONObject(roomId), initialSync)
             }
         }
         val invite = rooms.optJSONObject("invite")
@@ -293,7 +307,7 @@ class MatrixBackend(
         }
     }
 
-    private fun handleRoom(roomId: String, room: JSONObject?) {
+    private fun handleRoom(roomId: String, room: JSONObject?, initialSync: Boolean = true) {
         if (room == null) return
         val state = room.optJSONObject("state")
         applyStateEvents(roomId, state?.optJSONArray("events"), null)
@@ -324,10 +338,18 @@ class MatrixBackend(
 
         val timeline = room.optJSONObject("timeline")
         val events = timeline?.optJSONArray("events")
-        if (events != null) applyTimeline(roomId, events)
+        if (events != null) {
+            // limited=true 表示这一批和上一批之间被服务器截断了。首次同步不补，
+            // 后续同步必须从 prev_batch 往回补到本地已有的消息，否则中间会静默丢消息。
+            if (!initialSync && timeline.optBoolean("limited")) {
+                val prev = timeline.optString("prev_batch")
+                if (prev.isNotEmpty()) backfillGap(roomId, prev)
+            }
+            applyTimeline(roomId, events)
+        }
 
         val unread = room.optJSONObject("unread_notifications")
-        if (unread != null && unread.optInt("notification_count") > 0 && roomId != core.openPeer) {
+        if (unread != null && unread.optInt("notification_count") > 0 && !core.isOpen(acc.id, roomId)) {
             // 只做提醒，实际未读数由逐条消息累加，避免与本地已读冲突
         }
 
@@ -359,7 +381,10 @@ class MatrixBackend(
                             val ts = eventTs[roomId + "|" + eid]
                             val whenTs = ts ?: System.currentTimeMillis()
                             core.db.addReadReceipt(acc.id, roomId, eid, uid, whenTs)
-                            core.db.markReadByMsgId(acc.id, eid)
+                            // 群聊已读必须按 event_id + user_id 展示所有人；
+                            // markReadByMsgId 只是单聊的兼容字段，群聊写它会把“多人已读”压成一个。
+                            val sess = core.db.session(acc.id, roomId)
+                            if (sess == null || !sess.isGroup()) core.db.markReadByMsgId(acc.id, eid)
                             if (ts != null) core.db.setPeerReadTs(acc.id, roomId, ts)
                             receiptChanged = true
                         }
@@ -383,6 +408,9 @@ class MatrixBackend(
                 "m.room.topic" -> roomTopics[roomId] = content.optString("topic")
                 "m.room.member" -> {
                     val uid = ev.optString("state_key")
+                    // 邀请/精简同步里可能没有 state_key；空 ID 不能当成一个成员，
+                    // 否则房间会被多算一个人，名字和私聊判断都会错。
+                    if (uid.isEmpty()) continue
                     if ("join" == content.optString("membership")) {
                         memberMap(roomId)[uid] = arrayOf(
                             content.optString("displayname", localpart(uid)),
@@ -556,10 +584,6 @@ class MatrixBackend(
                 continue
             }
             if (!isRenderable(type)) continue
-            if (sender == acc.userId) {
-                eventTs[roomId + "|" + eid] = ts
-                continue   // 自己发的消息已本地入库
-            }
             if (core.db.exists(acc.id, eid)) continue
 
             val m = Msg()
@@ -569,7 +593,7 @@ class MatrixBackend(
             m.senderId = sender
             m.senderName = senderName(roomId, sender)
             m.ts = ts
-            m.outgoing = false
+            m.outgoing = sender == acc.userId
             m.state = "ok"
             if (wasEncrypted && clear == null) {
                 m.kind = "notice"
@@ -582,15 +606,25 @@ class MatrixBackend(
             } else {
                 fillFromContent(m, content.optString("msgtype"), content, m.senderName)
             }
+            if (m.outgoing) {
+                // 同一账号在另一台设备/另一个客户端发的消息也要显示。
+                // 如果是本机刚发的回显，则绑定到本地那条记录，不能插成第二条。
+                val local = core.db.findOutgoingEcho(acc.id, roomId, m.body, ts)
+                if (local != null) {
+                    if (local.msgId.isEmpty()) core.db.updateState(acc.id, local.localId, eid, "ok")
+                    eventTs[roomId + "|" + eid] = ts
+                    continue
+                }
+            }
             val display = displayName(roomId)
             val kind = kindOf(roomId)
-            core.onIncoming(acc.id, roomId, m, display, kind, roomId != core.openPeer)
+            core.onIncoming(acc.id, roomId, m, display, kind, !m.outgoing && !core.isOpen(acc.id, roomId))
         }
         core.refreshSessions()
     }
 
     private fun memberMap(roomId: String): MutableMap<String, Array<String>> {
-        return members.getOrPut(roomId) { HashMap() }
+        return members.computeIfAbsent(roomId) { ConcurrentHashMap() }
     }
 
     private fun isPeerUser(s: Session, uid: String): Boolean {
@@ -882,15 +916,19 @@ class MatrixBackend(
     }
 
     override fun loadHistory(s: Session, limit: Int) {
+        historyDone.remove(s.peerId)
         historyEnd.remove(s.peerId)
         fetchHistory(s, limit, null)
     }
 
     override fun loadMoreHistory(s: Session, limit: Int) {
+        // 已经到底就不再重复请求，也不允许同一房间同时发两个翻页请求。
+        if (historyDone.contains(s.peerId)) return
         fetchHistory(s, limit, historyEnd[s.peerId])
     }
 
     private fun fetchHistory(s: Session, limit: Int, from: String?) {
+        if (!historyLoading.add(s.peerId)) return
         io.execute {
             loadRoomMeta(s)
             try {
@@ -898,54 +936,112 @@ class MatrixBackend(
                 if (!from.isNullOrEmpty()) path += "&from=" + enc(from)
                 val r = raw("GET", path, null)
                 val next = r.optString("end", "")
-                if (next.isEmpty() || next == from) historyEnd.remove(s.peerId)
-                else historyEnd[s.peerId] = next
+                if (next.isEmpty() || next == from) historyDone.add(s.peerId) else historyEnd[s.peerId] = next
                 val chunk = r.optJSONArray("chunk") ?: return@execute
+                val redacted = redactionIds(chunk)
                 for (i in chunk.length() - 1 downTo 0) {
-                    val ev = chunk.optJSONObject(i) ?: continue
-                    var et = ev.optString("type")
-                    if (!isRenderable(et)) continue
-                    val eid = ev.optString("event_id")
-                    if (core.db.exists(acc.id, eid)) continue
-                    var c = ev.optJSONObject("content") ?: continue
-                    val wasEnc = "m.room.encrypted" == et
-                    if (wasEnc) {
-                        val clear = crypto?.decrypt(ev, s.peerId)
-                        if (clear != null) {
-                            et = clear.optString("type")
-                            c = clear.optJSONObject("content") ?: continue
-                        } else {
-                            et = ""
-                        }
-                    }
-                    val sender = ev.optString("sender")
-                    val m = Msg()
-                    m.accountId = acc.id
-                    m.peerId = s.peerId
-                    m.msgId = eid
-                    m.senderId = sender
-                    m.senderName = senderName(s.peerId, sender)
-                    m.ts = ev.optLong("origin_server_ts")
-                    m.outgoing = sender == acc.userId
-                    val mt = c.optString("msgtype")
-                    if (wasEnc && "" == et) {
-                        m.kind = "notice"
-                        m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
-                    } else if (et.contains("poll.")) {
-                        fillPoll(m, et, c)
-                    } else if ("m.sticker" == et) {
-                        fillFromContent(m, "m.image", c, m.senderName)
-                        if (m.body.isEmpty()) m.body = "贴纸"
-                    } else {
-                        fillFromContent(m, mt, c, m.senderName)
-                    }
-                    core.db.insert(m)
-                    eventTs[s.peerId + "|" + eid] = m.ts
+                    insertHistoryEvent(s, chunk.optJSONObject(i) ?: continue, redacted)
                 }
+                for (id in redacted) core.db.markRedacted(acc.id, id)
                 core.dispatchMessages(acc.id, s.peerId)
             } catch (_: Exception) {
+            } finally {
+                historyLoading.remove(s.peerId)
             }
         }
+    }
+
+    /** limited 同步缺口：从 prev_batch 往回翻，直到碰到本地已有的消息（最多 10 页）。 */
+    private fun backfillGap(roomId: String, prevBatch: String) {
+        if (!gapLoading.add(roomId)) return
+        try {
+            val s = core.db.session(acc.id, roomId) ?: return
+            var from = prevBatch
+            var pages = 0
+            while (from.isNotEmpty() && pages < 10) {
+                val path = "/_matrix/client/v3/rooms/" + enc(roomId) +
+                    "/messages?dir=b&limit=50&from=" + enc(from)
+                val r = raw("GET", path, null)
+                val chunk = r.optJSONArray("chunk") ?: break
+                val redacted = redactionIds(chunk)
+                var reachedKnown = false
+                for (i in 0 until chunk.length()) {
+                    val ev = chunk.optJSONObject(i) ?: continue
+                    val eid = ev.optString("event_id")
+                    if (eid.isNotEmpty() && core.db.exists(acc.id, eid)) {
+                        reachedKnown = true
+                        continue
+                    }
+                    insertHistoryEvent(s, ev, redacted)
+                }
+                for (id in redacted) core.db.markRedacted(acc.id, id)
+                if (reachedKnown) break
+                val next = r.optString("end", "")
+                if (next.isEmpty() || next == from) break
+                from = next
+                pages++
+            }
+            core.dispatchMessages(acc.id, roomId)
+        } catch (e: Exception) {
+            throw IOException("补齐同步缺口失败：" + msg(e), e)
+        } finally {
+            gapLoading.remove(roomId)
+        }
+    }
+
+    private fun redactionIds(chunk: JSONArray): MutableSet<String> {
+        val out = HashSet<String>()
+        for (i in 0 until chunk.length()) {
+            val ev = chunk.optJSONObject(i) ?: continue
+            if ("m.room.redaction" == ev.optString("type")) {
+                val id = ev.optJSONObject("content")?.optString("redacts").orEmpty()
+                if (id.isNotEmpty()) out.add(id)
+            }
+        }
+        return out
+    }
+
+    /** 历史消息入库：不通知、不改会话预览，只补本地记录。 */
+    private fun insertHistoryEvent(s: Session, ev: JSONObject, redacted: Set<String>) {
+        var et = ev.optString("type")
+        val eid = ev.optString("event_id")
+        if (eid.isEmpty() || redacted.contains(eid)) return
+        if (!isRenderable(et)) return
+        if (core.db.exists(acc.id, eid)) return
+        var c = ev.optJSONObject("content") ?: return
+        val wasEnc = "m.room.encrypted" == et
+        if (wasEnc) {
+            val clear = crypto?.decrypt(ev, s.peerId)
+            if (clear != null) {
+                et = clear.optString("type")
+                c = clear.optJSONObject("content") ?: return
+            } else {
+                et = ""
+            }
+        }
+        val sender = ev.optString("sender")
+        val m = Msg()
+        m.accountId = acc.id
+        m.peerId = s.peerId
+        m.msgId = eid
+        m.senderId = sender
+        m.senderName = senderName(s.peerId, sender)
+        m.ts = ev.optLong("origin_server_ts")
+        m.outgoing = sender == acc.userId
+        val mt = c.optString("msgtype")
+        if (wasEnc && "" == et) {
+            m.kind = "notice"
+            m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
+        } else if (et.contains("poll.")) {
+            fillPoll(m, et, c)
+        } else if ("m.sticker" == et) {
+            fillFromContent(m, "m.image", c, m.senderName)
+            if (m.body.isEmpty()) m.body = "贴纸"
+        } else {
+            fillFromContent(m, mt, c, m.senderName)
+        }
+        core.db.insert(m)
+        eventTs[s.peerId + "|" + eid] = m.ts
     }
 
     /** 打开房间时补一次状态：名字、头像、成员、是否加密。懒加载成员时 sync 里可能没有这些。 */
@@ -1111,7 +1207,7 @@ class MatrixBackend(
         cb.onOk("")
     }
 
-    override fun acceptInvite(roomId: String) {
+    override fun acceptInvite(roomId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
                 raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/join", JSONObject())
@@ -1120,20 +1216,22 @@ class MatrixBackend(
                 s.joined = true
                 core.db.upsertSession(s)
                 core.refreshSessions()
+                cb.onOk(roomId)
             } catch (e: Exception) {
-                core.toast("加入失败：" + msg(e))
+                cb.onErr(msg(e))
             }
         }
     }
 
-    override fun leaveRoom(peerId: String) {
+    override fun leaveRoom(peerId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
                 raw("POST", "/_matrix/client/v3/rooms/" + enc(peerId) + "/leave", JSONObject())
                 core.db.deleteSession(acc.id, peerId)
                 core.refreshSessions()
+                cb.onOk(peerId)
             } catch (e: Exception) {
-                core.toast("退出失败：" + msg(e))
+                cb.onErr(msg(e))
             }
         }
     }
@@ -1265,8 +1363,26 @@ class MatrixBackend(
             resp.close()
             throw IOException("图片下载失败 " + resp.code)
         }
-        val b = resp.body ?: return ByteArrayInputStream(ByteArray(0))
+        val b = resp.body ?: run {
+            resp.close()
+            throw IOException("服务器返回了空内容")
+        }
+        if (b.contentLength() == 0L) {
+            resp.close()
+            throw IOException("服务器返回了空内容")
+        }
         if (key.isEmpty() || iv.isEmpty()) return b.byteStream()
+        // 大附件不能先整体读进 byte[] 再解密，否则几十 MB 的文件会直接 OOM。
+        // 超过 8 MB 改成流式 AES-CTR；这种情况不再做整文件 SHA 校验。
+        if (b.contentLength() > 8L * 1024 * 1024) {
+            val c = Cipher.getInstance("AES/CTR/NoPadding")
+            c.init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(b64d(key), "AES"),
+                IvParameterSpec(b64d(iv))
+            )
+            return CipherInputStream(b.byteStream(), c)
+        }
         try {
             val cipher = b.bytes()
             val plain = aesCtr(cipher, b64d(key), b64d(iv))

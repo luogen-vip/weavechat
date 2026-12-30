@@ -19,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.CryptoBox
 import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.AuthDiscovery
 import com.luogen.weavechat.proto.AuthInfo
@@ -253,7 +254,11 @@ class SignInActivity : Activity() {
         page.addView(Ui.spacer(this, 26f))
         val foot = Ui.text(
             this,
-            "账号密码只存在本机，用 Android Keystore 加密；清后台、重启后会自动恢复登录。",
+            if (CryptoBox.available()) {
+                "账号密码只存在本机，用 Android Keystore 加密；清后台、重启后会自动恢复登录。"
+            } else {
+                "账号密码只存在本机应用私有存储；当前设备没有可用的 Keystore，无法加密保存。"
+            },
             11f, Theme.alpha(Theme.SUB, 0.9f)
         )
         foot.setLineSpacing(Ui.dp(this, 4f).toFloat(), 1f)

@@ -308,6 +308,7 @@ class ProfilePane(
             .danger(Glyph.EXIT, "确定退出") {
                 core.logout(a)
                 core.accounts.remove(a.id)
+                core.syncLinkService()
                 host.onLoggedOut()
             }.cancelRow().show()
     }
@@ -371,13 +372,16 @@ class ProfilePane(
             }
             core.ensureBackend(account).updateProfile(n, null, object : ChatBackend.Callback<String> {
                 override fun onOk(value: String) {
-                    account.displayName = n
-                    core.accounts.save(account)
-                    host.recreateAll()
+                    // updateProfile 的回调在网络线程，直接改 UI / recreate 会崩或闪。
+                    act.runOnUiThread {
+                        account.displayName = n
+                        core.accounts.save(account)
+                        host.recreateAll()
+                    }
                 }
 
                 override fun onErr(message: String) {
-                    Ui.notice(act, "改名失败：$message")
+                    act.runOnUiThread { Ui.notice(act, "改名失败：$message") }
                 }
             })
         }

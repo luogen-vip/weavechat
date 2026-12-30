@@ -44,6 +44,7 @@ class Core private constructor(private val app: Context) {
     @JvmField
     @Volatile
     var openPeer: String? = null      // 当前正在看的会话（用于免打扰判断）
+    var openAccount: String? = null   // 当前打开会话所属账号，避免另一个账号的同名会话被误判为“正在看”
 
     private var lastNotifyTs = 0L
 
@@ -89,6 +90,17 @@ class Core private constructor(private val app: Context) {
                 b.logout()
             } catch (_: Exception) {
             }
+        }
+        states.remove(a.id)
+    }
+
+    /** 退出最后一个账号后停掉常驻服务，别让通知栏一直挂着“保持连接”。 */
+    fun syncLinkService() {
+        try {
+            val any = accounts.accounts().any { it.autoConnect }
+            val i = android.content.Intent(app, com.luogen.weavechat.service.LinkService::class.java)
+            if (!any) app.stopService(i)
+        } catch (_: Exception) {
         }
     }
 
@@ -228,9 +240,12 @@ class Core private constructor(private val app: Context) {
         db.touchSession(accountId, peerId, preview, m.ts, unread)
         for (l in listeners) l.onMessagesChanged(accountId, peerId)
         for (l in listeners) l.onSessionsChanged()
-        if (unread && peerId != openPeer) notifyMessage(accountId, s, m, preview)
+        if (unread && !isOpen(accountId, peerId)) notifyMessage(accountId, s, m, preview)
         return m
     }
+
+    fun isOpen(accountId: String, peerId: String): Boolean =
+        accountId == openAccount && peerId == openPeer
 
     fun refreshSessions() {
         for (l in listeners) l.onSessionsChanged()

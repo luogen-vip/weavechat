@@ -23,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "2.2.0"
+        versionCode = 17
+        versionName = "2.2.1"
         resConfigs("zh", "en")
     }
 
@@ -57,7 +57,11 @@ android {
     packaging {
         jniLibs {
             // 只带手机常见的两种 ABI，去掉 x86/x86_64 模拟器库，避免 APK 无谓变大
-            excludes += setOf("lib/x86/**", "lib/x86_64/**")
+            excludes += setOf(
+                "lib/x86/**", "lib/x86_64/**",
+                "lib/mips/**", "lib/mips64/**",
+                "lib/armeabi/**"
+            )
         }
         resources {
             excludes += setOf(

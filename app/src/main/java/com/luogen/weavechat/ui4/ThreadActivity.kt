@@ -76,6 +76,11 @@ class ThreadActivity : Activity(), Core.Listener {
     /** 私聊详情里显示对方地址，而不是 Matrix 房间 ID */
     private var peerAddress = ""
     private var refreshAtBottom = true
+    /** 旋转恢复草稿时不要误发一次“正在输入”。 */
+    private var restoringDraft = false
+    /** 上滑加载更早消息前列表有多少条，用来判断是否真的加载到了。 */
+    private var historyRequestCount = 0
+    private var lastConnState = -1
     private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val refreshRunnable = Runnable {
         if (!isFinishing) {
@@ -127,8 +132,26 @@ class ThreadActivity : Activity(), Core.Listener {
         Perf.mark("会话.建视图", android.os.SystemClock.uptimeMillis() - t0)
         core.addListener(this)
         core.openPeer = session.peerId
+        core.openAccount = account.id
+        lastConnState = core.stateOf(account.id)
         loadMemberAvatars()
         reload(true)
+        if (b != null) {
+            restoringDraft = true
+            input.setText(b.getString("draft", ""))
+            input.setSelection(input.text.length)
+            restoringDraft = false
+            if (b.getBoolean("has_reply", false)) {
+                val rm = Msg()
+                rm.msgId = b.getString("reply_to", "")
+                rm.senderId = b.getString("reply_sender_id", "")
+                rm.senderName = b.getString("reply_sender", "")
+                rm.body = b.getString("reply_body", "")
+                rm.kind = b.getString("reply_kind", "text")
+                rm.mediaUrl = b.getString("reply_media", "")
+                startReply(rm, false)
+            }
+        }
         Perf.mark("会话.消息", android.os.SystemClock.uptimeMillis() - t0)
         if (backend.isConnected()) {
             backend.loadHistory(session, 40)
@@ -231,8 +254,22 @@ class ThreadActivity : Activity(), Core.Listener {
             val t = Ui.text(this, "这是别人拉你进的群，加入后才能收发消息", 12f, Theme.INK)
             invite.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val j = Ui.pill(this, "加入", true) {
-                backend.acceptInvite(session.peerId)
-                session.joined = true
+                backend.acceptInvite(session.peerId, object : ChatBackend.Callback<String> {
+                    override fun onOk(value: String) {
+                        runOnUiThread {
+                            session.joined = true
+                            invite.visibility = View.GONE
+                            Ui.notice(this@ThreadActivity, "已加入这个群")
+                            reload(true)
+                        }
+                    }
+
+                    override fun onErr(message: String) {
+                        runOnUiThread {
+                            Ui.notice(this@ThreadActivity, "加入失败：" + Err.friendly(message))
+                        }
+                    }
+                })
             }
             invite.addView(j)
             val ilp = LinearLayout.LayoutParams(
@@ -283,13 +320,17 @@ class ThreadActivity : Activity(), Core.Listener {
                 jump.visibility = if (atBottom()) View.GONE else View.VISIBLE
                 if (lm.findFirstVisibleItemPosition() <= 1 && adapter.itemCount > 6 && !loadingMore) {
                     loadingMore = true
+                    historyRequestCount = adapter.itemCount
                     if (localLimit < 2000) localLimit = minOf(2000, localLimit + 80)
                     moreTip?.visibility = View.VISIBLE
                     backend.loadMoreHistory(session, 80)
+                    // 只做超时兜底；真正加载到了会在 reload() 里立刻收起提示。
                     list.postDelayed({
-                        loadingMore = false
-                        moreTip?.visibility = View.GONE
-                    }, 1600)
+                        if (loadingMore) {
+                            loadingMore = false
+                            moreTip?.visibility = View.GONE
+                        }
+                    }, 8000)
                 }
             }
         })
@@ -363,7 +404,7 @@ class ThreadActivity : Activity(), Core.Listener {
         return bar
     }
 
-    private fun startReply(m: Msg?) {
+    private fun startReply(m: Msg?, focus: Boolean = true) {
         if (m == null) return
         replyTarget = m
         val rb = replyBar ?: return
@@ -372,7 +413,7 @@ class ThreadActivity : Activity(), Core.Listener {
         replyWho?.text = "回复 $who"
         replyText?.text = previewOf(m)
         rb.visibility = View.VISIBLE
-        input.requestFocus()
+        if (focus) input.requestFocus()
     }
 
     private fun clearReply() {
@@ -440,11 +481,19 @@ class ThreadActivity : Activity(), Core.Listener {
             }
 
             override fun afterTextChanged(e: Editable?) {
-                if (!core.accounts.sendTyping()) return
+                if (restoringDraft || !core.accounts.sendTyping()) return
                 val now = System.currentTimeMillis()
+                if (e.isNullOrEmpty()) {
+                    // 清空输入框要立刻发 active，不能等对方自己超时。
+                    if (lastTyping != 0L) {
+                        lastTyping = 0
+                        backend.sendTyping(session.peerId, false)
+                    }
+                    return
+                }
                 if (now - lastTyping > 4000) {
                     lastTyping = now
-                    backend.sendTyping(session.peerId, (e?.length ?: 0) > 0)
+                    backend.sendTyping(session.peerId, true)
                 }
             }
         })
@@ -570,22 +619,37 @@ class ThreadActivity : Activity(), Core.Listener {
             val fv = lm?.findViewByPosition(first)
             if (fv != null) offset = fv.top - list.paddingTop
         }
+        // 用消息自己的稳定 ID 做锚点。之前用“第几个 item”，
+        // 上面补进更早的消息后索引整体后移，列表就会跳一条甚至跳很远。
+        val anchorKey = if (first >= 0) adapter.data.getOrNull(first)?.let { keyOf(it) } else null
         readers.clear()
         readers.putAll(core.db.readersForPeer(account.id, session.peerId))
         val all = core.db.messages(account.id, session.peerId, localLimit)
         adapter.set(all)
         if (toBottom && all.isNotEmpty()) {
             list.scrollToPosition(all.size - 1)
-        } else if (first >= 0 && first < all.size) {
-            // 上滑加载更早消息时，把原来那条消息钉在原位，别每次刷新都跳回底部
-            lm?.scrollToPositionWithOffset(first, offset)
+        } else if (anchorKey != null) {
+            val idx = all.indexOfFirst { keyOf(it) == anchorKey }
+            if (idx >= 0) lm?.scrollToPositionWithOffset(idx, offset)
+        }
+        if (loadingMore && all.size > historyRequestCount) {
+            loadingMore = false
+            moreTip?.visibility = View.GONE
         }
         Perf.mark("消息刷新", android.os.SystemClock.uptimeMillis() - t0)
+    }
+
+    private fun keyOf(m: Msg): String {
+        if (m.id != 0L) return "id:" + m.id
+        if (m.msgId.isNotEmpty()) return "m:" + m.msgId
+        return "l:" + m.localId + ":" + m.ts
     }
 
     private fun send() {
         val t = input.text.toString().trim()
         if (t.isEmpty()) return
+        backend.sendTyping(session.peerId, false)
+        lastTyping = 0
         input.setText("")
         val target = replyTarget
         if (target != null) {
@@ -717,14 +781,35 @@ class ThreadActivity : Activity(), Core.Listener {
             d.cancelRow().show()
         }
         s.item(Glyph.TRASH, "清掉本机记录", Theme.INK) {
-            for (m in ArrayList(adapter.data)) core.db.deleteMessage(account.id, m.id)
-            reload(false)
+            val c = Sheet.of(this).title("清掉本机记录")
+            c.note("会删除这个会话在这台手机上的全部消息记录，服务器和对方那边的消息不受影响。删除后不能恢复。")
+            c.danger(Glyph.TRASH, "全部清掉") {
+                core.db.deleteMessages(account.id, session.peerId)
+                reload(false)
+                Ui.notice(this, "本机记录已清空")
+            }
+            c.cancelRow().show()
         }
         if (session.isGroup()) {
             s.danger(Glyph.EXIT, "退出这个群") {
-                backend.leaveRoom(session.peerId)
-                core.db.deleteSession(account.id, session.peerId)
-                finish()
+                val c = Sheet.of(this).title("退出这个群")
+                c.note("退出后会从会话列表移除，服务器上的群和聊天记录不会被删除。")
+                c.danger(Glyph.EXIT, "确定退出") {
+                    backend.leaveRoom(session.peerId, object : ChatBackend.Callback<String> {
+                        override fun onOk(value: String) {
+                            runOnUiThread {
+                                core.db.deleteSession(account.id, session.peerId)
+                                Ui.notice(this@ThreadActivity, "已退出这个群")
+                                finish()
+                            }
+                        }
+
+                        override fun onErr(message: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, "退出失败：" + Err.friendly(message)) }
+                        }
+                    })
+                }
+                c.cancelRow().show()
             }
         }
         s.cancelRow().show()
@@ -1005,11 +1090,14 @@ class ThreadActivity : Activity(), Core.Listener {
             d.cancelRow().show()
         }
         s.danger(Glyph.TRASH, "从本机删除这条记录") {
-            core.db.deleteMessage(account.id, m.id)
-            Sheet.of(this).title("已删除")
-                .note("只删掉这台手机上的记录，服务器上的消息还在。")
-                .cancelRow().show()
-            reload(false)
+            val c = Sheet.of(this).title("删除这条记录")
+            c.note("只删除这台手机上的这一条消息，服务器和对方仍然看得到。")
+            c.danger(Glyph.TRASH, "删除") {
+                core.db.deleteMessage(account.id, m.id)
+                reload(false)
+                Ui.notice(this, "已删除这条记录")
+            }
+            c.cancelRow().show()
         }
         s.cancelRow().show()
     }
@@ -1326,6 +1414,8 @@ class ThreadActivity : Activity(), Core.Listener {
             }
 
             val img = "image" == m.kind
+            val msgKey = keyOf(m)
+            image.tag = msgKey
             body.visibility = if (img) View.GONE else View.VISIBLE
             image.visibility = if (img) View.VISIBLE else View.GONE
             val bg = body.background
@@ -1341,7 +1431,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 else {
                     image.setImageBitmap(null)
                     ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
-                        if (bmp != null) image.setImageBitmap(bmp)
+                        // RecyclerView 复用后，晚到的图片不能盖到别的消息上。
+                        if (bmp != null && image.tag == msgKey) image.setImageBitmap(bmp)
                     }
                 }
                 image.setOnClickListener { showImage(m) }
@@ -1497,6 +1588,7 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     override fun onMessagesChanged(accountId: String, peerId: String) {
+        if (!::account.isInitialized || account.id != accountId) return
         if (!::session.isInitialized || session.peerId != peerId) return
         runOnUiThread {
             if (isFinishing) return@runOnUiThread
@@ -1518,12 +1610,23 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     override fun onConnectionChanged(accountId: String?, state: Int, detail: String?) {
+        if (!::account.isInitialized || accountId != account.id) return
+        val was = lastConnState
+        lastConnState = state
         runOnUiThread {
-            if (!isFinishing) updateHeader()
+            if (isFinishing) return@runOnUiThread
+            updateHeader()
+            if (state == Core.ST_ONLINE && was != Core.ST_ONLINE && ::session.isInitialized) {
+                // 断网时打开聊天页，恢复网络后原来只在连接回调里换标题，
+                // 历史消息不会重新拉；这里补一次，断网期间的消息才能出现。
+                backend.loadHistory(session, 40)
+                reload(false)
+            }
         }
     }
 
     override fun onTyping(accountId: String, peerId: String, isTyping: Boolean) {
+        if (!::account.isInitialized || account.id != accountId) return
         if (!::session.isInitialized || session.peerId != peerId) return
         runOnUiThread {
             if (isFinishing) return@runOnUiThread
@@ -1578,12 +1681,31 @@ class ThreadActivity : Activity(), Core.Listener {
         super.onResume()
         if (!::session.isInitialized) return
         core.openPeer = session.peerId
+        core.openAccount = account.id
         markRead()
     }
 
     override fun onPause() {
         super.onPause()
-        if (::core.isInitialized) core.openPeer = null
+        if (::core.isInitialized) {
+            core.openPeer = null
+            core.openAccount = null
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::input.isInitialized) outState.putString("draft", input.text.toString())
+        val r = replyTarget
+        if (r != null) {
+            outState.putBoolean("has_reply", true)
+            outState.putString("reply_to", r.msgId)
+            outState.putString("reply_sender_id", r.senderId)
+            outState.putString("reply_sender", r.senderName)
+            outState.putString("reply_body", r.body)
+            outState.putString("reply_kind", r.kind)
+            outState.putString("reply_media", r.mediaUrl)
+        }
     }
 
     override fun onDestroy() {

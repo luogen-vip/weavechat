@@ -20,6 +20,7 @@ import org.jivesoftware.smack.chat.ChatManagerListener
 import org.jivesoftware.smack.packet.ExtensionElement
 import org.jivesoftware.smack.packet.Message
 import org.jivesoftware.smack.packet.Presence
+import org.jivesoftware.smack.packet.StanzaError
 import org.jivesoftware.smack.packet.StandardExtensionElement
 import org.jivesoftware.smack.roster.Roster
 import org.jivesoftware.smack.roster.RosterEntry
@@ -30,6 +31,7 @@ import org.jivesoftware.smack.tcp.XMPPTCPConnectionConfiguration
 import org.jivesoftware.smackx.carbons.CarbonCopyReceivedListener
 import org.jivesoftware.smackx.carbons.CarbonManager
 import org.jivesoftware.smackx.carbons.packet.CarbonExtension
+import org.jivesoftware.smackx.delay.packet.DelayInformation
 import org.jivesoftware.smackx.disco.ServiceDiscoveryManager
 import org.jivesoftware.smackx.httpfileupload.HttpFileUploadManager
 import org.jivesoftware.smackx.iqregister.AccountManager
@@ -62,10 +64,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Collections
 import java.util.Locale
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /** XMPP 客户端：TCP 长连接 + TLS，支持单聊、MUC 群、回执、输入状态、MAM 历史、用户搜索、HTTP 上传。 */
 class XmppBackend(
@@ -82,23 +86,34 @@ class XmppBackend(
     private var con: AbstractXMPPConnection? = null
     @Volatile
     private var wantConnected = false
+    /** 每次 connect/disconnect 都自增；旧连接循环发现代数变了就自己退出，避免两个连接互相踢。 */
+    @Volatile
+    private var generation = 0
+    @Volatile
     private var connector: Thread? = null
+    private val fallbackSeq = AtomicLong()
     private val known = ConcurrentHashMap<String, Session>()
     private val mucs = ConcurrentHashMap<String, MultiUserChat>()
     private val mucNicks = ConcurrentHashMap<String, String>()
     private val chats = ConcurrentHashMap<String, Chat>()
+    /** 已经给哪个 MultiUserChat 对象挂过监听，防止重复加入时同一条群消息被处理多次。 */
+    private val mucBound = Collections.synchronizedMap(WeakHashMap<MultiUserChat, Boolean>())
 
     override fun connect() {
         if (wantConnected) return
         wantConnected = true
-        connector = Thread({ connectLoop() }, "xmpp-" + acc.host())
+        generation++
+        val gen = generation
+        connector = Thread({ connectLoop(gen) }, "xmpp-" + acc.host())
         connector?.start()
     }
 
     override fun disconnect() {
         wantConnected = false
+        generation++
         connector?.interrupt()
         val c = con
+        con = null
         if (c != null && c.isConnected) {
             try {
                 c.disconnect()
@@ -110,6 +125,7 @@ class XmppBackend(
 
     override fun logout() {
         wantConnected = false
+        generation++
         connector?.interrupt()
         val c = con
         con = null
@@ -124,6 +140,7 @@ class XmppBackend(
         }, "xmpp-logout")
         t.isDaemon = true
         t.start()
+        io.shutdown()
     }
 
     override fun isConnected(): Boolean {
@@ -131,40 +148,63 @@ class XmppBackend(
         return c != null && c.isConnected && c.isAuthenticated
     }
 
-    private fun connectLoop() {
+    private fun connectLoop(gen: Int) {
         var backoff = 1
-        while (wantConnected) {
+        while (wantConnected && gen == generation) {
+            var c: AbstractXMPPConnection? = null
             try {
                 core.setState(acc.id, Core.ST_CONNECTING, "正在连接 " + acc.server + "…")
-                val c = build()
+                c = build()
                 c.addConnectionListener(object : ConnectionListener {
                     override fun connected(connection: XMPPConnection) {
                     }
 
                     override fun authenticated(connection: XMPPConnection, resumed: Boolean) {
-                        core.setState(acc.id, Core.ST_ONLINE, "已连接")
+                        if (gen == generation) core.setState(acc.id, Core.ST_ONLINE, "已连接")
                     }
 
                     override fun connectionClosed() {
-                        core.setState(acc.id, Core.ST_OFFLINE, "连接已关闭")
+                        if (gen == generation) core.setState(acc.id, Core.ST_OFFLINE, "连接已关闭")
                     }
 
                     override fun connectionClosedOnError(e: Exception) {
-                        core.setState(acc.id, Core.ST_CONNECTING, "连接中断，正在重连…")
+                        if (gen == generation) core.setState(acc.id, Core.ST_CONNECTING, "连接中断，正在重连…")
                     }
                 })
                 c.connect()
                 c.login()
+                if (!wantConnected || gen != generation) {
+                    try {
+                        c.disconnect()
+                    } catch (_: Exception) {
+                    }
+                    break
+                }
                 con = c
                 setup(c)
                 backoff = 1
-                while (wantConnected && c.isConnected) {
+                while (wantConnected && gen == generation && c.isConnected) {
                     Thread.sleep(2000)
                 }
             } catch (_: InterruptedException) {
+                try {
+                    c?.disconnect()
+                } catch (_: Exception) {
+                }
                 break
             } catch (e: Exception) {
-                if (!wantConnected) break
+                // 登录失败/密码错误：必须关掉已经建立的连接，否则服务器侧还挂着半个会话；
+                // 认证类错误也不能无限重试，否则界面会一直停在“正在连接”。
+                try {
+                    c?.disconnect()
+                } catch (_: Exception) {
+                }
+                if (!wantConnected || gen != generation) break
+                if (authFailed(e)) {
+                    core.setState(acc.id, Core.ST_ERROR, "登录失败：" + shortMsg(e))
+                    wantConnected = false
+                    break
+                }
                 core.setState(acc.id, Core.ST_CONNECTING, "连接失败：" + shortMsg(e))
                 try {
                     Thread.sleep(minOf(30000, 1000L * backoff))
@@ -174,7 +214,22 @@ class XmppBackend(
                 backoff = minOf(backoff * 2, 30)
             }
         }
-        if (!wantConnected) core.setState(acc.id, Core.ST_OFFLINE, "已断开")
+        if (gen == generation && !wantConnected) {
+            if (core.stateOf(acc.id) != Core.ST_ERROR) core.setState(acc.id, Core.ST_OFFLINE, "已断开")
+        }
+    }
+
+    private fun authFailed(e: Exception): Boolean {
+        var t: Throwable? = e
+        while (t != null) {
+            if (t is org.jivesoftware.smack.XMPPException.XMPPErrorException &&
+                t.stanzaError?.condition == StanzaError.Condition.not_authorized
+            ) return true
+            t = t.cause
+        }
+        val m = (e.message ?: "").lowercase(Locale.US)
+        return m.contains("not-authorized") || m.contains("authentication failed") ||
+            m.contains("invalid password") || m.contains("not authorized")
     }
 
     private fun build(): AbstractXMPPConnection {
@@ -213,6 +268,12 @@ class XmppBackend(
     }
 
     private fun setup(c: AbstractXMPPConnection) {
+        // 新连接不能复用旧连接上的 Chat/MUC 对象：旧 Chat 绑定的是已经断开的 connection，
+        // 重连后从缓存里拿它发消息会直接失败。
+        chats.clear()
+        mucs.clear()
+        mucNicks.clear()
+        mucBound.clear()
         // 花名册
         val roster = Roster.getInstanceFor(c)
         roster.subscriptionMode = Roster.SubscriptionMode.accept_all
@@ -275,7 +336,12 @@ class XmppBackend(
                     wrappingMessage: Message
                 ) {
                     if (carbonCopy == null) return
-                    handleAnyMessage(carbonCopy, directoryOf(carbonCopy.from))
+                    // sent 是“我在别的客户端发出去的”，收件人是 to；
+                    // received 才是别人发给我的，发件人是 from。原来一律用 from，
+                    // 会把自己其他客户端发的消息当成自己发给自己而丢掉。
+                    val outgoing = direction == CarbonExtension.Direction.sent
+                    val peer = if (outgoing) directoryOf(carbonCopy.to) else directoryOf(carbonCopy.from)
+                    handleAnyMessage(carbonCopy, peer, outgoing)
                 }
             })
         } catch (_: Exception) {
@@ -320,7 +386,7 @@ class XmppBackend(
     }
 
     /** 对方发来的消息（包括 carbon 副本）。 */
-    private fun handleAnyMessage(m: Message?, fromBare: String?) {
+    private fun handleAnyMessage(m: Message?, fromBare: String?, outgoing: Boolean = false) {
         if (m == null || fromBare == null) return
         if (m.body == null && m.getExtension(NS_CHATSTATES) == null) return
         val peer = fromBare
@@ -328,7 +394,7 @@ class XmppBackend(
         // 输入状态
         val cs = m.getExtension(NS_CHATSTATES)
         if (cs != null && m.body == null) {
-            core.dispatchTyping(acc.id, peer, "composing" == cs.elementName)
+            if (!outgoing) core.dispatchTyping(acc.id, peer, "composing" == cs.elementName)
             return
         }
 
@@ -336,18 +402,19 @@ class XmppBackend(
         if (DeliveryReceipt.NAMESPACE == (if (m.getExtension(DeliveryReceipt.NAMESPACE) == null) "" else "x")) {
             return
         }
-        if (core.db.exists(acc.id, stanzaId(m))) return
+        val id = stanzaId(m)
+        if (core.db.exists(acc.id, id)) return
 
-        if (peer.equals(acc.userId, ignoreCase = true)) return
+        if (!outgoing && peer.equals(acc.userId, ignoreCase = true)) return
 
         val msg = Msg()
         msg.accountId = acc.id
         msg.peerId = peer
-        msg.msgId = stanzaId(m)
-        msg.senderId = peer
-        msg.senderName = displayFor(peer)
+        msg.msgId = id
+        msg.senderId = if (outgoing) acc.userId else peer
+        msg.senderName = if (outgoing) (acc.displayName.ifEmpty { localpart(acc.userId) }) else displayFor(peer)
         msg.ts = System.currentTimeMillis()
-        msg.outgoing = false
+        msg.outgoing = outgoing
         msg.state = "ok"
         val media = oobUrl(m)
         if (media != null) {
@@ -363,7 +430,7 @@ class XmppBackend(
             msg.body = body
         }
         parseQuote(msg)
-        core.onIncoming(acc.id, peer, msg, displayFor(peer), "dm", peer != core.openPeer)
+        core.onIncoming(acc.id, peer, msg, displayFor(peer), "dm", !outgoing && !core.isOpen(acc.id, peer))
     }
 
     private fun oobUrl(m: Message): String? {
@@ -394,9 +461,10 @@ class XmppBackend(
     }
 
     private fun stanzaId(m: Message): String {
-        var id = m.stanzaId
-        if (id.isNullOrEmpty()) id = "x" + Math.abs(m.hashCode())
-        return id
+        val id = m.stanzaId
+        if (!id.isNullOrEmpty()) return id
+        // 没有 stanza id 时不能用内容 hashCode：同一个人连发两条相同内容会被当成重复丢弃。
+        return "x" + System.currentTimeMillis() + "-" + fallbackSeq.incrementAndGet()
     }
 
     private fun displayFor(bare: String): String {
@@ -502,18 +570,24 @@ class XmppBackend(
     }
 
     override fun sendTyping(peerId: String, typing: Boolean) {
-        if (core.db.session(acc.id, peerId) == null) return
+        val sess = core.db.session(acc.id, peerId) ?: return
         io.execute {
             try {
-                val chat = chatFor(peerId)
                 val m = Message()
-                m.type = Message.Type.chat
                 m.addExtension(
                     StandardExtensionElement.builder(
                         if (typing) "composing" else "active", NS_CHATSTATES
                     ).build()
                 )
-                chat.sendMessage(m)
+                if (sess.isGroup()) {
+                    // 群里的输入状态必须走 MUC 的 groupchat，私聊 Chat 会发到房间 JID 的
+                    // 单聊会话上，房间里的人根本收不到。
+                    m.type = Message.Type.groupchat
+                    joinMuc(peerId, false).sendMessage(m)
+                } else {
+                    m.type = Message.Type.chat
+                    chatFor(peerId).sendMessage(m)
+                }
             } catch (_: Exception) {
             }
         }
@@ -543,7 +617,8 @@ class XmppBackend(
                     else m.from.asEntityBareJidIfPossible().toString()
                     msg.outgoing = msg.senderId.equals(acc.userId, ignoreCase = true)
                     msg.senderName = if (msg.outgoing) acc.shortName() else displayFor(s.peerId)
-                    msg.ts = System.currentTimeMillis()
+                    // MAM 里的历史消息必须用服务器给的送达时间，否则全排到底部并显示“刚刚”。
+                    msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
                     val body = m.body
                     if (isImage(body)) {
                         msg.kind = "image"
@@ -601,6 +676,7 @@ class XmppBackend(
         if (existing != null && existing.isJoined && !force) return existing
         val jid = JidCreate.entityBareFrom(room)
         val muc = MultiUserChatManager.getInstanceFor(con).getMultiUserChat(jid)
+        if (mucBound[muc] == null) {
         muc.addMessageListener { m ->
             if (m.body == null) return@addMessageListener
             val nick = if (m.from == null) "" else m.from.getResourceOrEmpty().toString()
@@ -609,11 +685,12 @@ class XmppBackend(
             if (full.equals(self, ignoreCase = true)) return@addMessageListener
             val myNick = mucNicks[room]
             if (myNick != null && myNick == nick) return@addMessageListener
-            if (core.db.exists(acc.id, stanzaId(m))) return@addMessageListener
+            val sid = stanzaId(m)
+            if (core.db.exists(acc.id, sid)) return@addMessageListener
             val msg = Msg()
             msg.accountId = acc.id
             msg.peerId = room
-            msg.msgId = stanzaId(m)
+            msg.msgId = sid
             // 群消息必须用“具体成员”的 JID 或 room/nick 做 senderId。
             // 不能用房间 bare JID，否则全群消息都会变成同一个发送者，头像/分组/己方判断全会串。
             var senderId = full
@@ -628,13 +705,15 @@ class XmppBackend(
             if (senderId.equals(acc.userId, ignoreCase = true)) return@addMessageListener
             msg.senderId = senderId
             msg.senderName = if (nick.isEmpty()) senderId else nick
-            msg.ts = System.currentTimeMillis()
+            msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
             msg.outgoing = false
             msg.state = "ok"
             msg.kind = "text"
             msg.body = m.body
             parseQuote(msg)
-            core.onIncoming(acc.id, room, msg, roomName(room), "group", room != core.openPeer)
+            core.onIncoming(acc.id, room, msg, roomName(room), "group", !core.isOpen(acc.id, room))
+        }
+        mucBound[muc] = true
         }
         var nick = Resourcepart.from(acc.shortName().replace(Regex("[^\\w\\u4e00-\\u9fa5]"), ""))
         if (nick.length == 0) nick = Resourcepart.from("user" + (Math.random() * 1000).toInt())
@@ -772,26 +851,28 @@ class XmppBackend(
         }
     }
 
-    override fun acceptInvite(roomId: String) {
+    override fun acceptInvite(roomId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
                 joinMuc(roomId, true)
                 core.refreshSessions()
+                cb.onOk(roomId)
             } catch (e: Exception) {
-                core.toast("加入失败：" + shortMsg(e))
+                cb.onErr(shortMsg(e))
             }
         }
     }
 
-    override fun leaveRoom(peerId: String) {
+    override fun leaveRoom(peerId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
                 val muc = mucs.remove(peerId)
                 if (muc != null && muc.isJoined) muc.leave()
                 core.db.deleteSession(acc.id, peerId)
                 core.refreshSessions()
+                cb.onOk(peerId)
             } catch (e: Exception) {
-                core.toast("退出失败：" + shortMsg(e))
+                cb.onErr(shortMsg(e))
             }
         }
     }

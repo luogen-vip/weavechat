@@ -9,7 +9,7 @@ class AccountStore(ctx: Context) {
     private val sp: SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    fun accounts(): MutableList<Account> {
+    fun accounts(): MutableList<Account> = synchronized(LOCK) {
         val list = ArrayList<Account>()
         val raw = sp.getString(K_ACCOUNTS, "[]")
         try {
@@ -19,7 +19,7 @@ class AccountStore(ctx: Context) {
             }
         } catch (_: Exception) {
         }
-        return list
+        list
     }
 
     fun get(id: String): Account? {
@@ -27,20 +27,18 @@ class AccountStore(ctx: Context) {
         return null
     }
 
-    fun save(acc: Account) {
+    fun save(acc: Account) = synchronized(LOCK) {
         val list = accounts()
         var replaced = false
         for (i in list.indices) {
             val old = list[i]
-            if (old.id == acc.id) {
-                list[i] = acc
-                replaced = true
-                break
-            }
-            // 同一个协议、同一个 userId、同一个服务器就是同一个账号。
-            // 再登录一次只能更新令牌，绝不能再加一条“看起来是两个人”的重复账号。
-            if (sameIdentity(old, acc)) {
-                acc.id = old.id
+            if (old.id == acc.id || sameIdentity(old, acc)) {
+                if (sameIdentity(old, acc)) acc.id = old.id
+                // 解密失败时 Account.fromJson 会把 token/password 解成空串。
+                // 这时保存不能拿空串覆盖掉原来还能用的凭证。
+                if (acc.token.isEmpty()) acc.token = old.token
+                if (acc.password.isEmpty()) acc.password = old.password
+                if (acc.refreshToken.isEmpty()) acc.refreshToken = old.refreshToken
                 if (acc.cryptoPass.isEmpty()) acc.cryptoPass = old.cryptoPass
                 if (acc.deviceId.isEmpty()) acc.deviceId = old.deviceId
                 list[i] = acc
@@ -52,7 +50,7 @@ class AccountStore(ctx: Context) {
         write(list)
     }
 
-    fun remove(id: String) {
+    fun remove(id: String) = synchronized(LOCK) {
         val list = accounts()
         list.removeAll { it.id == id }
         write(list)
@@ -111,6 +109,8 @@ class AccountStore(ctx: Context) {
     }
 
     companion object {
+        /** 所有 AccountStore 实例共用一把锁：保存是读-改-写，不能各写各的。 */
+        private val LOCK = Any()
         private const val PREF = "weavechat"
         private const val K_ACCOUNTS = "accounts"
         private const val K_CURRENT = "current_account"

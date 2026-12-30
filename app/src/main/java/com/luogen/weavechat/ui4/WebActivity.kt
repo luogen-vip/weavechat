@@ -158,6 +158,20 @@ class WebActivity : Activity() {
         setContentView(root)
     }
 
+    override fun onDestroy() {
+        if (::web.isInitialized) {
+            try {
+                web.stopLoading()
+                web.loadUrl("about:blank")
+                web.clearHistory()
+                web.removeAllViews()
+                web.destroy()
+            } catch (_: Exception) {
+            }
+        }
+        super.onDestroy()
+    }
+
     /** 地址栏回车 / 点箭头：输入什么就去哪，别让地址栏变成摆设 */
     private fun go() {
         val u = normalize(bar.text.toString())
@@ -196,6 +210,21 @@ class WebActivity : Activity() {
     private fun catchToken(u: String?): Boolean {
         if (handled || TextUtils.isEmpty(u)) return false
         val uri = Uri.parse(u)
+        // 只认当前登录服务器（或它自己的首页）发来的令牌。
+        // 否则随便打开一个带 ?token= 的第三方网页都会被当成登录回调。
+        val host = uri.host?.lowercase() ?: return false
+        val allowed = HashSet<String>()
+        fun addHost(v: String) {
+            if (v.isEmpty()) return
+            try {
+                val h = Uri.parse(if (v.contains("://")) v else "https://" + v).host
+                if (!h.isNullOrEmpty()) allowed.add(h.lowercase())
+            } catch (_: Exception) {
+            }
+        }
+        addHost(server)
+        addHost(home)
+        if (!allowed.contains(host)) return false
         var token = uri.getQueryParameter("loginToken")
         if (token == null) token = uri.getQueryParameter("login_token")
         if (token == null) token = uri.getQueryParameter("token")

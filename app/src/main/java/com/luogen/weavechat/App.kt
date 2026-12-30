@@ -16,8 +16,11 @@ class App : Application() {
         } catch (_: Throwable) {
         }
         try {
-            val i = Intent(this, LinkService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            val has = com.luogen.weavechat.core.Core.get(this).accounts.accounts().any { it.autoConnect }
+            if (has) {
+                val i = Intent(this, LinkService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            }
         } catch (_: Exception) {
         }
     }

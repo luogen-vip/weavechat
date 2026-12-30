@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -60,16 +61,30 @@ object Ui {
         val spans = sp.getSpans(0, sp.length, URLSpan::class.java)
         for (span in spans) {
             val start = sp.getSpanStart(span)
-            val end = sp.getSpanEnd(span)
+            var end = sp.getSpanEnd(span)
             val url = span.url
+            // 裸域名正则会把手后的英文标点一起吞进来，显示/点击都要去掉。
+            val punct = ".,;:!?，。；：！？、"
+            while (end > start && punct.indexOf(sp[end - 1]) >= 0) end--
             sp.removeSpan(span)
             sp.setSpan(object : ClickableSpan() {
                 override fun onClick(widget: View) {
                     try {
-                        val i = Intent(ctx, WebActivity::class.java)
-                        i.putExtra("url", url)
-                        ctx.startActivity(i)
+                        if (url.startsWith("mailto:", ignoreCase = true)) {
+                            val i = Intent(Intent.ACTION_SENDTO, Uri.parse(url))
+                            ctx.startActivity(i)
+                        } else {
+                            val i = Intent(ctx, WebActivity::class.java)
+                            i.putExtra("url", url)
+                            ctx.startActivity(i)
+                        }
                     } catch (_: Exception) {
+                        try {
+                            val i = Intent(ctx, WebActivity::class.java)
+                            i.putExtra("url", url)
+                            ctx.startActivity(i)
+                        } catch (_: Exception) {
+                        }
                     }
                 }
 

@@ -6,9 +6,11 @@ import java.util.Date
 import java.util.Locale
 
 object Fmt {
-    private val HM = SimpleDateFormat("HH:mm", Locale.CHINA)
-    private val MD = SimpleDateFormat("M月d日", Locale.CHINA)
-    private val YMD = SimpleDateFormat("yyyy年M月d日", Locale.CHINA)
+    // SimpleDateFormat 不是线程安全的；同步线程和 UI 线程会同时格式化时间。
+    private val HM = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.CHINA) }
+    private val MD = ThreadLocal.withInitial { SimpleDateFormat("M月d日", Locale.CHINA) }
+    private val YMD = ThreadLocal.withInitial { SimpleDateFormat("yyyy年M月d日", Locale.CHINA) }
+    private val FULL = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA) }
 
     @JvmStatic
     fun listTime(ts: Long): String {
@@ -16,12 +18,12 @@ object Fmt {
         val now = Calendar.getInstance()
         val c = Calendar.getInstance()
         c.timeInMillis = ts
-        if (sameDay(now, c)) return HM.format(Date(ts))
+        if (sameDay(now, c)) return HM.get().format(Date(ts))
         val y = now.clone() as Calendar
         y.add(Calendar.DAY_OF_YEAR, -1)
         if (sameDay(y, c)) return "昨天"
-        if (now.get(Calendar.YEAR) == c.get(Calendar.YEAR)) return MD.format(Date(ts))
-        return YMD.format(Date(ts))
+        if (now.get(Calendar.YEAR) == c.get(Calendar.YEAR)) return MD.get().format(Date(ts))
+        return YMD.get().format(Date(ts))
     }
 
     @JvmStatic
@@ -30,18 +32,17 @@ object Fmt {
         val now = Calendar.getInstance()
         val c = Calendar.getInstance()
         c.timeInMillis = ts
-        val hm = HM.format(Date(ts))
+        val hm = HM.get().format(Date(ts))
         if (sameDay(now, c)) return hm
         val y = now.clone() as Calendar
         y.add(Calendar.DAY_OF_YEAR, -1)
         if (sameDay(y, c)) return "昨天 $hm"
-        if (now.get(Calendar.YEAR) == c.get(Calendar.YEAR)) return MD.format(Date(ts)) + " " + hm
-        return YMD.format(Date(ts)) + " " + hm
+        if (now.get(Calendar.YEAR) == c.get(Calendar.YEAR)) return MD.get().format(Date(ts)) + " " + hm
+        return YMD.get().format(Date(ts)) + " " + hm
     }
 
     @JvmStatic
-    fun fullTime(ts: Long): String =
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(ts))
+    fun fullTime(ts: Long): String = FULL.get().format(Date(ts))
 
     private fun sameDay(a: Calendar, b: Calendar): Boolean =
         a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&

@@ -616,6 +616,57 @@ class Ui4Test {
         assertEquals("\$x", m.replyTo)
     }
 
+    @Test
+    fun deleteUndecryptableKeepsRealLockMessage() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val core = Core.get(ApplicationProvider.getApplicationContext())
+        val peer = h.session!!.peerId
+
+        val notice = Msg()
+        notice.accountId = a.id
+        notice.peerId = peer
+        notice.msgId = "notice-lock"
+        notice.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
+        notice.kind = "notice"
+        notice.ts = System.currentTimeMillis()
+        core.db.insert(notice)
+
+        val real = Msg()
+        real.accountId = a.id
+        real.peerId = peer
+        real.msgId = "real-lock"
+        real.body = "🔒 这是我正常发的一句话"
+        real.kind = "text"
+        real.ts = System.currentTimeMillis() + 1
+        core.db.insert(real)
+
+        core.db.deleteUndecryptable(a.id, peer)
+        val bodies = core.db.messages(a.id, peer, 500).map { it.body }
+        assertFalse(bodies.contains(notice.body))
+        assertTrue(bodies.contains(real.body))
+    }
+
+    @Test
+    fun deleteMessagesKeepsSessionAndReceiptsAreClearedWithSession() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val core = Core.get(ApplicationProvider.getApplicationContext())
+        val peer = h.session!!.peerId
+
+        core.db.addReadReceipt(a.id, peer, "e1", "@anna:matrix.org", System.currentTimeMillis())
+        assertTrue(core.db.readersForPeer(a.id, peer).isNotEmpty())
+
+        core.db.deleteMessages(a.id, peer)
+        assertTrue(core.db.messages(a.id, peer, 500).isEmpty())
+        assertNotNull(core.db.session(a.id, peer))
+
+        core.db.addReadReceipt(a.id, peer, "e2", "@anna:matrix.org", System.currentTimeMillis())
+        core.db.deleteSession(a.id, peer)
+        assertNull(core.db.session(a.id, peer))
+        assertTrue(core.db.readersForPeer(a.id, peer).isEmpty())
+    }
+
     companion object {
         private var SEQ = 0
     }

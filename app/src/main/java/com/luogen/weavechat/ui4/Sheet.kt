@@ -10,6 +10,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.ArrayList
 import java.util.WeakHashMap
 
 /**
@@ -170,7 +171,8 @@ class Sheet private constructor(private val act: Activity) {
         val root = act.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (act.isFinishing) return
         root.addView(layer)
-        OPEN[act] = this
+        val stack = OPEN.getOrPut(act) { ArrayList() }
+        if (!stack.contains(this)) stack.add(this)
         layer.alpha = 0f
         panel.translationY = Ui.dp(act, 48f).toFloat()
         layer.animate().alpha(1f).setDuration(180).start()
@@ -181,7 +183,11 @@ class Sheet private constructor(private val act: Activity) {
     fun dismiss() {
         if (closed) return
         closed = true
-        if (OPEN[act] === this) OPEN.remove(act)
+        val stack = OPEN[act]
+        if (stack != null) {
+            stack.remove(this)
+            if (stack.isEmpty()) OPEN.remove(act)
+        }
         val parent = layer.parent as? ViewGroup ?: return
         panel.animate().translationY(Ui.dp(act, 40f).toFloat()).setDuration(150).start()
         layer.animate().alpha(0f).setDuration(160).withEndAction {
@@ -190,7 +196,7 @@ class Sheet private constructor(private val act: Activity) {
     }
 
     companion object {
-        private val OPEN = WeakHashMap<Activity, Sheet>()
+        private val OPEN = WeakHashMap<Activity, ArrayList<Sheet>>()
 
         /** 开始编辑一个弹层（还没显示） */
         @JvmStatic
@@ -199,10 +205,17 @@ class Sheet private constructor(private val act: Activity) {
         /** 返回键先关弹层；返回 true 表示这次返回被弹层吃掉了 */
         @JvmStatic
         fun closeTop(a: Activity): Boolean {
-            val s = OPEN[a]
-            if (s == null || s.closed) return false
-            s.dismiss()
-            return true
+            val stack = OPEN[a] ?: return false
+            while (stack.isNotEmpty()) {
+                val s = stack.removeAt(stack.size - 1)
+                if (!s.closed) {
+                    s.dismiss()
+                    if (stack.isEmpty()) OPEN.remove(a)
+                    return true
+                }
+            }
+            OPEN.remove(a)
+            return false
         }
     }
 }

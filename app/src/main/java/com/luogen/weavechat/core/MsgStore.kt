@@ -133,7 +133,8 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
     /** 拿到房间密钥后，把之前“无法解密”的占位消息删掉，重新拉历史填真内容。 */
     fun deleteUndecryptable(accountId: String, peerId: String) {
         writableDatabase.execSQL(
-            "DELETE FROM messages WHERE account_id=? AND peer_id=? AND body LIKE '🔒 %'",
+            // 只删“解密失败”的占位通知；用户自己发的、正文以锁符号开头的正常消息不能误删。
+            "DELETE FROM messages WHERE account_id=? AND peer_id=? AND kind='notice' AND body LIKE '🔒 %'",
             arrayOf<Any>(accountId, peerId)
         )
     }
@@ -163,10 +164,15 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         )
     }
 
+    fun deleteMessages(accountId: String, peerId: String) {
+        writableDatabase.delete("messages", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
+    }
+
     fun deleteSession(accountId: String, peerId: String) {
         val db = writableDatabase
         db.delete("sessions", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
         db.delete("messages", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
+        db.delete("read_receipts", "account_id=? AND peer_id=?", arrayOf(accountId, peerId))
     }
 
     fun totalUnread(accountId: String): Int {
@@ -271,6 +277,27 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
             c.close()
         }
         return out
+    }
+
+    /**
+     * 找一条还没拿到 event_id 的本机外发消息，用于把服务器同步回来的“自己发的消息”
+     * 绑定到本地那条记录上，避免多端同步时出现两条一样的消息。
+     * 回复消息的服务器正文会带引用前缀，所以用包含关系而不是全等。
+     */
+    fun findOutgoingEcho(accountId: String, peerId: String, body: String, ts: Long): Msg? {
+        val text = if (body.isEmpty()) "" else body
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE account_id=? AND peer_id=? AND outgoing=1" +
+                " AND (msg_id IS NULL OR msg_id='') AND ABS(ts-?)<=180000" +
+                " AND (?='' OR instr(?, body)>0 OR instr(body, ?)>0)" +
+                " ORDER BY ABS(ts-?) LIMIT 1",
+            arrayOf(accountId, peerId, ts.toString(), text, text, text, ts.toString())
+        )
+        try {
+            return if (c.moveToFirst()) readMsg(c) else null
+        } finally {
+            c.close()
+        }
     }
 
     fun lastMessage(accountId: String, peerId: String): Msg? {

@@ -15,11 +15,17 @@ import com.luogen.weavechat.ui4.InboxActivity
 /** 常驻前台服务：保持 Matrix /sync 与 XMPP 长连接，进程被系统回收后自动重启。 */
 class LinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // startForegroundService 要求 5 秒内必须 startForeground，所以先起通知再判断。
         startForeground(1, build())
         val core = Core.get(this)
-        for (a in core.accounts.accounts()) {
-            if (a.autoConnect) core.ensureBackend(a).connect()
+        val list = core.accounts.accounts().filter { it.autoConnect }
+        if (list.isEmpty()) {
+            // 没有账号时不能留一条“正在后台保持连接”的常驻通知，也不能让系统一直拉起。
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
         }
+        for (a in list) core.ensureBackend(a).connect()
         return START_STICKY
     }
 

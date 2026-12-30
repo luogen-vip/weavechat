@@ -12,7 +12,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * 用 Android Keystore 里的 AES-GCM 密钥加密落盘的 token / 密码。
- * 解密失败时返回原文，保证升级/迁移不会把用户锁在门外。
+ * 设备没有可用 Keystore 时会退回应用私有目录明文（调用方必须在界面上说明）。
+ * 解密失败返回空串；AccountStore 保存时会保留旧凭证，避免一次失败把账号清空。
  */
 object CryptoBox {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -50,6 +51,10 @@ object CryptoBox {
         }
         return secretKey
     }
+
+    /** 当前设备是否能真正用 Keystore 加密；不能时登录页不能再宣称“已加密”。 */
+    @JvmStatic
+    fun available(): Boolean = key() != null
 
     @JvmStatic
     fun enc(plain: String?): String {
