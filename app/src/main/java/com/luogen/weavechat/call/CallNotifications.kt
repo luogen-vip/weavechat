@@ -13,33 +13,37 @@ import com.luogen.weavechat.R
 /** 通话通知：锁屏全屏、接听/挂断按钮、通话中常驻。 */
 object CallNotifications {
     private const val BASE_CHANNEL = "weavechat_calls"
+    private const val VIDEO_CHANNEL = "weavechat_calls_video"
     private const val ONGOING = "weavechat_calls_ongoing"
 
-    fun channelId(ctx: Context): String {
-        val tone = com.luogen.weavechat.core.ChatPrefs(ctx).callRingtone()
-        return if (tone.isEmpty()) BASE_CHANNEL else BASE_CHANNEL + "_" + Math.abs(tone.hashCode())
+    fun channelId(ctx: Context, video: Boolean = false): String {
+        val tone = com.luogen.weavechat.core.ChatPrefs(ctx).callToneFor(video)
+        val base = if (video) VIDEO_CHANNEL else BASE_CHANNEL
+        return if (tone.isEmpty()) base else base + "_" + Math.abs(tone.hashCode())
     }
 
     fun install(ctx: Context) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val id = channelId(ctx)
-        val ch = NotificationChannel(id, "语音和视频通话", NotificationManager.IMPORTANCE_HIGH)
-        ch.description = "来电、通话中状态"
-        ch.setShowBadge(true)
-        ch.enableVibration(true)
-        ch.vibrationPattern = longArrayOf(0, 600, 500, 600)
-        val tone = com.luogen.weavechat.core.ChatPrefs(ctx).callRingtone()
-        val sound = if (tone.isEmpty()) RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        else android.net.Uri.parse(tone)
-        ch.setSound(
-            sound,
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-        )
-        ch.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        nm.createNotificationChannel(ch)
+        for (video in booleanArrayOf(false, true)) {
+            val id = channelId(ctx, video)
+            val ch = NotificationChannel(id, if (video) "视频通话" else "语音通话", NotificationManager.IMPORTANCE_HIGH)
+            ch.description = if (video) "视频来电、通话中状态" else "语音来电、通话中状态"
+            ch.setShowBadge(true)
+            ch.enableVibration(true)
+            ch.vibrationPattern = longArrayOf(0, 600, 500, 600)
+            val tone = com.luogen.weavechat.core.ChatPrefs(ctx).callToneFor(video)
+            val sound = if (tone.isEmpty()) RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            else android.net.Uri.parse(tone)
+            ch.setSound(
+                sound,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            ch.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            nm.createNotificationChannel(ch)
+        }
         val low = NotificationChannel(ONGOING, "通话中状态", NotificationManager.IMPORTANCE_LOW)
         low.setShowBadge(false)
         low.setSound(null, null)
@@ -84,7 +88,7 @@ object CallNotifications {
         rv.setTextViewText(R.id.n_text, subtitle)
         rv.setOnClickPendingIntent(R.id.n_answer, answer)
         rv.setOnClickPendingIntent(R.id.n_decline, decline)
-        val b = Notification.Builder(ctx, channelId(ctx))
+        val b = Notification.Builder(ctx, channelId(ctx, call.video))
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(call.peerName)
             .setContentText(subtitle)

@@ -44,6 +44,7 @@ class ProfilePane(
     private val idView: TextView
     private val protoView: TextView
     private var callToneValue: TextView? = null
+    private var videoToneValue: TextView? = null
     private var msgToneValue: TextView? = null
 
     init {
@@ -135,16 +136,21 @@ class ProfilePane(
         page.addView(Ui.spacer(c, 8f))
         val sounds = Ui.card(c)
         page.addView(sounds)
-        callToneValue = row(sounds, Glyph.PHONE, "来电铃声", if (core.chatPrefs.callRingtone().isEmpty()) "默认" else "已自定义") {
+        callToneValue = row(sounds, Glyph.PHONE, "语音来电铃声", if (core.chatPrefs.callRingtone().isEmpty()) "默认" else "已自定义") {
             pickTone(true)
+        }
+        videoToneValue = row(sounds, Glyph.VIDEO, "视频来电铃声", if (core.chatPrefs.videoCallRingtone().isEmpty()) "跟随语音" else "已自定义") {
+            pickVideoTone()
         }
         msgToneValue = row(sounds, Glyph.BELL, "消息提示音", if (core.chatPrefs.messageTone().isEmpty()) "默认" else "已自定义") {
             pickTone(false)
         }
-        row(sounds, Glyph.CLOSE, "恢复默认声音", "来电和消息都恢复系统默认") {
+        row(sounds, Glyph.CLOSE, "恢复默认声音", "语音、视频和消息都恢复系统默认") {
             core.chatPrefs.setCallRingtone("")
+            core.chatPrefs.setVideoCallRingtone("")
             core.chatPrefs.setMessageTone("")
             callToneValue?.text = "默认"
+            videoToneValue?.text = "跟随语音"
             msgToneValue?.text = "默认"
             com.luogen.weavechat.call.CallNotifications.install(context)
             Ui.notice(context as Activity, "已恢复默认声音")
@@ -293,6 +299,23 @@ class ProfilePane(
         act.startActivityForResult(i, if (call) 2002 else 2003)
     }
 
+    private fun pickVideoTone() {
+        val act = context as Activity
+        val i = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
+        i.putExtra(
+            android.media.RingtoneManager.EXTRA_RINGTONE_TYPE,
+            android.media.RingtoneManager.TYPE_RINGTONE
+        )
+        i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+        i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+        i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "选择视频来电铃声")
+        val cur = core.chatPrefs.videoCallRingtone()
+        if (cur.isNotEmpty()) {
+            try { i.putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(cur)) } catch (_: Exception) {}
+        }
+        act.startActivityForResult(i, 2004)
+    }
+
     fun onTonePicked(req: Int, uri: Uri?) {
         val act = context as Activity
         val value = uri?.toString().orEmpty()
@@ -306,6 +329,11 @@ class ProfilePane(
             core.chatPrefs.setMessageTone(value)
             msgToneValue?.text = if (value.isEmpty()) "默认" else "已自定义"
             Ui.notice(act, if (value.isEmpty()) "消息提示音已恢复默认" else "消息提示音已更新")
+        } else if (req == 2004) {
+            core.chatPrefs.setVideoCallRingtone(value)
+            videoToneValue?.text = if (value.isEmpty()) "跟随语音" else "已自定义"
+            com.luogen.weavechat.call.CallNotifications.install(act)
+            Ui.notice(act, if (value.isEmpty()) "视频铃声改为跟随语音来电" else "视频通话铃声已更新")
         }
     }
 

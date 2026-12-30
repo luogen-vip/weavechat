@@ -130,6 +130,21 @@ class ChatPrefs(ctx: Context) {
         else sp.edit().putString("ring:call", uri).apply()
     }
 
+    /** 视频通话可以单独设铃声；为空就跟随语音来电的默认/自定义铃声。 */
+    fun videoCallRingtone(): String = sp.getString("ring:video", "").orEmpty()
+    fun setVideoCallRingtone(uri: String) {
+        if (uri.isBlank()) sp.edit().remove("ring:video").apply()
+        else sp.edit().putString("ring:video", uri).apply()
+    }
+
+    fun callToneFor(video: Boolean): String {
+        if (video) {
+            val v = videoCallRingtone()
+            if (v.isNotEmpty()) return v
+        }
+        return callRingtone()
+    }
+
     fun messageTone(): String = sp.getString("ring:msg", "").orEmpty()
     fun setMessageTone(uri: String) {
         if (uri.isBlank()) sp.edit().remove("ring:msg").apply()
