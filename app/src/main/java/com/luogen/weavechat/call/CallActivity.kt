@@ -4,9 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -58,7 +61,9 @@ class CallActivity : Activity(), CallCenter.Listener {
     private var started = false
     private var engineVideo = false
     private var speakerOn = false
+    private var focus: AudioFocusRequest? = null
     private var connectedAt = 0L
+    private var chatBubble: View? = null
     private val main = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -102,6 +107,7 @@ class CallActivity : Activity(), CallCenter.Listener {
             stateText?.text = if (call.video) "邀请你视频通话" else "邀请你语音通话"
         } else {
             call.answered = true
+            CallNotifications.cancel(this, call)
             incomingBar?.visibility = View.GONE
             controlBar?.visibility = View.VISIBLE
             askAndStart(call.video)
@@ -165,7 +171,7 @@ class CallActivity : Activity(), CallCenter.Listener {
         val reaction = Ui.row(this)
         reaction.gravity = Gravity.CENTER
         reaction.addView(iconButton(Glyph.CHAT, "打字") { openChat() }, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 70f)))
-        reaction.addView(iconButton(Glyph.STAR, "表情") { openReactions() }, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 70f)))
+        reaction.addView(iconButton(Glyph.SMILE, "表情") { openReactions() }, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 70f)))
         bottom.addView(reaction)
         bottom.addView(Ui.spacer(this, 12f))
 
@@ -233,6 +239,12 @@ class CallActivity : Activity(), CallCenter.Listener {
         return box
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("answer", false) && call.incoming && !call.answered) answerInPlace()
+    }
+
     private fun answerInPlace() {
         call.answered = true
         CallNotifications.cancel(this, call)
@@ -277,6 +289,10 @@ class CallActivity : Activity(), CallCenter.Listener {
         started = true
         engineVideo = video
         local?.visibility = if (video) View.VISIBLE else View.GONE
+        if (!video) {
+            camBtn?.visibility = View.GONE
+            switchBtn?.visibility = View.GONE
+        }
         CallService.start(this)
         val e = WebRtcEngine(this, video, object : WebRtcEngine.Listener {
             override fun onLocalOffer(sdp: String) {
@@ -318,8 +334,9 @@ class CallActivity : Activity(), CallCenter.Listener {
             }
         })
         engine = e
-        e.bindRenderers(local, remote)
+        // 必须先让引擎创建 EglBase，再 init SurfaceViewRenderer；反过来会黑屏。
         e.start()
+        e.bindRenderers(local, remote)
         val pending = synchronized(call.pendingIce) { ArrayList(call.pendingIce) }
         for (o in pending) e.addRemoteIce(o)
         if (call.incoming) {
@@ -335,7 +352,8 @@ class CallActivity : Activity(), CallCenter.Listener {
 
     override fun onRemoteAnswer(sdp: String) { engine?.setRemoteAnswer(sdp) }
     override fun onRemoteIce(candidate: JSONObject) { engine?.addRemoteIce(candidate) }
-    override fun onRemoteReaction(sender: String, emoji: String) { showReaction(emoji, false) }
+    override fun onRemoteReaction(sender: String, emoji: String) { runOnUiThread { showReaction(emoji, false) } }
+    override fun onRemoteChat(sender: String, text: String) { runOnUiThread { showChat(text, call.peerName) } }
     override fun onEnded(reason: String) {
         runOnUiThread {
             CallUi.toast(this, reason)
@@ -371,6 +389,19 @@ class CallActivity : Activity(), CallCenter.Listener {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             speakerOn = call.video
             am.isSpeakerphoneOn = speakerOn
+            if (Build.VERSION.SDK_INT >= 26) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                focus = req
+                am.requestAudioFocus(req)
+            }
         } catch (_: Exception) {}
     }
 
@@ -384,13 +415,15 @@ class CallActivity : Activity(), CallCenter.Listener {
         head.addView(Ui.mono(this, "关闭", 11f, Theme.SUB).apply { setOnClickListener { closeOverlay() } })
         panel.addView(head)
         panel.addView(Ui.spacer(this, 10f))
-        val f = Ui.field(this, "文字会直接发到当前会话", "输入文字…")
+        val f = Ui.field(this, "文字会实时显示在通话里，也会发到会话", "输入文字…")
         panel.addView(f.box)
         panel.addView(Ui.spacer(this, 10f))
         val send = Ui.primary(this, "发送", Runnable {
-            val text = f.value()
+            val text = f.value().trim()
             if (text.isNotEmpty()) {
                 core.sendText(account, session, text)
+                CallCenter.sendChat(call, text)
+                showChat(text, "我")
                 closeOverlay()
             }
         })
@@ -430,6 +463,20 @@ class CallActivity : Activity(), CallCenter.Listener {
         val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         (window.decorView as ViewGroup).addView(t, lp)
         main.postDelayed({ try { (window.decorView as ViewGroup).removeView(t) } catch (_: Exception) {} }, 1800)
+    }
+
+    private fun showChat(text: String, who: String) {
+        try { chatBubble?.let { (window.decorView as ViewGroup).removeView(it) } } catch (_: Exception) {}
+        val t = Ui.text(this, if (who == "我") text else who + "：" + text, 13f, Color.WHITE)
+        t.background = Theme.panel(this, Theme.SURF2, Theme.ACCENT, 13f, 1.2f, 3f)
+        t.setPadding(Ui.dp(this, 12f), Ui.dp(this, 9f), Ui.dp(this, 12f), Ui.dp(this, 9f))
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        lp.bottomMargin = Ui.dp(this, 210f)
+        lp.leftMargin = Ui.dp(this, 22f)
+        lp.rightMargin = Ui.dp(this, 22f)
+        (window.decorView as ViewGroup).addView(t, lp)
+        chatBubble = t
+        main.postDelayed({ try { (window.decorView as ViewGroup).removeView(t) } catch (_: Exception) {} }, 8000)
     }
 
     private fun closeOverlay() {
@@ -476,11 +523,15 @@ class CallActivity : Activity(), CallCenter.Listener {
         if (CallCenter.listener === this) CallCenter.listener = null
         engine?.release()
         engine = null
+        try { local?.release() } catch (_: Exception) {}
+        try { remote?.release() } catch (_: Exception) {}
         CallService.stop(this)
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             am.isSpeakerphoneOn = false
             am.mode = AudioManager.MODE_NORMAL
+            focus?.let { am.abandonAudioFocusRequest(it) }
+            focus = null
         } catch (_: Exception) {}
         if (!call.ended && !isChangingConfigurations) {
             // 通话页被系统销毁时不能让对方一直等；正常按返回/小窗不会走到这里。

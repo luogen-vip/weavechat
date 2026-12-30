@@ -384,6 +384,19 @@ class IconView(c: Context) : View(c) {
                 c.drawCircle(12f, 11f, 1.2f, p)
                 c.drawCircle(15.6f, 11f, 1.2f, p)
             }
+            Glyph.SMILE -> {
+                oval.set(3.2f, 3.2f, 20.8f, 20.8f)
+                c.drawOval(oval, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(8.7f, 9.7f, 1.25f, p)
+                c.drawCircle(15.3f, 9.7f, 1.25f, p)
+                p.style = Paint.Style.STROKE
+                path.reset()
+                path.moveTo(7.7f, 13.8f)
+                path.quadTo(12f, 17.6f, 16.3f, 13.8f)
+                c.drawPath(path, p)
+            }
+
             Glyph.STAR -> {
                 path.reset()
                 for (i in 0 until 10) {

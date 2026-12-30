@@ -1,6 +1,7 @@
 package com.luogen.weavechat.proto
 
 import android.content.Context
+import android.util.Base64
 import com.luogen.weavechat.App
 import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.core.Account
@@ -375,6 +376,23 @@ class XmppBackend(
 
         PingManager.getInstanceFor(c).pingInterval = 60
         ServiceDiscoveryManager.getInstanceFor(c).addFeature(NS_CHATSTATES)
+
+        // 群邀请：有密码的密码房把密码一起存下来，接受时才能真的进去。
+        try {
+            MultiUserChatManager.getInstanceFor(c).addInvitationListener { _, muc, _, reason, password, _, _ ->
+                try {
+                    val room = muc.room.toString()
+                    val name = roomName(room)
+                    val s = core.ensureSession(acc.id, room, name, "group")
+                    s.joined = false
+                    core.db.upsertSession(s)
+                    if (!password.isNullOrEmpty()) saveRoomPassword(room, password)
+                    core.toast(if (reason.isNullOrEmpty()) "收到群邀请：$name" else "收到群邀请：$name（$reason）")
+                    core.refreshSessions()
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+        }
 
         // 自动恢复已加入的群
         for (s in core.db.sessions(acc.id)) {
@@ -796,15 +814,55 @@ class XmppBackend(
                 try { muc.leave() } catch (_: Exception) {}
                 mucs.remove(roomJid.toString())
                 mucNicks.remove(roomJid.toString())
-                joinMuc(roomJid.toString(), false)
+                joinMuc(roomJid.toString(), false, password.ifEmpty { null })
                 val s = core.ensureSession(acc.id, roomJid.toString(), name, "group")
                 s.joined = true
                 core.db.upsertSession(s)
+                if (password.isNotEmpty()) saveRoomPassword(roomJid.toString(), password)
+                saveRoomFlags(roomJid.toString(), joinRule == "invite", history)
                 core.refreshSessions()
                 cb.onOk(roomJid.toString())
             } catch (e: Exception) {
                 cb.onErr(shortMsg(e))
             }
+        }
+    }
+
+    private fun storedRoomPassword(room: String): String? {
+        val s = core.db.session(acc.id, room) ?: return null
+        for (part in s.extra.split(',')) {
+            if (!part.startsWith("mucpwd:")) continue
+            return try {
+                String(Base64.decode(part.substring(7), Base64.NO_WRAP), Charsets.UTF_8)
+            } catch (_: Exception) { null }
+        }
+        return null
+    }
+
+    private fun saveRoomPassword(room: String, password: String?) {
+        val s = core.db.session(acc.id, room) ?: return
+        val parts = s.extra.split(',').filter { it.isNotEmpty() && !it.startsWith("mucpwd:") }.toMutableList()
+        if (!password.isNullOrEmpty()) {
+            parts.add("mucpwd:" + Base64.encodeToString(password.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+        }
+        val next = parts.joinToString(",")
+        if (next != s.extra) {
+            s.extra = next
+            core.db.upsertSession(s)
+        }
+    }
+
+    private fun saveRoomFlags(room: String, membersOnly: Boolean, history: String) {
+        val s = core.db.session(acc.id, room) ?: return
+        val parts = s.extra.split(',').filter {
+            it.isNotEmpty() && it != "mucmembers" && !it.startsWith("muchist:")
+        }.toMutableList()
+        if (membersOnly) parts.add("mucmembers")
+        parts.add("muchist:" + if (history == "joined") "joined" else "shared")
+        val next = parts.joinToString(",")
+        if (next != s.extra) {
+            s.extra = next
+            core.db.upsertSession(s)
         }
     }
 
@@ -851,6 +909,8 @@ class XmppBackend(
                 if (password.isNotEmpty()) setField(fill, "muc#roomconfig_roomsecret", password)
                 setField(fill, "muc#roomconfig_historylength", if (history == "joined") "0" else "50")
                 muc.sendConfigurationForm(fill)
+                saveRoomPassword(roomId, password)
+                saveRoomFlags(roomId, membersOnly, history)
                 val s = core.db.session(acc.id, roomId)
                 if (s != null && name.isNotEmpty()) {
                     s.name = name
@@ -864,7 +924,23 @@ class XmppBackend(
         }
     }
 
+    override fun roomPassword(roomId: String): String = storedRoomPassword(roomId) ?: ""
+
+    override fun roomMembersOnly(roomId: String): Boolean {
+        val s = core.db.session(acc.id, roomId) ?: return false
+        return s.extra.split(',').contains("mucmembers")
+    }
+
+    override fun roomHistory(roomId: String): String {
+        val s = core.db.session(acc.id, roomId) ?: return ""
+        return if (s.extra.split(',').contains("muchist:shared")) "shared" else "joined"
+    }
+
     override fun joinRoom(idOrAlias: String, cb: ChatBackend.Callback<String>) {
+        joinRoom(idOrAlias, "", cb)
+    }
+
+    override fun joinRoom(idOrAlias: String, password: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
                 var room = idOrAlias.trim()
@@ -879,7 +955,8 @@ class XmppBackend(
                     }
                     room = "$room@$mucDomain"
                 }
-                joinMuc(room, true)
+                joinMuc(room, true, password.ifEmpty { null })
+                if (password.isNotEmpty()) saveRoomPassword(room, password)
                 cb.onOk(room)
             } catch (e: Exception) {
                 cb.onErr(shortMsg(e))
@@ -899,7 +976,8 @@ class XmppBackend(
         return "conference.$d"
     }
 
-    private fun joinMuc(room: String, force: Boolean): MultiUserChat {
+    private fun joinMuc(room: String, force: Boolean, password: String? = null): MultiUserChat {
+        val pwd = password ?: storedRoomPassword(room)
         val existing = mucs[room]
         if (existing != null && existing.isJoined && !force) return existing
         val jid = JidCreate.entityBareFrom(room)
@@ -966,7 +1044,8 @@ class XmppBackend(
         }
         var nick = Resourcepart.from(acc.shortName().replace(Regex("[^\\w\\u4e00-\\u9fa5]"), ""))
         if (nick.length == 0) nick = Resourcepart.from("user" + (Math.random() * 1000).toInt())
-        muc.join(nick)
+        if (pwd.isNullOrEmpty()) muc.join(nick) else muc.join(nick, pwd)
+        if (!pwd.isNullOrEmpty()) saveRoomPassword(room, pwd)
         mucs[room] = muc
         mucNicks[room] = nick.toString()
         core.ensureSession(acc.id, room, roomName(room), "group")
@@ -1056,6 +1135,7 @@ class XmppBackend(
     private fun sendWeaveRaw(s: Session, json: JSONObject, body: String?, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
+                if (s.isGroup()) joinMuc(s.peerId, false)
                 val jid = JidCreate.entityBareFrom(if (s.isGroup()) s.peerId else s.address())
                 val mt = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
                 val m = Message(jid, mt)
@@ -1215,6 +1295,7 @@ class XmppBackend(
     override fun sendCallEvent(s: Session, type: String, content: JSONObject, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
+                if (s.isGroup()) joinMuc(s.peerId, false)
                 val jid = JidCreate.entityBareFrom(if (s.isGroup()) s.peerId else s.address())
                 val mt = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
                 val m = Message(jid, mt)
@@ -1365,6 +1446,9 @@ class XmppBackend(
         io.execute {
             try {
                 joinMuc(roomId, true)
+                val s = core.db.session(acc.id, roomId) ?: core.ensureSession(acc.id, roomId, roomName(roomId), "group")
+                s.joined = true
+                core.db.upsertSession(s)
                 core.refreshSessions()
                 cb.onOk(roomId)
             } catch (e: Exception) {

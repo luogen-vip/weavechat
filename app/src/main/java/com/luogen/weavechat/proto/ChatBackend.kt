@@ -43,6 +43,10 @@ interface ChatBackend {
     }
 
     fun joinRoom(idOrAlias: String, cb: Callback<String>)
+    /** XMPP 密码房需要密码；Matrix 会忽略这个参数。 */
+    fun joinRoom(idOrAlias: String, password: String, cb: Callback<String>) {
+        joinRoom(idOrAlias, cb)
+    }
     fun searchPublicRooms(q: String, cb: Callback<List<RoomInfo>>)
     fun searchUsers(q: String, cb: Callback<List<UserInfo>>)
     fun addContact(userId: String, cb: Callback<String>)
@@ -136,6 +140,10 @@ interface ChatBackend {
 
     /** 群主题/简介；协议没有就返回空。 */
     fun topicOf(peerId: String): String = ""
+    /** XMPP 密码房当前保存的密码；Matrix 返回空。 */
+    fun roomPassword(roomId: String): String = ""
+    fun roomMembersOnly(roomId: String): Boolean = false
+    fun roomHistory(roomId: String): String = ""
 
     /** Matrix 的 join_rule：public / knock / invite；XMPP 返回空。 */
     fun joinRuleOf(peerId: String): String = ""

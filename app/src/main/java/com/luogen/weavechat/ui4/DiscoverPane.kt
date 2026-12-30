@@ -421,16 +421,33 @@ class DiscoverPane(
     }
 
     private fun join(r: RoomInfo) {
-        if (!joining.add(r.id)) return
         if (r.joined) {
             // 已经加入过的房间直接打开，不要再走一次 join，也不要把状态改成“正在加入”。
             val s = core.ensureSession(account.id, r.id, if (r.name.isEmpty()) r.id else r.name, "group")
             s.joined = true
             core.db.upsertSession(s)
-            joining.remove(r.id)
             host.openPeer(r.id, s.name, "group")
             return
         }
+        if (account.isXmpp()) {
+            val ctx = context
+            val sheet = Sheet.of(ctx as android.app.Activity).title("加入群聊")
+            sheet.note("如果房间设置了密码，请填写；没有密码就留空。")
+            val f = Ui.field(ctx, "房间密码（可不填）", "没有密码就留空")
+            f.edit.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            sheet.custom(f.box)
+            val go = Ui.primary(ctx, "加入", Runnable {
+                sheet.dismiss()
+                if (joining.add(r.id)) doJoin(r, f.value())
+            })
+            sheet.custom(go)
+            sheet.cancelRow().show()
+            return
+        }
+        if (joining.add(r.id)) doJoin(r, "")
+    }
+
+    private fun doJoin(r: RoomInfo, password: String) {
         status.text = "正在进入 " + (if (r.name.isEmpty()) r.id else r.name) + "…"
         val backend: ChatBackend
         try {
@@ -440,7 +457,7 @@ class DiscoverPane(
             status.text = "还没连上：" + e.message
             return
         }
-        backend.joinRoom(r.id, object : ChatBackend.Callback<String> {
+        backend.joinRoom(r.id, password, object : ChatBackend.Callback<String> {
             override fun onOk(value: String) {
                 val peer = if (value.isEmpty()) r.id else value
                 val s: Session = core.ensureSession(

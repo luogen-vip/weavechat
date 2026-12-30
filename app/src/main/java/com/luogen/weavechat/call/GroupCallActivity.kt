@@ -4,9 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +26,8 @@ import android.widget.TextView
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.core.UserInfo
+import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.ui4.Glyph
 import com.luogen.weavechat.ui4.IconView
 import com.luogen.weavechat.ui4.Theme
@@ -45,15 +50,21 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
     private var controls: LinearLayout? = null
     private var micBtn: LinearLayout? = null
     private var camBtn: LinearLayout? = null
+    private var switchBtn: LinearLayout? = null
     private var localRenderer: SurfaceViewRenderer? = null
     private var localCell: View? = null
     private var speakerBtn: LinearLayout? = null
     private val cells = HashMap<String, SurfaceViewRenderer>()
-    private val parties = HashMap<String, String>()
+    private val parties = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val names = HashMap<String, String>()
+    private val labels = HashMap<String, TextView>()
+    private val earlyIce = HashMap<String, MutableList<JSONObject>>()
     private var overlay: View? = null
     private var speakerOn = false
+    private var focus: AudioFocusRequest? = null
     private var started = false
     private var connectedAt = 0L
+    private var chatBubble: View? = null
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,6 +84,7 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
         build()
+        loadNames()
         enterAudio()
         if (call.incoming && !call.answered && !intent.getBooleanExtra("answer", false)) {
             incomingBar?.visibility = View.VISIBLE
@@ -80,6 +92,7 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
             state?.text = "群通话邀请"
         } else {
             call.answered = true
+            CallNotifications.cancel(this, call)
             incomingBar?.visibility = View.GONE
             controls?.visibility = View.VISIBLE
             askStart()
@@ -112,19 +125,20 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         val tools = Ui.row(this)
         tools.gravity = Gravity.CENTER
         tools.addView(icon(Glyph.CHAT, "打字") { openChat() }, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
-        tools.addView(icon(Glyph.STAR, "表情") { openReactions() }, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
+        tools.addView(icon(Glyph.SMILE, "表情") { openReactions() }, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
         micBtn = icon(Glyph.MIC, "麦克风") { toggleMic() }
         tools.addView(micBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
         if (call.video) {
             camBtn = icon(Glyph.CAMERA, "摄像头") { toggleCam() }
             tools.addView(camBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
-            tools.addView(icon(Glyph.SWITCH, "切换") { engine?.switchCamera() }, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
+            switchBtn = icon(Glyph.SWITCH, "切换") { engine?.switchCamera() }
+            tools.addView(switchBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
         }
         speakerBtn = icon(Glyph.SPEAKER, "扬声器") { toggleSpeaker() }
         tools.addView(speakerBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 66f), 1f))
         bottom.addView(tools)
         bottom.addView(Ui.spacer(this, 10f))
-        val hang = Ui.primary(this, "结束群通话", Runnable {
+        val hang = Ui.primary(this, if (isHost()) "结束群通话" else "退出群通话", Runnable {
             if (isHost()) CallCenter.hangup(this, call) else CallCenter.leaveGroup(call)
             finish()
         })
@@ -203,7 +217,12 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
             if (permissions[i] == Manifest.permission.RECORD_AUDIO) audio = grantResults[i] == PackageManager.PERMISSION_GRANTED
             if (permissions[i] == Manifest.permission.CAMERA) cam = grantResults[i] == PackageManager.PERMISSION_GRANTED
         }
-        if (!audio) { CallUi.toast(this, "没有麦克风权限"); CallCenter.leaveGroup(call); finish(); return }
+        if (!audio) {
+            CallUi.toast(this, "没有麦克风权限")
+            if (isHost()) CallCenter.hangup(this, call) else CallCenter.leaveGroup(call)
+            finish()
+            return
+        }
         if (call.video && !cam) CallUi.toast(this, "没有摄像头权限，以语音加入")
         startEngine(call.video && cam)
     }
@@ -211,6 +230,11 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
     private fun startEngine(video: Boolean) {
         if (started) return
         started = true
+        if (!video) {
+            camBtn?.visibility = View.GONE
+            switchBtn?.visibility = View.GONE
+            localCell?.visibility = View.GONE
+        }
         CallService.start(this)
         val e = MeshEngine(this, video, object : MeshEngine.Listener {
             override fun onOffer(peerId: String, sdp: String) {
@@ -234,6 +258,8 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
             override fun onConnected(peerId: String) {
                 runOnUiThread {
                     if (connectedAt == 0L) connectedAt = System.currentTimeMillis()
+                    call.connected = true
+                    CallService.start(this@GroupCallActivity)
                     state?.text = "群通话中 · " + (cells.size + 1) + " 人"
                 }
             }
@@ -243,6 +269,7 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         })
         engine = e
         e.start()
+        for (p in cells.keys.toList()) flushIce(p)
         if (video) {
             addLocalCell()
             e.bindLocal(localRenderer)
@@ -281,12 +308,27 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         val r = SurfaceViewRenderer(this)
         r.setBackgroundColor(0xFF15171C.toInt())
         cell.addView(r, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val label = Ui.mono(this, peerId, 10f, 0xFFF3F4F7.toInt())
+        val label = Ui.mono(this, names[peerId] ?: peerId, 10f, 0xFFF3F4F7.toInt())
+        labels[peerId] = label
         label.setBackgroundColor(0x66000000)
         label.setPadding(Ui.dp(this, 6f), Ui.dp(this, 3f), Ui.dp(this, 6f), Ui.dp(this, 3f))
         cell.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.BOTTOM))
         grid.addView(cell, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         cells[peerId] = r
+    }
+
+    private fun loadNames() {
+        try {
+            core.ensureBackend(account).members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
+                override fun onOk(value: List<UserInfo>) {
+                    runOnUiThread {
+                        for (u in value) if (!u.id.isNullOrEmpty()) names[u.id] = if (u.name.isNullOrEmpty()) u.id else u.name
+                        for ((id, t) in labels) names[id]?.let { t.text = it }
+                    }
+                }
+                override fun onErr(message: String) {}
+            })
+        } catch (_: Exception) {}
     }
 
     private fun isHost(): Boolean = call.hostParty == account.userId + ":" + call.callId || !call.incoming
@@ -297,6 +339,7 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         runOnUiThread {
             ensureCell(peerId)
             engine?.addPeer(peerId, cells[peerId], null)
+            flushIce(peerId)
         }
     }
 
@@ -312,14 +355,32 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
 
     override fun onOfferParty(peerId: String, sdp: String, partyId: String) {
         parties[peerId] = partyId.ifEmpty { peerId + ":" + call.callId }
-        runOnUiThread { ensureCell(peerId); engine?.addPeer(peerId, cells[peerId], sdp) }
+        runOnUiThread {
+            ensureCell(peerId)
+            engine?.addPeer(peerId, cells[peerId], sdp)
+            flushIce(peerId)
+        }
     }
 
     override fun onAnswer(peerId: String, sdp: String) { engine?.setRemoteAnswer(peerId, sdp) }
-    override fun onRemoteIceFrom(peerId: String, candidate: JSONObject) { engine?.addIce(peerId, candidate) }
+    override fun onRemoteIceFrom(peerId: String, candidate: JSONObject) {
+        val e = engine
+        if (e == null || !e.hasPeer(peerId)) {
+            synchronized(earlyIce) { earlyIce.getOrPut(peerId) { ArrayList() }.add(candidate) }
+            return
+        }
+        e.addIce(peerId, candidate)
+    }
+
+    private fun flushIce(peerId: String) {
+        val e = engine ?: return
+        val list = synchronized(earlyIce) { earlyIce.remove(peerId) } ?: return
+        for (c in list) e.addIce(peerId, c)
+    }
     override fun onRemoteAnswer(sdp: String) {}
     override fun onRemoteIce(candidate: JSONObject) {}
-    override fun onRemoteReaction(sender: String, emoji: String) { showReaction(emoji) }
+    override fun onRemoteReaction(sender: String, emoji: String) { runOnUiThread { showReaction(emoji, names[sender] ?: sender) } }
+    override fun onRemoteChat(sender: String, text: String) { runOnUiThread { showChat(text, names[sender] ?: sender) } }
     override fun onEnded(reason: String) { runOnUiThread { CallUi.toast(this, reason); finish() } }
     override fun onConnected() {}
 
@@ -348,6 +409,19 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             speakerOn = call.video
             am.isSpeakerphoneOn = speakerOn
+            if (Build.VERSION.SDK_INT >= 26) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                focus = req
+                am.requestAudioFocus(req)
+            }
         } catch (_: Exception) {}
     }
 
@@ -390,12 +464,26 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         (window.decorView as ViewGroup).addView(row, lp)
     }
 
-    private fun showReaction(e: String) {
-        val t = Ui.text(this, e, 38f, Color.WHITE)
+    private fun showReaction(e: String, who: String = "我") {
+        val t = Ui.text(this, if (who == "我") e else who + "  " + e, 22f, Color.WHITE)
         t.background = Theme.panel(this, Theme.SURF2, Theme.LINE, 22f, 1.2f, 2f)
         t.setPadding(Ui.dp(this, 14f), Ui.dp(this, 6f), Ui.dp(this, 14f), Ui.dp(this, 6f))
         (window.decorView as ViewGroup).addView(t, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         main.postDelayed({ try { (window.decorView as ViewGroup).removeView(t) } catch (_: Exception) {} }, 1800)
+    }
+
+    private fun showChat(text: String, who: String) {
+        try { chatBubble?.let { (window.decorView as ViewGroup).removeView(it) } } catch (_: Exception) {}
+        val t = Ui.text(this, if (who == "我") text else who + "：" + text, 13f, Color.WHITE)
+        t.background = Theme.panel(this, Theme.SURF2, Theme.ACCENT, 13f, 1.2f, 3f)
+        t.setPadding(Ui.dp(this, 12f), Ui.dp(this, 9f), Ui.dp(this, 12f), Ui.dp(this, 9f))
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        lp.bottomMargin = Ui.dp(this, 230f)
+        lp.leftMargin = Ui.dp(this, 22f)
+        lp.rightMargin = Ui.dp(this, 22f)
+        (window.decorView as ViewGroup).addView(t, lp)
+        chatBubble = t
+        main.postDelayed({ try { (window.decorView as ViewGroup).removeView(t) } catch (_: Exception) {} }, 8000)
     }
 
     private fun closeOverlay() {
@@ -431,11 +519,14 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         if (CallCenter.listener === this) CallCenter.listener = null
         engine?.release()
         engine = null
+        try { localRenderer?.release() } catch (_: Exception) {}
         CallService.stop(this)
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             am.isSpeakerphoneOn = false
             am.mode = AudioManager.MODE_NORMAL
+            focus?.let { am.abandonAudioFocusRequest(it) }
+            focus = null
         } catch (_: Exception) {}
         if (!call.ended && !isChangingConfigurations && !isInPictureInPictureMode) {
             if (isHost()) CallCenter.hangup(this, call) else CallCenter.leaveGroup(call)

@@ -106,7 +106,7 @@ class MeshEngine(
         val src = f.createVideoSource(false)
         videoSource = src
         cap.initialize(helper, context, src.capturerObserver)
-        cap.startCapture(1280, 720, 30)
+        cap.startCapture(640, 480, 24)
         videoTrack = f.createVideoTrack("mesh-video", src)
     }
 
@@ -120,24 +120,18 @@ class MeshEngine(
 
     /** offerSdp 为空表示由本地发 offer；不为空表示收到对方 offer，本地回 answer。 */
     fun addPeer(peerId: String, renderer: SurfaceViewRenderer?, offerSdp: String? = null) {
-        if (links.containsKey(peerId)) {
-            if (renderer != null) {
-                links[peerId]?.renderer?.let { old ->
-                    // 同一成员重复加入时只换渲染器，不重建连接。
-                    if (old !== renderer) { videoTrack?.removeSink(old) }
-                }
-            }
-            if (renderer != null) videoTrack?.addSink(renderer)
-            return
-        }
+        if (links.containsKey(peerId)) return
         val f = factory ?: return
         val egl = eglBase ?: return
         renderer?.init(egl.eglBaseContext, null)
         val config = PeerConnection.RTCConfiguration(
-            listOf(
-                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
-            )
+                            listOf(
+                    PeerConnection.IceServer.builder("stun:stun.miwifi.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.chat.bilibili.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.hitv.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
+                )
         )
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         config.continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
@@ -225,6 +219,8 @@ class MeshEngine(
         }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
     }
 
+    fun hasPeer(peerId: String): Boolean = links.containsKey(peerId)
+
     fun addIce(peerId: String, c: JSONObject) {
         val link = links[peerId] ?: return
         synchronized(link.earlyIce) {
@@ -248,7 +244,7 @@ class MeshEngine(
 
     fun setCameraEnabled(on: Boolean) {
         videoTrack?.setEnabled(on)
-        try { if (on) capturer?.startCapture(1280, 720, 30) else capturer?.stopCapture() } catch (_: Exception) {}
+        try { if (on) capturer?.startCapture(640, 480, 24) else capturer?.stopCapture() } catch (_: Exception) {}
     }
 
     fun switchCamera() { try { (capturer as? CameraVideoCapturer)?.switchCamera(null) } catch (_: Exception) {} }
@@ -257,7 +253,10 @@ class MeshEngine(
         val link = links.remove(peerId) ?: return
         try { link.pc.close() } catch (_: Exception) {}
         try { link.pc.dispose() } catch (_: Exception) {}
-        link.renderer?.let { videoTrack?.removeSink(it) }
+        link.renderer?.let {
+            videoTrack?.removeSink(it)
+            try { it.release() } catch (_: Exception) {}
+        }
     }
 
     fun release() {

@@ -65,6 +65,7 @@ class WebRtcEngine(
     private var started = false
     private var released = false
     private var remoteSet = false
+    private var pendingAnswer: String? = null
     private val earlyIce = ArrayList<JSONObject>()
 
     fun start() {
@@ -76,6 +77,9 @@ class WebRtcEngine(
             val f = factory ?: throw IllegalStateException("WebRTC 初始化失败")
             val config = PeerConnection.RTCConfiguration(
                 listOf(
+                    PeerConnection.IceServer.builder("stun:stun.miwifi.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.chat.bilibili.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.hitv.com:3478").createIceServer(),
                     PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
                     PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
                 )
@@ -160,7 +164,10 @@ class WebRtcEngine(
                 if (sdp == null) return
                 p.setLocalDescription(object : SdpObserver {
                     override fun onSetSuccess() {
-                        main.post { listener.onLocalOffer(sdp.description) }
+                        main.post {
+                            listener.onLocalOffer(sdp.description)
+                            pendingAnswer?.let { ans -> pendingAnswer = null; setRemoteAnswer(ans) }
+                        }
                     }
                     override fun onSetFailure(error: String?) {
                         main.post { listener.onFailed("设置本地 SDP 失败：" + error) }
@@ -213,7 +220,9 @@ class WebRtcEngine(
     }
 
     fun setRemoteAnswer(sdp: String) {
-        val p = pc ?: return
+        val p = pc
+        // answer 可能比本地 offer 先到（例如权限弹窗期间），先存着，等本地 SDP 设置完再应用。
+        if (p == null || p.localDescription == null) { pendingAnswer = sdp; return }
         p.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() { remoteSet = true; flushIce() }
             override fun onSetFailure(error: String?) {

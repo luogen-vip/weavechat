@@ -282,7 +282,7 @@ class ThreadActivity : Activity(), Core.Listener {
         subtitle.setPadding(0, Ui.dp(this, 2f), 0, 0)
         subtitle.isSingleLine = true
         who.addView(subtitle)
-        if (backend.supportsCalls()) {
+        if (backend.supportsCalls() && session.joined) {
             bar.addView(Ui.iconButton(this, Glyph.PHONE, Theme.SUB) {
                 CallCenter.startOutgoing(this, account, session, false)
             })
@@ -1356,13 +1356,15 @@ class ThreadActivity : Activity(), Core.Listener {
         val topic = Ui.field(this, "群简介", backend.topicOf(session.peerId))
         s.custom(topic.box)
         if (!account.isMatrix()) {
-            val membersOnly = Ui.SwitchRow(this, "仅成员可加入", "开启后只有被邀请/批准的人能进", false, null)
+            val membersOnly = Ui.SwitchRow(this, "仅成员可加入", "开启后只有被邀请/批准的人能进", backend.roomMembersOnly(session.peerId), null)
             val password = Ui.field(this, "房间密码（可不填）", "留空表示取消密码")
+            password.setText(backend.roomPassword(session.peerId))
+            password.edit.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             s.custom(membersOnly)
             s.custom(password.box)
             s.group("新成员能看到的历史")
             val hist = Ui.Seg(this, "加入后", "全部")
-            hist.select(0)
+            hist.select(if (backend.roomHistory(session.peerId) == "shared") 1 else 0)
             s.custom(hist)
             val save = Ui.primary(this, "保存 XMPP 群配置", Runnable {
                 backend.setRoomConfig(
@@ -1383,6 +1385,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     }
                 )
             })
+            s.item(Glyph.USERS, "邀请成员", Theme.INK) { inviteDialog() }
             s.custom(save)
             s.cancelRow().show()
             return
@@ -1425,6 +1428,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
             })
         }
+        s.item(Glyph.USERS, "邀请成员", Theme.INK) { inviteDialog() }
         s.item(Glyph.IMAGE, "修改群头像", Theme.INK) { pickRoomAvatar() }
         s.item(Glyph.SWITCH, "升级房间版本", Theme.INK) { roomUpgradeDialog() }
         s.item(Glyph.LOCK, "服务器 ACL", Theme.INK) { roomAclDialog() }
@@ -1701,7 +1705,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 openDm(u)
             }
         }
-        if (session.isGroup() && account.isMatrix() && !hasMember(u.id)) {
+        if (session.isGroup() && !hasMember(u.id)) {
             s.item(Glyph.USERS, "邀请进当前群", Theme.INK) { inviteToCurrentRoom(u) }
         }
         if (session.isGroup() && account.isMatrix() && account.userId != u.id &&
@@ -1789,6 +1793,30 @@ class ThreadActivity : Activity(), Core.Listener {
         i.putExtra("name", s.name)
         i.putExtra("kind", s.kind)
         startActivity(i)
+    }
+
+    private fun inviteDialog() {
+        val s = Sheet.of(this).title("邀请成员")
+        s.note(if (account.isXmpp()) "填写对方的完整 XMPP 地址，例如 name@example.org" else "填写对方的 Matrix ID，例如 @name:example.org")
+        val f = Ui.field(this, "账号地址", if (account.isXmpp()) "name@example.org" else "@name:example.org")
+        s.custom(f.box)
+        val go = Ui.primary(this, "发送邀请", Runnable {
+            val id = f.value().trim()
+            if (id.isEmpty()) { Ui.notice(this, "先填账号地址"); return@Runnable }
+            if (account.isXmpp() && !id.contains("@")) { Ui.notice(this, "XMPP 地址要带 @服务器"); return@Runnable }
+            if (account.isMatrix() && !id.startsWith("@")) { Ui.notice(this, "Matrix ID 要以 @ 开头"); return@Runnable }
+            s.dismiss()
+            backend.inviteToRoom(session.peerId, id, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, "已邀请 " + id); showMembers() }
+                }
+                override fun onErr(message: String) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                }
+            })
+        })
+        s.custom(go)
+        s.cancelRow().show()
     }
 
     private fun inviteToCurrentRoom(u: UserInfo) {

@@ -26,6 +26,7 @@ object CallCenter {
     const val HANGUP = "m.call.hangup"
     const val REJECT = "m.call.reject"
     const val REACTION = "m.call.reaction"
+    const val CHAT = "m.call.chat"
 
     class Call(
         val accountId: String,
@@ -54,6 +55,7 @@ object CallCenter {
         fun onRemoteAnswer(sdp: String)
         fun onRemoteIce(candidate: JSONObject)
         fun onRemoteReaction(sender: String, emoji: String)
+        fun onRemoteChat(sender: String, text: String) {}
         fun onEnded(reason: String)
         fun onConnected()
         fun onPeerJoined(peerId: String, partyId: String) {}
@@ -78,7 +80,10 @@ object CallCenter {
 
     fun startOutgoing(ctx: Context, account: Account, session: Session, video: Boolean) {
         if (!account.isMatrix() && !account.isXmpp()) return
-        val backend = core()?.ensureBackend(account) ?: return
+        val backend = try { core()?.ensureBackend(account) } catch (e: Exception) {
+            CallUi.toast(ctx, "账号还没连上，先等连接完成")
+            return
+        } ?: return
         if (!backend.supportsCalls()) {
             CallUi.toast(ctx, "当前协议或服务器不支持通话")
             return
@@ -131,9 +136,14 @@ object CallCenter {
                 val offer = content.optJSONObject("offer")?.optString("sdp").orEmpty()
                 val video = content.optBoolean("video", false)
                 val group = content.optBoolean("group", false)
+                val sentAt = content.optLong("ts", 0L)
+                if (sentAt > 0 && System.currentTimeMillis() - sentAt > 90_000L) return
                 if (offer.isEmpty() && !group) return
                 if (call != null && call.callId != callId) {
                     // 忙线：真实回一条 reject，不让对方一直响。
+                    if (c.db.session(accountId, roomId) == null) {
+                        c.ensureSession(accountId, roomId, roomId, if (group) "group" else "dm")
+                    }
                     val busy = JSONObject()
                     busy.put("call_id", callId)
                     busy.put("party_id", acc.userId + ":" + callId)
@@ -143,7 +153,8 @@ object CallCenter {
                 }
                 if (call != null && call.callId == callId) return
                 val sess = c.db.session(accountId, roomId)
-                val peerName = if (sess != null && sess.name.isNotEmpty()) sess.name else roomId
+                    ?: c.ensureSession(accountId, roomId, roomId, if (group) "group" else "dm")
+                val peerName = if (sess.name.isNotEmpty()) sess.name else roomId
                 val incoming = Call(
                     accountId = accountId,
                     roomId = roomId,
@@ -212,6 +223,11 @@ object CallCenter {
                 if (call == null || call.callId != callId) return
                 listener?.onRemoteReaction(sender, content.optString("emoji"))
             }
+            CHAT -> {
+                if (call == null || call.callId != callId) return
+                val text = content.optString("text")
+                if (text.isNotBlank()) listener?.onRemoteChat(sender, text)
+            }
         }
     }
 
@@ -219,6 +235,7 @@ object CallCenter {
         val c = core() ?: return
         val payload = JSONObject(content.toString())
         payload.put("call_id", call.callId)
+        payload.put("ts", System.currentTimeMillis())
         payload.put("party_id", (c.accounts.get(call.accountId)?.userId ?: "") + ":" + call.callId)
         rawSend(c, call.accountId, call.roomId, type, payload, cb)
     }
@@ -234,7 +251,10 @@ object CallCenter {
             it.kind = "dm"
             it.name = roomId
         }
-        val backend = core.backend(accountId) ?: core.ensureBackend(acc)
+        val backend = try { core.backend(accountId) ?: core.ensureBackend(acc) } catch (e: Exception) {
+            cb?.onErr(e.message ?: "账号未连接")
+            return
+        }
         backend.sendCallEvent(session, type, content, object : ChatBackend.Callback<String> {
             override fun onOk(value: String) { cb?.onOk(value) }
             override fun onErr(message: String) { cb?.onErr(message) }
@@ -242,7 +262,7 @@ object CallCenter {
     }
 
     private fun timeout(call: Call, incoming: Boolean) {
-        if (current !== call || call.answered || call.ended) return
+        if (current !== call || call.answered || call.ended || call.connected) return
         val c = JSONObject()
         c.put("reason", "timeout")
         if (call.group && call.hostParty.isNotEmpty() && incoming) c.put("to_party", call.hostParty)
@@ -292,12 +312,21 @@ object CallCenter {
     fun finish(call: Call) {
         call.ended = true
         if (current?.callId == call.callId) current = null
-        app?.let { CallNotifications.cancel(it, call) }
+        app?.let {
+            CallNotifications.cancel(it, call)
+            CallService.stop(it)
+        }
     }
 
     fun sendReaction(call: Call, emoji: String) {
         val c = JSONObject()
         c.put("emoji", emoji)
         send(call, REACTION, c)
+    }
+
+    fun sendChat(call: Call, text: String) {
+        val c = JSONObject()
+        c.put("text", text)
+        send(call, CHAT, c)
     }
 }

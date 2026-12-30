@@ -5,12 +5,28 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /** 通话期间保活：锁屏或切到其他 App 后，麦克风/网络不被系统立刻回收。 */
 class CallService : Service() {
+    private var wake: PowerManager.WakeLock? = null
+
     override fun onCreate() {
         super.onCreate()
         CallNotifications.install(this)
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "weavechat:call").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun onDestroy() {
+        try { wake?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
+        wake = null
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

@@ -12,9 +12,15 @@ class CallActionReceiver : BroadcastReceiver() {
         if (call.callId != intent.getStringExtra("callId")) return
         when (intent.action) {
             ACTION_DECLINE -> CallCenter.decline(ctx, call)
-            ACTION_HANGUP -> CallCenter.hangup(ctx, call)
+            ACTION_HANGUP -> {
+                val me = Core.get(ctx).accounts.get(call.accountId)?.userId.orEmpty()
+                val host = call.hostParty == me + ":" + call.callId || !call.incoming
+                // 群通话里普通成员点“挂断”只能退出自己，不能把整场通话结束掉。
+                if (call.group && !host) CallCenter.leaveGroup(call) else CallCenter.hangup(ctx, call)
+            }
             else -> return
         }
+        CallCenter.listener?.onEnded(if (intent.action == ACTION_DECLINE) "已拒绝通话" else "通话已结束")
         CallService.stop(ctx)
         try { Core.get(ctx).refreshSessions() } catch (_: Exception) {}
     }

@@ -77,8 +77,9 @@ object CallNotifications {
             .setAutoCancel(false)
             .setFullScreenIntent(full, true)
             .setContentIntent(full)
+            .setTimeoutAfter(60_000L)
             .addAction(Notification.Action.Builder(R.drawable.ic_call, "接听", answer).build())
-            .addAction(Notification.Action.Builder(R.drawable.ic_call, "挂断", decline).build())
+            .addAction(Notification.Action.Builder(R.drawable.ic_call_end, "挂断", decline).build())
             .build()
         nm.notify(call.callId.hashCode(), n)
     }
@@ -106,7 +107,7 @@ object CallNotifications {
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(R.drawable.ic_call, "挂断", hang).build())
+            .addAction(Notification.Action.Builder(R.drawable.ic_call_end, "挂断", hang).build())
             .build()
     }
 
