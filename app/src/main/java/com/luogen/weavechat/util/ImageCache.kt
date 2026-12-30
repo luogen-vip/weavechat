@@ -42,6 +42,14 @@ class ImageCache private constructor(ctx: Context) {
 
     fun peek(url: String?): Bitmap? = url?.let { cache.get(it) }
 
+    /** 头像重新上传后，旧的内存缓存必须清掉，否则“我”的页面会一直显示旧图。 */
+    fun invalidate(url: String?) {
+        if (!url.isNullOrEmpty()) {
+            cache.remove(url)
+            failed.remove(url)
+        }
+    }
+
     fun load(accountId: String, url: String?, cb: Cb) {
         if (url.isNullOrEmpty()) {
             cb.onBitmap(null)
@@ -118,6 +126,10 @@ class ImageCache private constructor(ctx: Context) {
     private fun open(accountId: String, url: String): InputStream? {
         if (url.startsWith("content:") || url.startsWith("file:")) {
             return app.contentResolver.openInputStream(Uri.parse(url))
+        }
+        if (url.startsWith("/")) {
+            val f = java.io.File(url)
+            return if (f.exists()) java.io.FileInputStream(f) else null
         }
         val b: ChatBackend = Core.get(app).backend(accountId) ?: return null
         return b.openMedia(url)

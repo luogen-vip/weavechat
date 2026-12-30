@@ -71,6 +71,16 @@ class DiscoverPane(
         sub.setPadding(0, Ui.dp(c, 8f), 0, 0)
         page.addView(sub)
 
+        if (core.ensureBackend(account).supportsRoomCreation()) {
+            val create = Ui.pill(c, "创建公开群 / 房间", false, Runnable { createRoomDialog() })
+            val clp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Ui.dp(c, 34f)
+            )
+            clp.topMargin = Ui.dp(c, 12f)
+            page.addView(create, clp)
+        }
+
         page.addView(Ui.spacer(c, 20f))
 
         seg = Ui.Seg(c, "找人", "找房间")
@@ -136,6 +146,66 @@ class DiscoverPane(
         input.hint = if (mode == 0) "用户名或 @user:server" else "房间名、别名或地址"
         results.removeAllViews()
         hintForMode()
+    }
+
+    private fun fitted(v: android.view.View, h: Int): android.view.View {
+        v.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, h.toFloat())
+        )
+        return v
+    }
+
+    private fun createRoomDialog() {
+        val ctx = context
+        val s = Sheet.of(ctx as android.app.Activity).title("创建公开群 / 房间")
+        s.note("Matrix 房间会按下面的加入规则创建；加密房间创建后自动启用端到端加密。")
+        val name = Ui.field(ctx, "群名称", "例如：周末技术闲聊")
+        s.custom(name.box)
+        val topic = Ui.field(ctx, "简介（可不填）", "这个群聊什么")
+        s.custom(topic.box)
+        s.group("谁能加入")
+        val join = Ui.Seg(ctx, "任何人", "需要申请", "仅邀请")
+        join.select(0)
+        s.custom(fitted(join, 40))
+        s.group("新成员能看到的历史")
+        val hist = Ui.Seg(ctx, "加入后", "仅成员", "任何人")
+        hist.select(1)
+        s.custom(fitted(hist, 40))
+        val pub = Ui.SwitchRow(ctx, "公开到房间目录", "关闭后别人搜不到，只能靠地址或邀请进入", true, null)
+        s.custom(pub)
+        val enc = Ui.SwitchRow(ctx, "端到端加密", "开启后新消息加密，历史消息不受影响", true, null)
+        s.custom(enc)
+        val btn = Ui.primary(ctx, "创建", Runnable {
+            val n = name.value()
+            if (n.isEmpty()) {
+                Ui.notice(ctx, "先填群名称")
+                return@Runnable
+            }
+            s.dismiss()
+            val joinRule = when (join.index()) {
+                1 -> "knock"
+                2 -> "invite"
+                else -> "public"
+            }
+            val history = when (hist.index()) {
+                0 -> "joined"
+                1 -> "shared"
+                else -> "world_readable"
+            }
+            core.ensureBackend(account).createRoom(
+                n, topic.value(), pub.value(), enc.value(), joinRule, history,
+                object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    if (value.isEmpty()) return
+                    (ctx as android.app.Activity).runOnUiThread { host.openPeer(value, n, "group") }
+                }
+                override fun onErr(message: String) {
+                    (ctx as android.app.Activity).runOnUiThread { Ui.notice(ctx, Err.friendly(message)) }
+                }
+            })
+        })
+        s.custom(btn)
+        s.cancelRow().show()
     }
 
     private fun hintForMode() {

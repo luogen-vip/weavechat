@@ -14,11 +14,13 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.text.TextUtils
 import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.ui4.InboxActivity
 import com.luogen.weavechat.ui4.ThreadActivity
+import com.luogen.weavechat.util.ImageCache
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -176,45 +178,120 @@ class Core private constructor(private val app: Context) {
         return m
     }
 
-    fun sendImage(a: Account, s: Session, uri: Uri, mime: String?): Msg {
+    fun sendImage(a: Account, s: Session, uri: Uri, mime: String?, caption: String = ""): Msg {
+        val f = fileForUri(a, uri, "image.jpg")
         val m = Msg()
         m.accountId = a.id
         m.peerId = s.peerId
-        m.body = "图片"
+        m.body = caption
         m.kind = "image"
         m.ts = System.currentTimeMillis()
         m.outgoing = true
         m.state = "sending"
         m.senderId = a.userId
         m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
-        m.localPath = uri.toString()
-        m.mediaUrl = uri.toString()
+        m.localPath = f.absolutePath
+        m.mediaUrl = f.absolutePath
         m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
         db.insert(m)
         db.touchSession(a.id, s.peerId, "[图片]", m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
-        ensureBackend(a).sendImage(s, File(uri.path!!), m)
+        ensureBackend(a).sendImage(s, f, m)
         return m
     }
 
-    fun sendFile(a: Account, s: Session, uri: Uri, name: String): Msg {
+    /** content:// 不能直接当 File 用，统一落到缓存文件，相册、相机、文件管理器都兼容。 */
+    private fun fileForUri(a: Account, uri: Uri, fallbackName: String): File {
+        if ("file" == uri.scheme) {
+            val p = uri.path
+            if (!p.isNullOrEmpty()) return File(p)
+        }
+        val dir = File(app.cacheDir, "out")
+        if (!dir.exists()) dir.mkdirs()
+        var name = fallbackName
+        try {
+            app.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val n = c.getString(idx)
+                        if (!n.isNullOrEmpty()) name = n
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val f = File(dir, System.currentTimeMillis().toString() + "_" + safe)
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            f.outputStream().use { out -> input.copyTo(out) }
+        } ?: throw IllegalStateException("读不到文件")
+        return f
+    }
+
+    fun sendFile(a: Account, s: Session, uri: Uri, name: String, caption: String = ""): Msg {
+        val f = fileForUri(a, uri, name)
         val m = Msg()
         m.accountId = a.id
         m.peerId = s.peerId
-        m.body = name
+        m.body = if (caption.isEmpty()) name else caption
         m.kind = "file"
         m.ts = System.currentTimeMillis()
         m.outgoing = true
         m.state = "sending"
         m.senderId = a.userId
         m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
-        m.localPath = uri.toString()
-        m.mediaUrl = uri.toString()
+        m.localPath = f.absolutePath
+        m.mediaUrl = f.absolutePath
         m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
         db.insert(m)
         db.touchSession(a.id, s.peerId, "📎 $name", m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
-        ensureBackend(a).sendFile(s, File(uri.path!!), m)
+        ensureBackend(a).sendFile(s, f, m)
+        return m
+    }
+
+    fun sendVideo(a: Account, s: Session, uri: Uri, name: String, caption: String = ""): Msg {
+        val f = fileForUri(a, uri, name)
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = if (caption.isEmpty()) name else caption
+        m.kind = "video"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localPath = f.absolutePath
+        m.mediaUrl = f.absolutePath
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, "🎬 视频", m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendVideo(s, f, m)
+        return m
+    }
+
+    fun sendAudio(a: Account, s: Session, uri: Uri, name: String): Msg {
+        val f = fileForUri(a, uri, name)
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = name
+        m.kind = "audio"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localPath = f.absolutePath
+        m.mediaUrl = f.absolutePath
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, "🎙 语音", m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendAudio(s, f, m)
         return m
     }
 
@@ -290,30 +367,66 @@ class Core private constructor(private val app: Context) {
         it.putExtra("peer", s.peerId)
         it.putExtra("name", s.name)
         it.putExtra("kind", s.kind)
+        it.putExtra("msgId", m.msgId)
         it.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         val pi = PendingIntent.getActivity(
             app, (accountId + s.peerId).hashCode(), it,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val b = if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(app, "msg")
-        } else {
-            Notification.Builder(app)
+        val nid = (accountId + s.peerId).hashCode()
+        fun make(icon: Bitmap?, big: Bitmap? = null): Notification {
+            val b = if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(app, "msg")
+            } else {
+                Notification.Builder(app)
+            }
+            val who = if (s.isGroup() && !TextUtils.isEmpty(m.senderName)) m.senderName + "：" else ""
+            val text = who + preview
+            b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
+                .setContentTitle(if (TextUtils.isEmpty(s.name)) s.peerId else s.name)
+                .setContentText(if (text.length > 120) text.substring(0, 120) + "…" else text)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setPriority(Notification.PRIORITY_HIGH)
+            if (icon != null) b.setLargeIcon(icon)
+            if (big != null) {
+                b.setStyle(
+                    Notification.BigPictureStyle()
+                        .bigPicture(big)
+                        .setSummaryText(if (TextUtils.isEmpty(s.name)) s.peerId else s.name)
+                )
+            }
+            return b.build()
         }
-        b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
-            .setContentTitle(s.name)
-            .setContentText(if (preview.length > 120) preview.substring(0, 120) + "…" else preview)
-            .setAutoCancel(true)
-            .setContentIntent(pi)
-            .setCategory(Notification.CATEGORY_MESSAGE)
-            .setPriority(Notification.PRIORITY_HIGH)
-        val avatar: Bitmap? = if (s.avatar.isNotEmpty()) null else null
-        if (avatar != null) b.setLargeIcon(avatar)
         try {
-            nm.notify((accountId + s.peerId).hashCode(), b.build())
+            val fallback = letterAvatar(if (TextUtils.isEmpty(s.name)) s.peerId else s.name, 192, avatarColor(s.peerId))
+            nm.notify(nid, make(fallback))
+            if (s.avatar.isNotEmpty()) {
+                ImageCache.get(app).load(accountId, s.avatar) { bmp ->
+                    if (bmp != null) {
+                        try { nm.notify(nid, make(bmp)) } catch (_: SecurityException) {}
+                    }
+                }
+            }
+            if ("image" == m.kind) {
+                val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
+                if (!TextUtils.isEmpty(url)) {
+                    ImageCache.get(app).load(accountId, url) { bmp ->
+                        if (bmp != null) {
+                            try { nm.notify(nid, make(fallback, bmp)) } catch (_: SecurityException) {}
+                        }
+                    }
+                }
+            }
         } catch (_: SecurityException) {
         }
+    }
+
+    private fun avatarColor(key: String): Int {
+        val colors = intArrayOf(0xFF2F6BFF.toInt(), 0xFF00A37A.toInt(), 0xFFE4572E.toInt(), 0xFF7A4DFF.toInt(), 0xFFB8860B.toInt())
+        return colors[(key.hashCode() and 0x7fffffff) % colors.size]
     }
 
     fun letterAvatar(name: String?, size: Int, color: Int): Bitmap {
@@ -381,9 +494,15 @@ class Core private constructor(private val app: Context) {
 
         @JvmStatic
         fun previewOf(m: Msg): String {
-            if ("image" == m.kind) return "[图片]"
-            if ("notice" == m.kind) return m.body
-            return m.body
+            return when (m.kind) {
+                "image" -> "[图片]"
+                "video" -> "[视频]"
+                "audio" -> "[语音]"
+                "file" -> "[文件] " + m.body
+                "poll" -> "[投票] " + m.body
+                "location" -> "[位置] " + m.body
+                else -> m.body
+            }
         }
     }
 }

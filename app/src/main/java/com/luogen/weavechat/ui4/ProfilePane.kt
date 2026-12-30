@@ -333,6 +333,10 @@ class ProfilePane(
         }
     }
 
+    fun refreshProfile() {
+        refresh()
+    }
+
     private fun refresh() {
         big.set(account.shortName())
         loadAvatar(big, account)

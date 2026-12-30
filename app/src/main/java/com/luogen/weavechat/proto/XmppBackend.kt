@@ -43,6 +43,8 @@ import org.jivesoftware.smackx.muc.MUCRole
 import org.jivesoftware.smackx.muc.MultiUserChat
 import org.jivesoftware.smackx.muc.MultiUserChatManager
 import org.jivesoftware.smackx.muc.Occupant
+import org.jivesoftware.smackx.xhtmlim.packet.XHTMLExtension
+import org.json.JSONObject
 import org.jivesoftware.smackx.ping.PingManager
 import org.jivesoftware.smackx.receipts.DeliveryReceipt
 import org.jivesoftware.smackx.receipts.DeliveryReceiptManager
@@ -101,6 +103,10 @@ class XmppBackend(
     private val mucBound = Collections.synchronizedMap(WeakHashMap<MultiUserChat, Boolean>())
 
     override fun connect() {
+        if (acc.avatarUrl.isEmpty() && acc.userId.isNotEmpty()) {
+            acc.avatarUrl = "vcard:" + acc.userId
+            core.accounts.save(acc)
+        }
         if (wantConnected) return
         wantConnected = true
         generation++
@@ -423,21 +429,31 @@ class XmppBackend(
         msg.ts = System.currentTimeMillis()
         msg.outgoing = outgoing
         msg.state = "ok"
-        val media = oobUrl(m)
+        val media = oobUrl(m) ?: if (isMediaUrl(body)) body.trim() else null
         if (media != null) {
-            msg.kind = if (isImage(media)) "image" else "file"
+            msg.kind = mediaKind(media)
             msg.mediaUrl = media
-            msg.body = body
-        } else if (isImage(body)) {
-            msg.kind = "image"
-            msg.mediaUrl = body.trim()
-            msg.body = body
+            msg.body = body.replace(media, "").trim()
         } else {
             msg.kind = "text"
             msg.body = body
         }
+        applyRich(msg, m)
         parseQuote(msg)
         core.onIncoming(acc.id, peer, msg, displayFor(peer), "dm", !outgoing && !core.isOpen(acc.id, peer))
+    }
+
+    /** XHTML-IM（XEP-0071）富文本：保留加粗、颜色、链接等样式。 */
+    private fun applyRich(msg: Msg, m: Message) {
+        try {
+            val x = XHTMLExtension.from(m)
+            if (x.bodiesCount == 0) return
+            val body = x.bodies.firstOrNull()?.toString().orEmpty()
+            if (body.contains("<") && body.length < 20000) {
+                msg.extra = JSONObject().put("html", body).toString()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun oobUrl(m: Message): String? {
@@ -525,8 +541,8 @@ class XmppBackend(
                 }
                 val url = up.uploadFile(file)
                 val m = Message()
-                m.type = Message.Type.chat
-                m.body = url.toString()
+                m.type = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+                m.body = local.body.ifEmpty { url.toString() }
                 m.stanzaId = local.localId
                 val oob = StandardExtensionElement.builder("x", NS_OOB)
                     .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
@@ -557,8 +573,8 @@ class XmppBackend(
                 }
                 val url = up.uploadFile(file)
                 val m = Message()
-                m.type = Message.Type.chat
-                m.body = file.name + "\n" + url
+                m.type = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+                m.body = local.body.ifEmpty { file.name }
                 m.stanzaId = local.localId
                 val oob = StandardExtensionElement.builder("x", NS_OOB)
                     .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
@@ -572,6 +588,35 @@ class XmppBackend(
                 core.db.markFailed(acc.id, local.localId)
                 core.dispatchMessages(acc.id, s.peerId)
                 core.toast("文件发送失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun sendAudio(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val up = HttpFileUploadManager.getInstanceFor(con)
+                if (!up.isUploadServiceDiscovered && !up.discoverUploadService()) {
+                    throw IOException("该服务器未提供文件上传（XEP-0363）")
+                }
+                val url = up.uploadFile(file)
+                val m = Message()
+                m.type = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+                m.body = local.body.ifEmpty { file.name }
+                m.stanzaId = local.localId
+                val oob = StandardExtensionElement.builder("x", NS_OOB)
+                    .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
+                    .build()
+                m.addExtension(oob)
+                if (s.isGroup()) joinMuc(s.peerId, false).sendMessage(m)
+                else chatFor(s.peerId).sendMessage(m)
+                core.db.updateState(acc.id, local.localId, local.localId, "ok")
+                core.db.touchSession(acc.id, s.peerId, "🎙 语音", local.ts, false)
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("语音发送失败：" + shortMsg(e))
             }
         }
     }
@@ -715,8 +760,17 @@ class XmppBackend(
             msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
             msg.outgoing = false
             msg.state = "ok"
-            msg.kind = "text"
-            msg.body = m.body
+            val body = m.body
+            val media = oobUrl(m) ?: if (isMediaUrl(body)) body.trim() else null
+            if (media != null) {
+                msg.kind = mediaKind(media)
+                msg.mediaUrl = media
+                msg.body = body.replace(media, "").trim()
+            } else {
+                msg.kind = "text"
+                msg.body = body
+            }
+            applyRich(msg, m)
             parseQuote(msg)
             core.onIncoming(acc.id, room, msg, roomName(room), "group", !core.isOpen(acc.id, room))
         }
@@ -904,6 +958,10 @@ class XmppBackend(
                 }
                 vm.saveVCard(vc)
                 if (displayName.isNotEmpty()) acc.displayName = displayName
+                if (avatar != null) {
+                    acc.avatarUrl = "vcard:" + acc.userId
+                    com.luogen.weavechat.util.ImageCache.get(app).invalidate(acc.avatarUrl)
+                }
                 core.accounts.save(acc)
                 cb.onOk("")
             } catch (e: Exception) {
@@ -1016,6 +1074,28 @@ class XmppBackend(
     companion object {
         private const val NS_CHATSTATES = "http://jabber.org/protocol/chatstates"
         private const val NS_OOB = "jabber:x:oob"
+
+        private fun isMediaUrl(s: String?): Boolean {
+            if (s == null) return false
+            val t = s.trim().lowercase()
+            if (!t.startsWith("http")) return false
+            return isImage(t) || t.endsWith(".mp4") || t.endsWith(".webm") || t.endsWith(".mov") ||
+                t.endsWith(".mkv") || t.endsWith(".3gp") || t.endsWith(".m4a") || t.endsWith(".mp3") ||
+                t.endsWith(".ogg") || t.endsWith(".opus") || t.endsWith(".wav") || t.endsWith(".amr")
+        }
+
+        private fun mediaKind(s: String?): String {
+            if (s == null) return "file"
+            var t = s.trim().lowercase()
+            val q = t.indexOf('?')
+            if (q > 0) t = t.substring(0, q)
+            if (isImage(t)) return "image"
+            if (t.endsWith(".mp4") || t.endsWith(".webm") || t.endsWith(".mov") ||
+                t.endsWith(".mkv") || t.endsWith(".3gp")) return "video"
+            if (t.endsWith(".m4a") || t.endsWith(".mp3") || t.endsWith(".ogg") ||
+                t.endsWith(".opus") || t.endsWith(".wav") || t.endsWith(".amr")) return "audio"
+            return "file"
+        }
 
         private fun isImage(s: String?): Boolean {
             if (s == null) return false

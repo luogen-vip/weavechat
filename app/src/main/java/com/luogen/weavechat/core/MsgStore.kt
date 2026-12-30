@@ -34,7 +34,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT, peer_id TEXT, msg_id TEXT," +
                 " local_id TEXT, sender_id TEXT, sender_name TEXT, body TEXT, ts INTEGER, outgoing INTEGER," +
                 " kind TEXT, media_url TEXT, local_path TEXT, media_size INTEGER, state TEXT, read_by_peer INTEGER," +
-                " reply_to TEXT, reply_sender TEXT, reply_body TEXT, reply_kind TEXT, reply_media TEXT)"
+                " reply_to TEXT, reply_sender TEXT, reply_body TEXT, reply_kind TEXT, reply_media TEXT, extra TEXT)"
         )
         db.execSQL("CREATE INDEX idx_msg ON messages(account_id, peer_id, ts)")
         db.execSQL("CREATE UNIQUE INDEX idx_msg_id ON messages(account_id, msg_id) WHERE msg_id <> ''")
@@ -49,6 +49,9 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_kind TEXT")
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_media TEXT")
             createReceipts(db)
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN extra TEXT")
         }
     }
 
@@ -211,6 +214,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         v.put("reply_body", m.replyBody)
         v.put("reply_kind", m.replyKind)
         v.put("reply_media", m.replyMedia)
+        v.put("extra", m.extra)
         val id = writableDatabase.insertWithOnConflict(
             "messages", null, v,
             if (m.msgId.isNotEmpty()) SQLiteDatabase.CONFLICT_IGNORE else SQLiteDatabase.CONFLICT_REPLACE
@@ -231,6 +235,22 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         } finally {
             c.close()
         }
+    }
+
+    /** 更新一条消息的附加数据（投票结果、表情回应、编辑标记等）。 */
+    fun updateExtra(accountId: String, msgId: String, extra: String) {
+        writableDatabase.execSQL(
+            "UPDATE messages SET extra=? WHERE account_id=? AND msg_id=?",
+            arrayOf<Any>(extra, accountId, msgId)
+        )
+    }
+
+    /** 编辑消息：把服务器上的替换内容写回原消息。 */
+    fun updateBody(accountId: String, msgId: String, body: String, extra: String) {
+        writableDatabase.execSQL(
+            "UPDATE messages SET body=?, extra=? WHERE account_id=? AND msg_id=?",
+            arrayOf<Any>(body, extra, accountId, msgId)
+        )
     }
 
     fun updateState(accountId: String, localId: String, msgId: String, state: String) {
@@ -300,6 +320,19 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         }
     }
 
+    fun byMsgId(accountId: String, msgId: String): Msg? {
+        if (msgId.isEmpty()) return null
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE account_id=? AND msg_id=? LIMIT 1",
+            arrayOf(accountId, msgId)
+        )
+        try {
+            return if (c.moveToFirst()) readMsg(c) else null
+        } finally {
+            c.close()
+        }
+    }
+
     fun lastMessage(accountId: String, peerId: String): Msg? {
         val c = readableDatabase.rawQuery(
             "SELECT * FROM messages WHERE account_id=? AND peer_id=? ORDER BY ts DESC LIMIT 1",
@@ -335,6 +368,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         m.replyBody = str(c, "reply_body")
         m.replyKind = str(c, "reply_kind")
         m.replyMedia = str(c, "reply_media")
+        m.extra = str(c, "extra")
         return m
     }
 
@@ -373,7 +407,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
 
     companion object {
         private const val NAME = "weavechat.db"
-        private const val VERSION = 2
+        private const val VERSION = 3
 
         @Volatile
         private var instance: MsgStore? = null

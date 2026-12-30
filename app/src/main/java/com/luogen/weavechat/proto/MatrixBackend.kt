@@ -76,6 +76,7 @@ class MatrixBackend(
 
     @Volatile
     private var running = false
+    private var ownProfileTried = false
     private var syncThread: Thread? = null
     private var since: String = ""
     private var nextBatchSaved: String = ""
@@ -92,6 +93,10 @@ class MatrixBackend(
     private val gapLoading = Collections.synchronizedSet(HashSet<String>())
     private val roomAvatars = ConcurrentHashMap<String, String>()
     private val roomTopics = ConcurrentHashMap<String, String>()
+    private val roomJoinRules = ConcurrentHashMap<String, String>()
+    private val roomHistory = ConcurrentHashMap<String, String>()
+    private val myPowers = ConcurrentHashMap<String, Int>()
+    private val roomCreators = ConcurrentHashMap<String, String>()
     private val eventTs: MutableMap<String, Long> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Long>() {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 600
@@ -177,6 +182,22 @@ class MatrixBackend(
                 core.setState(acc.id, Core.ST_ONLINE, "已连接")
                 backoff = 1
                 failures = 0
+                if (!ownProfileTried) {
+                    ownProfileTried = true
+                    try {
+                        val p = raw("GET", "/_matrix/client/v3/profile/" + enc(acc.userId), null)
+                        val av = p.optString("avatar_url")
+                        val dn = p.optString("displayname")
+                        var changed = false
+                        if (av.isNotEmpty() && av != acc.avatarUrl) { acc.avatarUrl = av; changed = true }
+                        if (dn.isNotEmpty() && dn != acc.displayName) { acc.displayName = dn; changed = true }
+                        if (changed) {
+                            core.accounts.save(acc)
+                            core.refreshSessions()
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 val json = JSONObject(body)
                 try {
                     ensureCrypto()
@@ -406,6 +427,13 @@ class MatrixBackend(
                 "m.room.name" -> roomNames[roomId] = content.optString("name")
                 "m.room.avatar" -> roomAvatars[roomId] = content.optString("url")
                 "m.room.topic" -> roomTopics[roomId] = content.optString("topic")
+                "m.room.join_rules" -> roomJoinRules[roomId] = content.optString("join_rule")
+                "m.room.history_visibility" -> roomHistory[roomId] = content.optString("history_visibility")
+                "m.room.create" -> roomCreators[roomId] = content.optString("creator")
+                "m.room.power_levels" -> {
+                    val users = content.optJSONObject("users")
+                    if (users != null && users.has(acc.userId)) myPowers[roomId] = users.optInt(acc.userId, 0)
+                }
                 "m.room.member" -> {
                     val uid = ev.optString("state_key")
                     // 邀请/精简同步里可能没有 state_key；空 ID 不能当成一个成员，
@@ -431,35 +459,34 @@ class MatrixBackend(
             "m.poll.start" == type || "org.matrix.msc3381.poll.start" == type ||
             "m.poll.response" == type || "org.matrix.msc3381.poll.response" == type
 
-    /** 投票：把问题、选项和已选项落成可读文本，先保证任何客户端发的投票都能看见。 */
+    /** 投票：保留完整的选项、票数、是否公开，让界面可以真正投票，而不是只显示一段文字。 */
     private fun fillPoll(m: Msg, type: String, c: JSONObject) {
-        val sb = StringBuilder()
-        if (type.contains("poll.response")) {
-            val ans = c.optJSONArray("answers")
-            sb.append("📊 投票回应")
-            if (ans != null && ans.length() > 0) {
-                sb.append("：")
-                for (i in 0 until ans.length()) {
-                    if (i > 0) sb.append("、")
-                    sb.append(ans.optString(i))
-                }
-            }
-        } else {
-            var q = textOf(c.opt("question"))
-            if (q.isEmpty()) q = c.optString("body")
-            sb.append("📊 投票：").append(q)
-            val answers = c.optJSONArray("answers")
-            if (answers != null) {
-                for (i in 0 until answers.length()) {
-                    val a = answers.optJSONObject(i) ?: continue
-                    var t = textOf(a.opt("text"))
-                    if (t.isEmpty()) t = a.optString("org.matrix.msc1767.text", a.optString("body", a.optString("id")))
-                    sb.append("\n").append(i + 1).append(". ").append(t)
-                }
+        var q = textOf(c.opt("question"))
+        if (q.isEmpty()) q = c.optString("body")
+        if (q.isEmpty()) q = "投票"
+        val ex = JSONObject()
+        ex.put("question", q)
+        ex.put("disclosed", c.optString("kind", "m.poll.disclosed") != "m.poll.undisclosed")
+        ex.put("max", c.optInt("max_selections", 1).coerceAtLeast(1))
+        val opts = JSONArray()
+        val answers = c.optJSONArray("answers")
+        if (answers != null) {
+            for (i in 0 until answers.length()) {
+                val a = answers.optJSONObject(i) ?: continue
+                var t = textOf(a.opt("text"))
+                if (t.isEmpty()) t = a.optString("org.matrix.msc1767.text", a.optString("body", a.optString("id")))
+                val o = JSONObject()
+                o.put("id", a.optString("id", (i + 1).toString()))
+                o.put("text", t)
+                opts.put(o)
             }
         }
-        m.kind = "notice"
-        m.body = sb.toString()
+        ex.put("options", opts)
+        ex.put("votes", JSONObject())
+        ex.put("closed", false)
+        m.kind = "poll"
+        m.body = q
+        m.extra = ex.toString()
     }
 
     private fun fillFromContent(m: Msg, msgtype: String, c: JSONObject, senderName: String) {
@@ -483,26 +510,42 @@ class MatrixBackend(
         }
         m.mediaUrl = url
         m.mediaSize = info?.optLong("size") ?: 0
+        val ex = JSONObject()
+        val html = c.optString("formatted_body")
+        if (html.isNotEmpty()) ex.put("html", html)
+        val filename = c.optString("filename")
+        if (filename.isNotEmpty()) ex.put("filename", filename)
+        val mime = c.optString("mimetype", info?.optString("mimetype").orEmpty())
+        if (mime.isNotEmpty()) ex.put("mime", mime)
+        if (info != null) {
+            if (info.optInt("w") > 0) ex.put("w", info.optInt("w"))
+            if (info.optInt("h") > 0) ex.put("h", info.optInt("h"))
+            if (info.optLong("duration") > 0) ex.put("duration", info.optLong("duration"))
+            val thumb = info.optString("thumbnail_url")
+            if (thumb.isNotEmpty()) ex.put("thumb", thumb)
+        }
+        m.extra = ex.toString()
         when (msgtype) {
             "m.image" -> {
                 m.kind = "image"
-                m.body = body
+                val fn = c.optString("filename")
+                m.body = if (body == fn || body.matches(Regex("(?i).*\\.(jpg|jpeg|png|gif|webp|heic|bmp)$"))) "" else body
             }
             "m.file" -> {
                 m.kind = "file"
                 m.body = body
             }
             "m.audio" -> {
-                m.kind = "file"
-                m.body = "🎵 $body"
+                m.kind = "audio"
+                m.body = body
             }
             "m.video" -> {
-                m.kind = "file"
-                m.body = "🎬 $body"
+                m.kind = "video"
+                m.body = body
             }
             "m.location" -> {
-                m.kind = "text"
-                m.body = "📍 " + c.optString("geo_uri", body)
+                m.kind = "location"
+                m.body = c.optString("geo_uri", body)
             }
             "m.emote" -> {
                 m.kind = "text"
@@ -554,6 +597,68 @@ class MatrixBackend(
         }
     }
 
+
+    /** 表情回应、编辑、投票回应/结束都不是独立聊天消息，而是修改原消息。 */
+    private fun handleRelation(roomId: String, type: String, c: JSONObject, sender: String, eid: String): Boolean {
+        val rel = c.optJSONObject("m.relates_to") ?: return false
+        val relType = rel.optString("rel_type")
+        val targetId = rel.optString("event_id")
+        if (targetId.isEmpty()) return false
+        if ("m.annotation" == relType) {
+            val key = rel.optString("key")
+            if (key.isEmpty()) return false
+            val target = core.db.byMsgId(acc.id, targetId) ?: return true
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            val reactions = ex.optJSONObject("reactions") ?: JSONObject()
+            val users = reactions.optJSONArray(key) ?: JSONArray()
+            var found = false
+            for (i in 0 until users.length()) if (users.optString(i) == sender) found = true
+            if (!found) users.put(sender)
+            reactions.put(key, users)
+            ex.put("reactions", reactions)
+            val reactionEvents = ex.optJSONObject("reaction_events") ?: JSONObject()
+            val keyEvents = reactionEvents.optJSONObject(key) ?: JSONObject()
+            keyEvents.put(sender, eid)
+            reactionEvents.put(key, keyEvents)
+            ex.put("reaction_events", reactionEvents)
+            core.db.updateExtra(acc.id, targetId, ex.toString())
+            core.dispatchMessages(acc.id, roomId)
+            return true
+        }
+        if ("m.replace" == relType) {
+            val newContent = c.optJSONObject("m.new_content") ?: c
+            val body = newContent.optString("body")
+            val target = core.db.byMsgId(acc.id, targetId) ?: return true
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            ex.put("edited", true)
+            val html = newContent.optString("formatted_body")
+            if (html.isNotEmpty()) ex.put("html", html) else ex.remove("html")
+            core.db.updateBody(acc.id, targetId, body, ex.toString())
+            core.dispatchMessages(acc.id, roomId)
+            return true
+        }
+        if (type.contains("poll.response")) {
+            val target = core.db.byMsgId(acc.id, targetId) ?: return true
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            val votes = ex.optJSONObject("votes") ?: JSONObject()
+            val answers = c.optJSONArray("answers") ?: JSONArray()
+            votes.put(sender, answers)
+            ex.put("votes", votes)
+            core.db.updateExtra(acc.id, targetId, ex.toString())
+            core.dispatchMessages(acc.id, roomId)
+            return true
+        }
+        if (type.contains("poll.end")) {
+            val target = core.db.byMsgId(acc.id, targetId) ?: return true
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            ex.put("closed", true)
+            core.db.updateExtra(acc.id, targetId, ex.toString())
+            core.dispatchMessages(acc.id, roomId)
+            return true
+        }
+        return false
+    }
+
     private fun applyTimeline(roomId: String, events: JSONArray) {
         for (i in 0 until events.length()) {
             val ev = events.optJSONObject(i) ?: continue
@@ -583,6 +688,7 @@ class MatrixBackend(
                 core.dispatchMessages(acc.id, roomId)
                 continue
             }
+            if (handleRelation(roomId, type, content, sender, eid)) continue
             if (!isRenderable(type)) continue
             if (core.db.exists(acc.id, eid)) continue
 
@@ -754,6 +860,209 @@ class MatrixBackend(
         }
     }
 
+    override fun supportsPolls(): Boolean = true
+    override fun supportsReactions(): Boolean = true
+    override fun supportsEdits(): Boolean = true
+
+    private fun sendRelationEvent(s: Session, type: String, content: JSONObject, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                var out = content
+                var wireType = type
+                if (isEncryptedRoom(s.peerId)) {
+                    val c = crypto ?: throw IOException("加密还没准备好，请等连接完成后重试")
+                    out = c.encryptForRoom(s.peerId, content)
+                    wireType = "m.room.encrypted"
+                }
+                val txn = "w" + System.currentTimeMillis() + (Math.random() * 100000).toInt()
+                val r = raw(
+                    "PUT",
+                    "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/send/" + enc(wireType) + "/" + enc(txn),
+                    out
+                )
+                cb.onOk(r.optString("event_id"))
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun sendPoll(
+        s: Session,
+        question: String,
+        options: List<String>,
+        maxSelections: Int,
+        disclosed: Boolean,
+        cb: ChatBackend.Callback<String>
+    ) {
+        val c = JSONObject()
+        val q = JSONObject()
+        q.put("text", question)
+        c.put("question", q)
+        val arr = JSONArray()
+        for ((i, t) in options.withIndex()) {
+            val o = JSONObject()
+            o.put("id", "opt" + (i + 1))
+            val tx = JSONObject()
+            tx.put("text", t)
+            o.put("text", tx)
+            arr.put(o)
+        }
+        c.put("answers", arr)
+        c.put("kind", if (disclosed) "m.poll.disclosed" else "m.poll.undisclosed")
+        c.put("max_selections", maxSelections.coerceAtLeast(1))
+        sendRelationEvent(s, "m.poll.start", c, cb)
+    }
+
+    override fun votePoll(
+        s: Session,
+        pollEventId: String,
+        optionIds: List<String>,
+        cb: ChatBackend.Callback<String>
+    ) {
+        val c = JSONObject()
+        val rel = JSONObject()
+        rel.put("rel_type", "m.reference")
+        rel.put("event_id", pollEventId)
+        c.put("m.relates_to", rel)
+        val arr = JSONArray()
+        for (id in optionIds) arr.put(id)
+        c.put("answers", arr)
+        sendRelationEvent(s, "m.poll.response", c, cb)
+    }
+
+    override fun endPoll(s: Session, pollEventId: String, cb: ChatBackend.Callback<String>) {
+        val c = JSONObject()
+        c.put("m.text", "投票已结束")
+        val rel = JSONObject()
+        rel.put("rel_type", "m.reference")
+        rel.put("event_id", pollEventId)
+        c.put("m.relates_to", rel)
+        sendRelationEvent(s, "m.poll.end", c, cb)
+        val target = core.db.byMsgId(acc.id, pollEventId)
+        if (target != null) {
+            try {
+                val ex = JSONObject(target.extra)
+                ex.put("closed", true)
+                core.db.updateExtra(acc.id, pollEventId, ex.toString())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun sendReaction(s: Session, targetEventId: String, key: String, cb: ChatBackend.Callback<String>) {
+        val c = JSONObject()
+        val rel = JSONObject()
+        rel.put("rel_type", "m.annotation")
+        rel.put("event_id", targetEventId)
+        rel.put("key", key)
+        c.put("m.relates_to", rel)
+        val target = core.db.byMsgId(acc.id, targetEventId)
+        if (target != null) {
+            try {
+                val ex = JSONObject(target.extra)
+                val reactions = ex.optJSONObject("reactions") ?: JSONObject()
+                val users = reactions.optJSONArray(key) ?: JSONArray()
+                var has = false
+                for (i in 0 until users.length()) if (users.optString(i) == acc.userId) has = true
+                if (!has) users.put(acc.userId)
+                reactions.put(key, users)
+                ex.put("reactions", reactions)
+                core.db.updateExtra(acc.id, targetEventId, ex.toString())
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (_: Exception) {
+            }
+        }
+        sendRelationEvent(s, "m.reaction", c, object : ChatBackend.Callback<String> {
+            override fun onOk(value: String) {
+                if (target != null && value.isNotEmpty()) {
+                    try {
+                        val ex = JSONObject(target.extra)
+                        val reactionEvents = ex.optJSONObject("reaction_events") ?: JSONObject()
+                        val keyEvents = reactionEvents.optJSONObject(key) ?: JSONObject()
+                        keyEvents.put(acc.userId, value)
+                        reactionEvents.put(key, keyEvents)
+                        ex.put("reaction_events", reactionEvents)
+                        core.db.updateExtra(acc.id, targetEventId, ex.toString())
+                    } catch (_: Exception) {
+                    }
+                }
+                cb.onOk(value)
+            }
+            override fun onErr(message: String) { cb.onErr(message) }
+        })
+    }
+
+    override fun removeReaction(s: Session, targetEventId: String, key: String, cb: ChatBackend.Callback<String>) {
+        val target = core.db.byMsgId(acc.id, targetEventId)
+        if (target == null) {
+            cb.onErr("找不到要取消的消息")
+            return
+        }
+        try {
+            val ex = JSONObject(target.extra)
+            val reactionEvents = ex.optJSONObject("reaction_events")
+            val keyEvents = reactionEvents?.optJSONObject(key)
+            val eventId = keyEvents?.optString(acc.userId).orEmpty()
+            if (eventId.isEmpty()) {
+                cb.onErr("没有找到自己的回应")
+                return
+            }
+            io.execute {
+                try {
+                    val txn = "x" + System.currentTimeMillis()
+                    raw("PUT", "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/redact/" + enc(eventId) + "/" + txn, JSONObject())
+                    val reactions = ex.optJSONObject("reactions")
+                    val users = reactions?.optJSONArray(key)
+                    if (reactions != null && users != null) {
+                        val out = JSONArray()
+                        for (i in 0 until users.length()) {
+                            val u = users.optString(i)
+                            if (u != acc.userId) out.put(u)
+                        }
+                        if (out.length() == 0) reactions.remove(key) else reactions.put(key, out)
+                        ex.put("reactions", reactions)
+                    }
+                    keyEvents?.remove(acc.userId)
+                    ex.put("reaction_events", reactionEvents)
+                    core.db.updateExtra(acc.id, targetEventId, ex.toString())
+                    core.dispatchMessages(acc.id, s.peerId)
+                    cb.onOk("")
+                } catch (e: Exception) {
+                    cb.onErr(msg(e))
+                }
+            }
+        } catch (e: Exception) {
+            cb.onErr("取消回应失败")
+        }
+    }
+
+    override fun sendEdit(s: Session, targetEventId: String, newBody: String, cb: ChatBackend.Callback<String>) {
+        val c = JSONObject()
+        c.put("msgtype", "m.text")
+        c.put("body", "* " + newBody)
+        val nc = JSONObject()
+        nc.put("msgtype", "m.text")
+        nc.put("body", newBody)
+        c.put("m.new_content", nc)
+        val rel = JSONObject()
+        rel.put("rel_type", "m.replace")
+        rel.put("event_id", targetEventId)
+        c.put("m.relates_to", rel)
+        val target = core.db.byMsgId(acc.id, targetEventId)
+        if (target != null) {
+            try {
+                val ex = JSONObject(target.extra)
+                ex.put("edited", true)
+                ex.remove("html")
+                core.db.updateBody(acc.id, targetEventId, newBody, ex.toString())
+                core.dispatchMessages(acc.id, s.peerId)
+            } catch (_: Exception) {
+            }
+        }
+        sendRelationEvent(s, "m.room.message", c, cb)
+    }
+
     override fun sendImage(s: Session, file: File, local: Msg) {
         io.execute {
             try {
@@ -772,7 +1081,8 @@ class MatrixBackend(
                 }
                 val body = JSONObject()
                 body.put("msgtype", "m.image")
-                body.put("body", file.name)
+                body.put("body", local.body.ifEmpty { file.name })
+                body.put("filename", file.name)
                 body.put("info", info)
                 val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
                 if (isEncryptedRoom(s.peerId)) {
@@ -822,7 +1132,8 @@ class MatrixBackend(
                 info.put("size", bytes.size)
                 val body = JSONObject()
                 body.put("msgtype", "m.file")
-                body.put("body", file.name)
+                body.put("body", local.body.ifEmpty { file.name })
+                body.put("filename", file.name)
                 body.put("info", info)
                 val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
                 if (isEncryptedRoom(s.peerId)) {
@@ -842,6 +1153,78 @@ class MatrixBackend(
                 core.db.markFailed(acc.id, local.localId)
                 core.dispatchMessages(acc.id, s.peerId)
                 core.toast("文件发送失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun sendVideo(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val bytes = readAll(file)
+                var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
+                if (mime == null || !mime.startsWith("video/")) mime = "video/mp4"
+                val info = JSONObject()
+                info.put("mimetype", mime)
+                info.put("size", bytes.size)
+                val body = JSONObject()
+                body.put("msgtype", "m.video")
+                body.put("body", local.body.ifEmpty { file.name })
+                body.put("filename", file.name)
+                body.put("info", info)
+                val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
+                if (isEncryptedRoom(s.peerId)) {
+                    val key = ByteArray(32)
+                    val iv = ByteArray(16)
+                    SecureRandom().nextBytes(key)
+                    SecureRandom().nextBytes(iv)
+                    val cipher = aesCtr(bytes, key, iv, Cipher.ENCRYPT_MODE)
+                    val up = rawUpload(upload, cipher, "application/octet-stream").optString("content_uri")
+                    body.put("file", fileObj(up, bytes, key, iv))
+                } else {
+                    val mxc = rawUpload(upload, bytes, mime).optString("content_uri")
+                    body.put("url", mxc)
+                }
+                sendRoomContent(s, body, local, "m.video")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("视频发送失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun sendAudio(s: Session, file: File, local: Msg) {
+        io.execute {
+            try {
+                val bytes = readAll(file)
+                var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
+                if (mime == null || !mime.startsWith("audio/")) mime = "audio/mp4"
+                val info = JSONObject()
+                info.put("mimetype", mime)
+                info.put("size", bytes.size)
+                val body = JSONObject()
+                body.put("msgtype", "m.audio")
+                body.put("body", local.body.ifEmpty { file.name })
+                body.put("filename", file.name)
+                body.put("info", info)
+                val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
+                if (isEncryptedRoom(s.peerId)) {
+                    val key = ByteArray(32)
+                    val iv = ByteArray(16)
+                    SecureRandom().nextBytes(key)
+                    SecureRandom().nextBytes(iv)
+                    val cipher = aesCtr(bytes, key, iv, Cipher.ENCRYPT_MODE)
+                    val up = rawUpload(upload, cipher, "application/octet-stream").optString("content_uri")
+                    body.put("file", fileObj(up, bytes, key, iv))
+                } else {
+                    val mxc = rawUpload(upload, bytes, mime).optString("content_uri")
+                    body.put("url", mxc)
+                }
+                sendRoomContent(s, body, local, "m.audio")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("语音发送失败：" + msg(e))
             }
         }
     }
@@ -1218,6 +1601,113 @@ class MatrixBackend(
                 core.refreshSessions()
                 cb.onOk(roomId)
             } catch (e: Exception) {
+                // 有些房间是 knock（需要管理员批准）。join 失败后再尝试申请，
+                // 成功后先建一个未加入的会话，等管理员批准后同步会自动补进来。
+                try {
+                    raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/knock", JSONObject())
+                    var s = core.db.session(acc.id, roomId)
+                    if (s == null) s = core.ensureSession(acc.id, roomId, displayName(roomId), "group")
+                    s.joined = false
+                    core.db.upsertSession(s)
+                    core.refreshSessions()
+                    cb.onOk(roomId)
+                } catch (_: Exception) {
+                    cb.onErr(msg(e))
+                }
+            }
+        }
+    }
+
+    override fun myPower(peerId: String): Int {
+        val direct = myPowers[peerId]
+        if (direct != null) return direct
+        return if (roomCreators[peerId] == acc.userId) 100 else 0
+    }
+
+    override fun kickUser(roomId: String, userId: String, reason: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                b.put("user_id", userId)
+                if (reason.isNotEmpty()) b.put("reason", reason)
+                raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/kick", b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun banUser(roomId: String, userId: String, reason: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                b.put("user_id", userId)
+                if (reason.isNotEmpty()) b.put("reason", reason)
+                raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/ban", b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun unbanUser(roomId: String, userId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                b.put("user_id", userId)
+                raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/unban", b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomMute(roomId: String, muted: Boolean, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val pl = raw("GET", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.power_levels/", null)
+                val events = pl.optJSONObject("events") ?: JSONObject()
+                events.put("m.room.message", if (muted) 50 else 0)
+                pl.put("events", events)
+                if (muted) pl.put("events_default", 50) else pl.put("events_default", 0)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.power_levels/", pl)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomName(roomId: String, name: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("name", name)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.name/", b)
+                roomNames[roomId] = name
+                val s = core.db.session(acc.id, roomId)
+                if (s != null) {
+                    s.name = name
+                    core.db.upsertSession(s)
+                }
+                core.refreshSessions()
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomTopic(roomId: String, topic: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("topic", topic)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.topic/", b)
+                roomTopics[roomId] = topic
+                cb.onOk("")
+            } catch (e: Exception) {
                 cb.onErr(msg(e))
             }
         }
@@ -1247,9 +1737,10 @@ class MatrixBackend(
                 }
                 if (avatar != null && avatar.exists()) {
                     val bytes = readAll(avatar)
+                    val mime = java.net.URLConnection.guessContentTypeFromName(avatar.name) ?: "image/jpeg"
                     val mxc = rawUpload(
                         "/_matrix/media/v3/upload?filename=" + Uri.encode(avatar.name),
-                        bytes, "image/*"
+                        bytes, mime
                     ).optString("content_uri")
                     val b = JSONObject()
                     b.put("avatar_url", mxc)
@@ -1395,6 +1886,71 @@ class MatrixBackend(
             resp.close()
         }
     }
+
+    override fun supportsRoomCreation(): Boolean = true
+
+    override fun createRoom(
+        name: String,
+        topic: String,
+        public: Boolean,
+        encrypted: Boolean,
+        joinRule: String,
+        history: String,
+        cb: ChatBackend.Callback<String>
+    ) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                b.put("name", name)
+                if (topic.isNotEmpty()) b.put("topic", topic)
+                b.put("preset", if (public) "public_chat" else "private_chat")
+                b.put("visibility", if (public) "public" else "private")
+                if (public) {
+                    val alias = "weave-" + System.currentTimeMillis().toString(36)
+                    b.put("room_alias_name", alias)
+                }
+                val init = JSONArray()
+                val jr = JSONObject()
+                jr.put("type", "m.room.join_rules")
+                jr.put("state_key", "")
+                val jrc = JSONObject()
+                jrc.put("join_rule", joinRule)
+                jr.put("content", jrc)
+                init.put(jr)
+                val hv = JSONObject()
+                hv.put("type", "m.room.history_visibility")
+                hv.put("state_key", "")
+                val hvc = JSONObject()
+                hvc.put("history_visibility", history)
+                hv.put("content", hvc)
+                init.put(hv)
+                if (encrypted) {
+                    val enc = JSONObject()
+                    enc.put("type", "m.room.encryption")
+                    enc.put("state_key", "")
+                    val ec = JSONObject()
+                    ec.put("algorithm", "m.megolm.v1.aes-sha2")
+                    enc.put("content", ec)
+                    init.put(enc)
+                }
+                b.put("initial_state", init)
+                val r = raw("POST", "/_matrix/client/v3/createRoom", b)
+                val roomId = r.optString("room_id")
+                if (roomId.isEmpty()) throw IOException("服务器没有返回房间 ID")
+                if (encrypted) encryptedRooms.add(roomId)
+                core.ensureSession(acc.id, roomId, name, "group")
+                core.refreshSessions()
+                cb.onOk(roomId)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun topicOf(peerId: String): String = roomTopics[peerId].orEmpty()
+    override fun joinRuleOf(peerId: String): String = roomJoinRules[peerId].orEmpty()
+    override fun historyVisibilityOf(peerId: String): String = roomHistory[peerId].orEmpty()
+    override fun isEncrypted(peerId: String): Boolean = isEncryptedRoom(peerId)
 
     override fun enrichSession(s: Session, cb: ChatBackend.Callback<Session>) {
         if (s.avatar.isNotEmpty()) {

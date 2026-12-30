@@ -296,6 +296,18 @@ class IconView(c: Context) : View(c) {
                 path.lineTo(17.4f, 13.6f)
                 c.drawPath(path, p)
             }
+            Glyph.MIC -> {
+                oval.set(8.6f, 3.2f, 15.4f, 14.2f)
+                c.drawRoundRect(oval, 3.4f, 3.4f, p)
+                path.moveTo(5.6f, 11.4f)
+                path.quadTo(5.6f, 17.2f, 12f, 17.2f)
+                path.quadTo(18.4f, 17.2f, 18.4f, 11.4f)
+                path.moveTo(12f, 17.2f)
+                path.lineTo(12f, 20.6f)
+                path.moveTo(8.8f, 20.6f)
+                path.lineTo(15.2f, 20.6f)
+                c.drawPath(path, p)
+            }
             Glyph.STAR -> {
                 path.reset()
                 for (i in 0 until 10) {

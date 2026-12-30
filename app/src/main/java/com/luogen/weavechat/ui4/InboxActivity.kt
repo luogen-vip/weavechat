@@ -524,6 +524,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             } else {
                 badge.visibility = View.GONE
             }
+            av.setOnClickListener { avatarInfo(s) }
             Ui.press(row) { openChat(s.peerId, s.name, s.kind) }
             row.setOnLongClickListener {
                 sessionMenu(s)
@@ -546,6 +547,58 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         i.putExtra("name", name)
         i.putExtra("kind", kind)
         startActivity(i)
+    }
+
+    private fun avatarInfo(s: Session) {
+        val backend = core.ensureBackend(account)
+        val shown = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+        val sheet = Sheet.of(this).title(shown)
+        val head = Ui.row(this)
+        head.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 10f))
+        val av = Ui.Avatar(this)
+        av.set(shown)
+        av.group(s.isGroup())
+        head.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 52f), Ui.dp(this, 52f)))
+        val col = Ui.col(this)
+        val addr = Ui.mono(this, s.peerId, 10f, Theme.SUB)
+        addr.isSingleLine = true
+        addr.ellipsize = TextUtils.TruncateAt.MIDDLE
+        col.addView(addr)
+        val kind = Ui.mono(this, if (s.isGroup()) "群聊/房间" else "私聊", 10f, Theme.SUB)
+        col.addView(kind)
+        if (s.isGroup()) {
+            col.addView(Ui.mono(this, if (backend.isEncrypted(s.peerId)) "端到端加密" else "未加密", 10f,
+                if (backend.isEncrypted(s.peerId)) Theme.ACCENT else Theme.SUB))
+        }
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.leftMargin = Ui.dp(this, 12f)
+        head.addView(col, lp)
+        sheet.custom(head)
+        if (s.avatar.isNotEmpty()) {
+            ImageCache.get(this).load(account.id, s.avatar) { bmp ->
+                if (bmp != null) runOnUiThread { av.bitmap(ImageCache.cropped(s.avatar, bmp, Ui.dp(this, 52f), Ui.dp(this, 14f).toFloat())) }
+            }
+        }
+        val topic = backend.topicOf(s.peerId)
+        if (topic.isNotEmpty()) sheet.note(topic)
+        if (s.isGroup()) {
+            val jr = when (backend.joinRuleOf(s.peerId)) {
+                "public" -> "任何人可直接加入"
+                "knock" -> "需要申请"
+                "invite" -> "仅邀请"
+                "restricted" -> "仅空间成员"
+                else -> "加入方式未知"
+            }
+            sheet.note(jr + " · " + (if (backend.isEncrypted(s.peerId)) "已加密" else "未加密"))
+        }
+        sheet.item(Glyph.SEND, "进入会话", Theme.INK) { openChat(s.peerId, s.name, s.kind) }
+        sheet.item(Glyph.INBOX, "从列表里找到这个会话", Theme.INK) { openChat(s.peerId, s.name, s.kind) }
+        sheet.item(Glyph.COPY, "复制地址 / ID", Theme.INK) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("peer", s.peerId))
+            Ui.notice(this, "已复制")
+        }
+        sheet.cancelRow().show()
     }
 
     private fun sessionMenu(s: Session) {
@@ -696,6 +749,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             countView.visibility = View.GONE
         } else {
             if (profile == null) profile = ProfilePane(this, core, account, this)
+            profile!!.refreshProfile()
             v = profile!!
             fab.visibility = View.GONE
             titleView.visibility = View.GONE

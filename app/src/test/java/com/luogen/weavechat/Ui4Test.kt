@@ -218,6 +218,44 @@ class Ui4Test {
     }
 
     @Test
+    fun pollAndReactionRender() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val core = Core.get(ApplicationProvider.getApplicationContext())
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = h.session!!.peerId
+        m.msgId = "%poll:test"
+        m.senderId = "@anna:matrix.org"
+        m.senderName = "Anna"
+        m.body = "周末去哪"
+        m.kind = "poll"
+        m.ts = System.currentTimeMillis() - 60_000
+        val options = org.json.JSONArray()
+            .put(JSONObject().put("id", "a").put("text", "爬山"))
+            .put(JSONObject().put("id", "b").put("text", "看电影"))
+        val ex = JSONObject()
+            .put("question", "周末去哪")
+            .put("max", 1)
+            .put("disclosed", true)
+            .put("closed", false)
+            .put("options", options)
+            .put("votes", JSONObject().put("@ming:matrix.org", org.json.JSONArray().put("a")))
+            .put("reactions", JSONObject().put("👍", org.json.JSONArray().put("@ming:matrix.org")))
+        m.extra = ex.toString()
+        core.db.insert(m)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", a.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        shoot(c.get(), "10-poll.png")
+        c.pause().stop().destroy()
+    }
+
+    @Test
     fun panesRender() {
         val h = ContextHolder()
         seed(h)
@@ -587,11 +625,16 @@ class Ui4Test {
         assertEquals("mxc://example.org/abc", file.mediaUrl)
 
         val audio = fill("m.audio", JSONObject().put("body", "voice.ogg"), "罗根")
-        assertEquals("file", audio.kind)
-        assertTrue(audio.body.startsWith("🎵 "))
+        assertEquals("audio", audio.kind)
+        assertEquals("voice.ogg", audio.body)
+
+        val video = fill("m.video", JSONObject().put("body", "旅行.mp4"), "罗根")
+        assertEquals("video", video.kind)
+        assertEquals("旅行.mp4", video.body)
 
         val loc = fill("m.location", JSONObject().put("geo_uri", "geo:25.1,98.5"), "罗根")
-        assertTrue(loc.body.startsWith("📍 geo:25.1,98.5"))
+        assertEquals("location", loc.kind)
+        assertEquals("geo:25.1,98.5", loc.body)
 
         val emote = fill("m.emote", JSONObject().put("body", "挥了挥手"), "罗根")
         assertEquals("* 罗根 挥了挥手", emote.body)
@@ -745,5 +788,63 @@ class Ui4Test {
 
     companion object {
         private var SEQ = 0
+    }
+
+    @Test
+    fun pollCarriesRealOptionsAndLimits() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val account = Account()
+        account.id = "poll"
+        account.protocol = Account.P_MATRIX
+        account.userId = "@poll:test"
+        val backend = MatrixBackend(app, Core.get(app), account)
+        val c = JSONObject()
+            .put("question", JSONObject().put("text", "周末去哪"))
+            .put("kind", "m.poll.undisclosed")
+            .put("max_selections", 2)
+            .put("answers", org.json.JSONArray()
+                .put(JSONObject().put("id", "a").put("text", JSONObject().put("text", "爬山")))
+                .put(JSONObject().put("id", "b").put("text", JSONObject().put("text", "看电影"))))
+        val m = Msg()
+        val meth = MatrixBackend::class.java.getDeclaredMethod(
+            "fillPoll", Msg::class.java, String::class.java, JSONObject::class.java
+        )
+        meth.isAccessible = true
+        meth.invoke(backend, m, "m.poll.start", c)
+        assertEquals("poll", m.kind)
+        assertEquals("周末去哪", m.body)
+        val ex = JSONObject(m.extra)
+        assertEquals(2, ex.getInt("max"))
+        assertEquals(false, ex.getBoolean("disclosed"))
+        assertEquals(2, ex.getJSONArray("options").length())
+        assertEquals("爬山", ex.getJSONArray("options").getJSONObject(0).getString("text"))
+    }
+
+    @Test
+    fun imageFilenameIsNotShownAsCaptionButRealCaptionIs() {
+        val filename = JSONObject().put("msgtype", "m.image").put("body", "IMG_001.jpg")
+            .put("filename", "IMG_001.jpg").put("url", "mxc://example.org/a")
+        assertEquals("", fill("m.image", filename, "罗根").body)
+
+        val caption = JSONObject().put("msgtype", "m.image").put("body", "海边的日落")
+            .put("filename", "IMG_002.jpg").put("url", "mxc://example.org/b")
+        assertEquals("海边的日落", fill("m.image", caption, "罗根").body)
+    }
+
+    @Test
+    fun messageExtraRoundTripsThroughStore() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = com.luogen.weavechat.core.MsgStore.get(app)
+        val m = Msg()
+        m.accountId = "extra"
+        m.peerId = "!room:test"
+        m.msgId = "$" + System.nanoTime() + ":test"
+        m.body = "问题"
+        m.kind = "poll"
+        m.extra = "{\"max\":2}"
+        db.insert(m)
+        val got = db.byMsgId("extra", m.msgId)
+        assertNotNull(got)
+        assertEquals("{\"max\":2}", got!!.extra)
     }
 }

@@ -16,6 +16,8 @@ class Msg {
     @JvmField var mediaUrl: String = ""
     @JvmField var localPath: String = ""
     @JvmField var mediaSize: Long = 0
+    /** 额外的结构化数据（JSON）：投票、回应表情、富文本、编辑标记、宽高等。 */
+    @JvmField var extra: String = ""
     @JvmField var state: String = "ok"     // ok | sending | failed | redacted
     @JvmField var readByPeer: Boolean = false
 
