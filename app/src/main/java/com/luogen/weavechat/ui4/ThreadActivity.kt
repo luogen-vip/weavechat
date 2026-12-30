@@ -2193,7 +2193,7 @@ class ThreadActivity : Activity(), Core.Listener {
             reload(true)
             Ui.notice(this, "名片已分享给 " + selected.size + " 个会话")
         })
-        sheet.custom(go)
+        sheet.footer(go, "取消")
         val tick = object : Runnable {
             override fun run() {
                 go.text = "分享给 " + picked.size + " 个会话"
@@ -3154,7 +3154,7 @@ class ThreadActivity : Activity(), Core.Listener {
             sheet.dismiss()
             forwardSheet(chosen)
         })
-        sheet.custom(go)
+        sheet.footer(go, "取消")
         // 行内的圆点已经能看出勾选状态；按钮文字用定时器更新，避免再去改 Sheet 的内部结构。
         val tick = object : Runnable {
             override fun run() {
@@ -3207,7 +3207,7 @@ class ThreadActivity : Activity(), Core.Listener {
             sheet.dismiss()
             doForward(msgs, selected)
         })
-        sheet.custom(go)
+        sheet.footer(go, "取消")
         val tick = object : Runnable {
             override fun run() {
                 go.text = "转发给 " + picked.size + " 个会话"

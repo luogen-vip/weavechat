@@ -639,8 +639,8 @@ class Ui4Test {
         assertTrue("点自己的头像应该先看资料", clickText(content, "分享我的名片"))
         idle()
         // 目标选择器必须出现会话名和完整 ID，并且没有自动发送。
-        assertTrue("分享要先选择目标", clickTextContains(content, "分享给"))
         shoot(a, "23-share-targets.png")
+        assertTrue("分享要先选择目标", clickTextContains(content, "分享给"))
         c.pause().stop().destroy()
     }
 
