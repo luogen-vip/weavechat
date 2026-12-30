@@ -308,6 +308,82 @@ class IconView(c: Context) : View(c) {
                 path.lineTo(15.2f, 20.6f)
                 c.drawPath(path, p)
             }
+            Glyph.PHONE -> {
+                path.moveTo(5.4f, 3.8f)
+                path.lineTo(8.8f, 3.8f)
+                path.lineTo(10.2f, 8.2f)
+                path.lineTo(8.1f, 10.1f)
+                path.quadTo(9.2f, 13.4f, 11.9f, 15.9f)
+                path.quadTo(13.8f, 17.4f, 15.2f, 17.9f)
+                path.lineTo(17.1f, 15.8f)
+                path.lineTo(20.8f, 17.2f)
+                path.lineTo(20.8f, 20.2f)
+                path.quadTo(20.8f, 21.2f, 19.8f, 21.2f)
+                path.quadTo(10.4f, 21.2f, 4.1f, 14.2f)
+                path.quadTo(2.8f, 12.7f, 2.8f, 4.8f)
+                path.quadTo(2.8f, 3.8f, 3.8f, 3.8f)
+                path.close()
+                c.drawPath(path, p)
+            }
+            Glyph.VIDEO -> {
+                oval.set(2.8f, 6.2f, 15.4f, 17.8f)
+                c.drawRoundRect(oval, 3f, 3f, p)
+                path.moveTo(15.4f, 10.2f)
+                path.lineTo(21.2f, 7.4f)
+                path.lineTo(21.2f, 16.6f)
+                path.lineTo(15.4f, 13.8f)
+                c.drawPath(path, p)
+            }
+            Glyph.SPEAKER -> {
+                path.moveTo(3.2f, 9.2f)
+                path.lineTo(6.2f, 9.2f)
+                path.lineTo(11.2f, 4.8f)
+                path.lineTo(11.2f, 19.2f)
+                path.lineTo(6.2f, 14.8f)
+                path.lineTo(3.2f, 14.8f)
+                path.close()
+                c.drawPath(path, p)
+                path.moveTo(14.6f, 9f)
+                path.quadTo(16.2f, 12f, 14.6f, 15f)
+                path.moveTo(17.6f, 6.6f)
+                path.quadTo(20.6f, 12f, 17.6f, 17.4f)
+                c.drawPath(path, p)
+            }
+            Glyph.CAMERA -> {
+                oval.set(3.2f, 7.2f, 18.2f, 18.2f)
+                c.drawRoundRect(oval, 3f, 3f, p)
+                path.moveTo(18.2f, 10.6f)
+                path.lineTo(21.2f, 8.4f)
+                path.lineTo(21.2f, 17f)
+                path.lineTo(18.2f, 14.8f)
+                c.drawPath(path, p)
+                c.drawCircle(15.6f, 8.2f, 1.5f, p)
+            }
+            Glyph.SWITCH -> {
+                path.moveTo(3.6f, 8.2f)
+                path.lineTo(18.2f, 8.2f)
+                path.moveTo(15.2f, 5.2f)
+                path.lineTo(18.4f, 8.2f)
+                path.lineTo(15.2f, 11.2f)
+                path.moveTo(20.4f, 16.2f)
+                path.lineTo(5.8f, 16.2f)
+                path.moveTo(8.8f, 13.2f)
+                path.lineTo(5.6f, 16.2f)
+                path.lineTo(8.8f, 19.2f)
+                c.drawPath(path, p)
+            }
+            Glyph.CHAT -> {
+                oval.set(3.2f, 4.2f, 20.8f, 17.6f)
+                c.drawRoundRect(oval, 4f, 4f, p)
+                path.moveTo(7.2f, 17.4f)
+                path.lineTo(6.2f, 21f)
+                path.lineTo(11f, 17.6f)
+                c.drawPath(path, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(8.4f, 11f, 1.2f, p)
+                c.drawCircle(12f, 11f, 1.2f, p)
+                c.drawCircle(15.6f, 11f, 1.2f, p)
+            }
             Glyph.STAR -> {
                 path.reset()
                 for (i in 0 until 10) {

@@ -1,0 +1,303 @@
+package com.luogen.weavechat.call
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.proto.ChatBackend
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/**
+ * 通话状态与信令的总入口。
+ *
+ * 媒体完全不在这里做：这里只负责“谁在呼叫谁、SDP/ICE 怎么穿过 Matrix/XMPP 到对面”，
+ * 真正的音视频在 CallActivity 里由 WebRtcEngine 建立。这样通知、锁屏接听和通话页
+ * 可以共用一套状态，不会出现“通知能接、页面接不了”的两套逻辑。
+ */
+object CallCenter {
+    const val INVITE = "m.call.invite"
+    const val ANSWER = "m.call.answer"
+    const val CANDIDATES = "m.call.candidates"
+    const val HANGUP = "m.call.hangup"
+    const val REJECT = "m.call.reject"
+    const val REACTION = "m.call.reaction"
+
+    class Call(
+        val accountId: String,
+        val roomId: String,
+        val callId: String,
+        val peerId: String,
+        val peerName: String,
+        val video: Boolean,
+        val incoming: Boolean,
+        val offerSdp: String?,
+        val group: Boolean = false,
+        val hostParty: String = "",
+        val createdAt: Long = System.currentTimeMillis()
+    ) {
+        @Volatile var answered: Boolean = false
+        @Volatile var connected: Boolean = false
+        @Volatile var remoteAnswer: String? = null
+        @Volatile var ended: Boolean = false
+        val pendingIce: MutableList<JSONObject> = ArrayList()
+        @Volatile var muted: Boolean = false
+        @Volatile var cameraOff: Boolean = false
+        @Volatile var speaker: Boolean = false
+    }
+
+    interface Listener {
+        fun onRemoteAnswer(sdp: String)
+        fun onRemoteIce(candidate: JSONObject)
+        fun onRemoteReaction(sender: String, emoji: String)
+        fun onEnded(reason: String)
+        fun onConnected()
+        fun onPeerJoined(peerId: String, partyId: String) {}
+        fun onPeerLeft(peerId: String) {}
+        fun onOffer(peerId: String, sdp: String) {}
+        fun onOfferParty(peerId: String, sdp: String, partyId: String) { onOffer(peerId, sdp) }
+        fun onAnswer(peerId: String, sdp: String) {}
+        fun onRemoteIceFrom(peerId: String, candidate: JSONObject) {}
+    }
+
+    @Volatile private var app: Context? = null
+    @Volatile var current: Call? = null
+    @Volatile var listener: Listener? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    fun install(ctx: Context) {
+        app = ctx.applicationContext
+        CallNotifications.install(ctx.applicationContext)
+    }
+
+    private fun core(): Core? = app?.let { Core.get(it) }
+
+    fun startOutgoing(ctx: Context, account: Account, session: Session, video: Boolean) {
+        if (!account.isMatrix() && !account.isXmpp()) return
+        val backend = core()?.ensureBackend(account) ?: return
+        if (!backend.supportsCalls()) {
+            CallUi.toast(ctx, "当前协议或服务器不支持通话")
+            return
+        }
+        if (current != null) {
+            CallUi.toast(ctx, "已经在通话中")
+            return
+        }
+        val callId = UUID.randomUUID().toString()
+        val peer = if (session.isGroup()) session.peerId else session.address()
+        val call = Call(
+            accountId = account.id,
+            roomId = session.peerId,
+            callId = callId,
+            peerId = peer,
+            peerName = if (session.name.isNotEmpty()) session.name else peer,
+            video = video,
+            incoming = false,
+            offerSdp = null,
+            group = session.isGroup(),
+            hostParty = account.userId + ":" + callId
+        )
+        current = call
+        if (!call.group) main.postDelayed({ timeout(call, false) }, 60_000)
+        val cls = if (call.group) GroupCallActivity::class.java else CallActivity::class.java
+        val i = Intent(ctx, cls)
+            .putExtra("account", account.id)
+            .putExtra("room", session.peerId)
+            .putExtra("callId", callId)
+            .putExtra("video", video)
+            .putExtra("group", call.group)
+            .putExtra("incoming", false)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        ctx.startActivity(i)
+    }
+
+    /** 后端从 timeline / XMPP 扩展里解出通话事件后统一送到这里。 */
+    fun onCallEvent(accountId: String, roomId: String, type: String, content: JSONObject, sender: String) {
+        val c = core() ?: return
+        val acc = c.accounts.get(accountId) ?: return
+        if (sender == acc.userId) return
+        val callId = content.optString("call_id")
+        if (callId.isEmpty()) return
+        val myParty = acc.userId + ":" + callId
+        val toParty = content.optString("to_party")
+        if (toParty.isNotEmpty() && toParty != myParty) return
+        val call = current
+        when (type) {
+            INVITE -> {
+                val offer = content.optJSONObject("offer")?.optString("sdp").orEmpty()
+                val video = content.optBoolean("video", false)
+                val group = content.optBoolean("group", false)
+                if (offer.isEmpty() && !group) return
+                if (call != null && call.callId != callId) {
+                    // 忙线：真实回一条 reject，不让对方一直响。
+                    val busy = JSONObject()
+                    busy.put("call_id", callId)
+                    busy.put("party_id", acc.userId + ":" + callId)
+                    busy.put("reason", "busy")
+                    rawSend(c, accountId, roomId, REJECT, busy)
+                    return
+                }
+                if (call != null && call.callId == callId) return
+                val sess = c.db.session(accountId, roomId)
+                val peerName = if (sess != null && sess.name.isNotEmpty()) sess.name else roomId
+                val incoming = Call(
+                    accountId = accountId,
+                    roomId = roomId,
+                    callId = callId,
+                    peerId = sender,
+                    peerName = peerName,
+                    video = video,
+                    incoming = true,
+                    offerSdp = if (offer.isEmpty()) null else offer,
+                    group = group,
+                    hostParty = content.optString("party_id", sender + ":" + callId)
+                )
+                current = incoming
+                app?.let { CallNotifications.showIncoming(it, incoming) }
+                main.postDelayed({ timeout(incoming, true) }, 60_000)
+            }
+            "m.call.join" -> {
+                if (call == null || call.callId != callId || !call.group) return
+                val party = content.optString("party_id", sender + ":" + callId)
+                listener?.onPeerJoined(sender, party)
+            }
+            "m.call.offer" -> {
+                if (call == null || call.callId != callId || !call.group) return
+                val sdp = content.optJSONObject("offer")?.optString("sdp").orEmpty()
+                if (sdp.isNotEmpty()) listener?.onOfferParty(sender, sdp, content.optString("party_id"))
+            }
+            ANSWER -> {
+                if (call == null || call.callId != callId) return
+                val sdp = content.optJSONObject("answer")?.optString("sdp").orEmpty()
+                if (sdp.isEmpty()) return
+                call.remoteAnswer = sdp
+                call.answered = true
+                if (call.group) listener?.onAnswer(sender, sdp) else listener?.onRemoteAnswer(sdp)
+            }
+            CANDIDATES -> {
+                if (call == null || call.callId != callId) return
+                val arr = content.optJSONArray("candidates") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    synchronized(call.pendingIce) { call.pendingIce.add(o) }
+                    if (call.group) listener?.onRemoteIceFrom(sender, o) else listener?.onRemoteIce(o)
+                }
+            }
+            "m.call.leave" -> {
+                if (call == null || call.callId != callId || !call.group) return
+                listener?.onPeerLeft(sender)
+            }
+            HANGUP, REJECT -> {
+                if (call == null || call.callId != callId) return
+                if (call.group && type == REJECT) {
+                    listener?.onPeerLeft(sender)
+                    return
+                }
+                val raw = content.optString("reason", if (type == REJECT) "declined" else "hangup")
+                val reason = when (raw) {
+                    "declined" -> "对方已拒绝"
+                    "busy" -> "对方忙线"
+                    "timeout" -> "对方无应答"
+                    "hangup" -> "对方已挂断"
+                    else -> if (raw.isBlank()) "通话已结束" else raw
+                }
+                listener?.onEnded(reason)
+                finish(call)
+            }
+            REACTION -> {
+                if (call == null || call.callId != callId) return
+                listener?.onRemoteReaction(sender, content.optString("emoji"))
+            }
+        }
+    }
+
+    fun send(call: Call, type: String, content: JSONObject, cb: ChatBackend.Callback<String>? = null) {
+        val c = core() ?: return
+        val payload = JSONObject(content.toString())
+        payload.put("call_id", call.callId)
+        payload.put("party_id", (c.accounts.get(call.accountId)?.userId ?: "") + ":" + call.callId)
+        rawSend(c, call.accountId, call.roomId, type, payload, cb)
+    }
+
+    private fun rawSend(
+        core: Core, accountId: String, roomId: String, type: String, content: JSONObject,
+        cb: ChatBackend.Callback<String>? = null
+    ) {
+        val acc = core.accounts.get(accountId) ?: return
+        val session = core.db.session(accountId, roomId) ?: Session().also {
+            it.accountId = accountId
+            it.peerId = roomId
+            it.kind = "dm"
+            it.name = roomId
+        }
+        val backend = core.backend(accountId) ?: core.ensureBackend(acc)
+        backend.sendCallEvent(session, type, content, object : ChatBackend.Callback<String> {
+            override fun onOk(value: String) { cb?.onOk(value) }
+            override fun onErr(message: String) { cb?.onErr(message) }
+        })
+    }
+
+    private fun timeout(call: Call, incoming: Boolean) {
+        if (current !== call || call.answered || call.ended) return
+        val c = JSONObject()
+        c.put("reason", "timeout")
+        if (call.group && call.hostParty.isNotEmpty() && incoming) c.put("to_party", call.hostParty)
+        send(call, if (incoming) REJECT else HANGUP, c)
+        listener?.onEnded(if (incoming) "未接听" else "对方无应答")
+        finish(call)
+    }
+
+    fun accept(ctx: Context, call: Call) {
+        call.answered = true
+        CallNotifications.cancel(ctx, call)
+        val cls = if (call.group) GroupCallActivity::class.java else CallActivity::class.java
+        val i = Intent(ctx, cls)
+            .putExtra("account", call.accountId)
+            .putExtra("room", call.roomId)
+            .putExtra("callId", call.callId)
+            .putExtra("video", call.video)
+            .putExtra("group", call.group)
+            .putExtra("incoming", true)
+            .putExtra("answer", true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        ctx.startActivity(i)
+    }
+
+    fun decline(ctx: Context, call: Call) {
+        val c = JSONObject()
+        c.put("reason", "declined")
+        if (call.group && call.hostParty.isNotEmpty()) c.put("to_party", call.hostParty)
+        send(call, REJECT, c)
+        finish(call)
+    }
+
+    fun leaveGroup(call: Call) {
+        val c = JSONObject()
+        c.put("reason", "leave")
+        send(call, "m.call.leave", c)
+        finish(call)
+    }
+
+    fun hangup(ctx: Context, call: Call, reason: String = "hangup") {
+        val c = JSONObject()
+        c.put("reason", reason)
+        send(call, HANGUP, c)
+        finish(call)
+    }
+
+    fun finish(call: Call) {
+        call.ended = true
+        if (current?.callId == call.callId) current = null
+        app?.let { CallNotifications.cancel(it, call) }
+    }
+
+    fun sendReaction(call: Call, emoji: String) {
+        val c = JSONObject()
+        c.put("emoji", emoji)
+        send(call, REACTION, c)
+    }
+}

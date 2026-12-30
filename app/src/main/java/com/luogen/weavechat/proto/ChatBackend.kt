@@ -6,6 +6,7 @@ import com.luogen.weavechat.core.Session
 import com.luogen.weavechat.core.UserInfo
 import java.io.File
 import java.io.InputStream
+import org.json.JSONObject
 
 /** 协议适配层：Matrix 与 XMPP 各自实现一套，界面只依赖这个接口。 */
 interface ChatBackend {
@@ -74,6 +75,12 @@ interface ChatBackend {
         cb.onErr("当前协议或服务器不支持取消表情回应")
     }
 
+    /** 音视频通话：Matrix 走房间事件，XMPP 走自定义 call 扩展。 */
+    fun supportsCalls(): Boolean = false
+    fun sendCallEvent(s: Session, type: String, content: JSONObject, cb: Callback<String>) {
+        cb.onErr("当前协议或服务器不支持通话")
+    }
+
     /** 编辑自己发过的消息。 */
     fun supportsEdits(): Boolean = false
     fun sendEdit(s: Session, targetEventId: String, newBody: String, cb: Callback<String>) {
@@ -98,6 +105,27 @@ interface ChatBackend {
         )
     }
 
+    /** XMPP 额外需要房间密码；Matrix 忽略 password。 */
+    fun createRoomEx(
+        name: String, topic: String, public: Boolean, encrypted: Boolean,
+        joinRule: String, history: String, password: String, cb: Callback<String>
+    ) {
+        createRoom(name, topic, public, encrypted, joinRule, history, cb)
+    }
+
+    /** XMPP MUC 配置；Matrix 用单独的电源/状态接口。 */
+    fun setRoomConfig(
+        roomId: String, name: String, topic: String, membersOnly: Boolean,
+        password: String, history: String, cb: Callback<String>
+    ) {
+        cb.onErr("当前协议不支持修改群配置")
+    }
+
+    /** 邀请某个账号进群；Matrix 是 invite，XMPP 是 MUC 邀请（成员房会先授权成员）。 */
+    fun inviteToRoom(roomId: String, userId: String, cb: Callback<String>) {
+        cb.onErr("当前协议不支持邀请成员")
+    }
+
     /** joinRule: public / knock / invite；history: joined / shared / world_readable。 */
     open fun createRoom(
         name: String, topic: String, public: Boolean, encrypted: Boolean,
@@ -117,6 +145,29 @@ interface ChatBackend {
 
     /** 当前账号在 Matrix 房间里的 power level；XMPP 返回 -1。 */
     fun myPower(peerId: String): Int = -1
+
+    /** Matrix 房间升级 / 服务器 ACL / 固定消息 / 群头像。 */
+    fun upgradeRoom(roomId: String, newVersion: String, cb: Callback<String>) {
+        cb.onErr("当前协议不支持房间升级")
+    }
+    fun setRoomAvatar(roomId: String, file: File, cb: Callback<String>) {
+        cb.onErr("当前协议不支持修改群头像")
+    }
+    fun setRoomAcl(roomId: String, allow: List<String>, deny: List<String>, cb: Callback<String>) {
+        cb.onErr("当前协议不支持服务器 ACL")
+    }
+    fun pinnedEvents(roomId: String, cb: Callback<List<String>>) {
+        cb.onErr("当前协议不支持固定消息")
+    }
+    fun setPinned(roomId: String, eventId: String, pin: Boolean, cb: Callback<String>) {
+        cb.onErr("当前协议不支持固定消息")
+    }
+    fun setRoomJoinRule(roomId: String, rule: String, cb: Callback<String>) {
+        cb.onErr("当前协议不支持修改加入方式")
+    }
+    fun setRoomHistory(roomId: String, visibility: String, cb: Callback<String>) {
+        cb.onErr("当前协议不支持修改历史可见性")
+    }
 
     fun kickUser(roomId: String, userId: String, reason: String, cb: Callback<String>) {
         cb.onErr("当前协议不支持移出成员")

@@ -157,8 +157,8 @@ class DiscoverPane(
 
     private fun createRoomDialog() {
         val ctx = context
-        val s = Sheet.of(ctx as android.app.Activity).title("创建公开群 / 房间")
-        s.note("Matrix 房间会按下面的加入规则创建；加密房间创建后自动启用端到端加密。")
+        val s = Sheet.of(ctx as android.app.Activity).title(if (account.isXmpp()) "创建 XMPP 群" else "创建公开群 / 房间")
+        s.note(if (account.isXmpp()) "XMPP 群会按下面的规则创建；密码房只有知道密码的人能进。" else "Matrix 房间会按下面的加入规则创建；加密房间创建后自动启用端到端加密。")
         val name = Ui.field(ctx, "群名称", "例如：周末技术闲聊")
         s.custom(name.box)
         val topic = Ui.field(ctx, "简介（可不填）", "这个群聊什么")
@@ -174,7 +174,9 @@ class DiscoverPane(
         val pub = Ui.SwitchRow(ctx, "公开到房间目录", "关闭后别人搜不到，只能靠地址或邀请进入", true, null)
         s.custom(pub)
         val enc = Ui.SwitchRow(ctx, "端到端加密", "开启后新消息加密，历史消息不受影响", true, null)
-        s.custom(enc)
+        if (!account.isXmpp()) s.custom(enc)
+        val pwd = if (account.isXmpp()) Ui.field(ctx, "房间密码（可不填）", "留空就是不设密码") else null
+        if (pwd != null) s.custom(pwd.box)
         val btn = Ui.primary(ctx, "创建", Runnable {
             val n = name.value()
             if (n.isEmpty()) {
@@ -192,8 +194,8 @@ class DiscoverPane(
                 1 -> "shared"
                 else -> "world_readable"
             }
-            core.ensureBackend(account).createRoom(
-                n, topic.value(), pub.value(), enc.value(), joinRule, history,
+            core.ensureBackend(account).createRoomEx(
+                n, topic.value(), pub.value(), enc.value(), joinRule, history, pwd?.value().orEmpty(),
                 object : ChatBackend.Callback<String> {
                 override fun onOk(value: String) {
                     if (value.isEmpty()) return

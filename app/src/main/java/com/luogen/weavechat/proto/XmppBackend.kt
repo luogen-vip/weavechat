@@ -2,6 +2,7 @@ package com.luogen.weavechat.proto
 
 import android.content.Context
 import com.luogen.weavechat.App
+import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.Msg
@@ -44,6 +45,7 @@ import org.jivesoftware.smackx.muc.MultiUserChat
 import org.jivesoftware.smackx.muc.MultiUserChatManager
 import org.jivesoftware.smackx.muc.Occupant
 import org.jivesoftware.smackx.xhtmlim.packet.XHTMLExtension
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jivesoftware.smackx.ping.PingManager
 import org.jivesoftware.smackx.receipts.DeliveryReceipt
@@ -97,6 +99,7 @@ class XmppBackend(
     private val fallbackSeq = AtomicLong()
     private val known = ConcurrentHashMap<String, Session>()
     private val mucs = ConcurrentHashMap<String, MultiUserChat>()
+    private val mamQueries = ConcurrentHashMap<String, MamManager.MamQuery>()
     private val mucNicks = ConcurrentHashMap<String, String>()
     private val chats = ConcurrentHashMap<String, Chat>()
     /** 已经给哪个 MultiUserChat 对象挂过监听，防止重复加入时同一条群消息被处理多次。 */
@@ -411,6 +414,8 @@ class XmppBackend(
     /** 对方发来的消息（包括 carbon 副本）。 */
     private fun handleAnyMessage(m: Message?, fromBare: String?, outgoing: Boolean = false) {
         if (m == null || fromBare == null) return
+        if (takeCallEvent(m, fromBare, outgoing)) return
+        if (takeWeaveEvent(m, fromBare, outgoing, if (outgoing) acc.userId else fromBare)) return
         val geo = geoUriOf(m)
         if (m.body == null && m.getExtension(NS_CHATSTATES) == null && geo == null) return
         val peer = fromBare
@@ -675,7 +680,7 @@ class XmppBackend(
     override fun loadHistory(s: Session, limit: Int) {
         io.execute {
             try {
-                if (s.isGroup()) return@execute
+                if (s.isGroup()) { loadMucHistory(s, limit, false); return@execute }
                 val mam = MamManager.getInstanceFor(con)
                 if (!mam.isSupported) return@execute
                 val jid = JidCreate.entityBareFrom(s.peerId)
@@ -707,6 +712,154 @@ class XmppBackend(
                 }
                 core.dispatchMessages(acc.id, s.peerId)
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun loadMoreHistory(s: Session, limit: Int) {
+        if (!s.isGroup()) { loadHistory(s, limit); return }
+        io.execute {
+            try { loadMucHistory(s, limit, true) } catch (_: Exception) {}
+        }
+    }
+
+    /** 群聊 MAM：先取最近一页，上滑时用同一个查询往前翻。 */
+    private fun loadMucHistory(s: Session, limit: Int, older: Boolean) {
+        val mam = MamManager.getInstanceFor(con)
+        if (!mam.isSupported) return
+        val jid = JidCreate.entityBareFrom(s.peerId)
+        val q = mamQueries.getOrPut(s.peerId) { mam.queryMostRecentPage(jid, limit) }
+        val list = if (older) q.pagePrevious(limit) else q.messages
+        for (m in list) {
+            if (m.body == null) continue
+            val id = stanzaId(m)
+            if (core.db.exists(acc.id, id)) continue
+            val msg = Msg()
+            msg.accountId = acc.id
+            msg.peerId = s.peerId
+            msg.msgId = id
+            val nick = if (m.from == null) "" else m.from.getResourceOrEmpty().toString()
+            msg.senderId = if (nick.isNotEmpty() && nick == mucNicks[s.peerId]) acc.userId
+            else if (m.from == null) s.peerId else m.from.toString()
+            msg.outgoing = msg.senderId.equals(acc.userId, ignoreCase = true)
+            msg.senderName = if (nick.isNotEmpty()) nick else s.peerId
+            msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
+            val body = m.body
+            val media = oobUrl(m) ?: if (isMediaUrl(body)) body.trim() else null
+            if (media != null) {
+                msg.kind = mediaKind(media)
+                msg.mediaUrl = media
+                msg.body = body.replace(media, "").trim()
+            } else {
+                msg.kind = "text"
+                msg.body = body
+            }
+            msg.state = "ok"
+            core.db.insert(msg)
+        }
+        core.dispatchMessages(acc.id, s.peerId)
+    }
+
+    override fun createRoom(name: String, topic: String, public: Boolean, encrypted: Boolean, cb: ChatBackend.Callback<String>) {
+        createRoomEx(name, topic, public, false, if (public) "public" else "invite", if (public) "shared" else "joined", "", cb)
+    }
+
+    override fun createRoom(name: String, topic: String, public: Boolean, encrypted: Boolean, joinRule: String, history: String, cb: ChatBackend.Callback<String>) {
+        createRoomEx(name, topic, public, false, joinRule, history, "", cb)
+    }
+
+    override fun createRoomEx(
+        name: String, topic: String, public: Boolean, encrypted: Boolean,
+        joinRule: String, history: String, password: String, cb: ChatBackend.Callback<String>
+    ) {
+        io.execute {
+            try {
+                val domain = mucDomain() ?: throw IOException("服务器没有配置群组服务")
+                val local = "weave" + System.currentTimeMillis().toString().takeLast(8)
+                val roomJid = JidCreate.entityBareFrom(local + "@" + domain)
+                val mgr = MultiUserChatManager.getInstanceFor(con)
+                val muc = mgr.getMultiUserChat(roomJid)
+                val nick = Resourcepart.from("owner" + (System.currentTimeMillis() % 10000))
+                muc.createOrJoin(nick)
+                val form = muc.getConfigurationForm()
+                val fill = form.getFillableForm()
+                setField(fill, "muc#roomconfig_roomname", name)
+                setField(fill, "muc#roomconfig_roomdesc", topic)
+                setField(fill, "muc#roomconfig_publicroom", public)
+                setField(fill, "muc#roomconfig_persistentroom", true)
+                setField(fill, "muc#roomconfig_membersonly", joinRule == "invite")
+                setField(fill, "muc#roomconfig_passwordprotectedroom", password.isNotEmpty())
+                if (password.isNotEmpty()) setField(fill, "muc#roomconfig_roomsecret", password)
+                setField(fill, "muc#roomconfig_whois", if (joinRule == "invite") "moderators" else "anyone")
+                setField(fill, "muc#roomconfig_historylength", if (history == "joined") "0" else "50")
+                muc.sendConfigurationForm(fill)
+                try { muc.leave() } catch (_: Exception) {}
+                mucs.remove(roomJid.toString())
+                mucNicks.remove(roomJid.toString())
+                joinMuc(roomJid.toString(), false)
+                val s = core.ensureSession(acc.id, roomJid.toString(), name, "group")
+                s.joined = true
+                core.db.upsertSession(s)
+                core.refreshSessions()
+                cb.onOk(roomJid.toString())
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    private fun setField(fill: FillableForm, field: String, value: Any) {
+        try {
+            if (fill.getField(field) == null) return
+            when (value) {
+                is Boolean -> fill.setAnswer(field, value)
+                is String -> fill.setAnswer(field, value)
+                else -> fill.setAnswer(field, value.toString())
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun inviteToRoom(roomId: String, userId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val muc = joinMuc(roomId, false)
+                val jid = JidCreate.entityBareFrom(userId.trim())
+                // 成员专属房必须先给成员身份，否则邀请也会被服务器拒绝。
+                try { muc.grantMembership(jid) } catch (_: Exception) {}
+                muc.invite(jid, "邀请你加入「" + roomName(roomId) + "」")
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun setRoomConfig(
+        roomId: String, name: String, topic: String, membersOnly: Boolean,
+        password: String, history: String, cb: ChatBackend.Callback<String>
+    ) {
+        io.execute {
+            try {
+                val muc = joinMuc(roomId, false)
+                val form = muc.getConfigurationForm()
+                val fill = form.getFillableForm()
+                if (name.isNotEmpty()) setField(fill, "muc#roomconfig_roomname", name)
+                setField(fill, "muc#roomconfig_roomdesc", topic)
+                setField(fill, "muc#roomconfig_membersonly", membersOnly)
+                setField(fill, "muc#roomconfig_passwordprotectedroom", password.isNotEmpty())
+                if (password.isNotEmpty()) setField(fill, "muc#roomconfig_roomsecret", password)
+                setField(fill, "muc#roomconfig_historylength", if (history == "joined") "0" else "50")
+                muc.sendConfigurationForm(fill)
+                val s = core.db.session(acc.id, roomId)
+                if (s != null && name.isNotEmpty()) {
+                    s.name = name
+                    core.db.upsertSession(s)
+                    core.refreshSessions()
+                }
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
             }
         }
     }
@@ -753,6 +906,18 @@ class XmppBackend(
         val muc = MultiUserChatManager.getInstanceFor(con).getMultiUserChat(jid)
         if (mucBound[muc] == null) {
         muc.addMessageListener { m ->
+            val nick0 = if (m.from == null) "" else m.from.getResourceOrEmpty().toString()
+            val full0 = if (m.from == null) room else m.from.toString()
+            if (takeCallEvent(m, room, false, full0, nick0)) return@addMessageListener
+            var eventSender = full0
+            try {
+                val ff = m.from?.asEntityFullJidIfPossible()
+                if (ff != null) {
+                    val occ = muc.getOccupant(ff)
+                    if (occ?.jid != null) eventSender = occ.jid.toString()
+                }
+            } catch (_: Exception) {}
+            if (takeWeaveEvent(m, room, false, eventSender, nick0, true)) return@addMessageListener
             if (m.body == null) return@addMessageListener
             val nick = if (m.from == null) "" else m.from.getResourceOrEmpty().toString()
             val full = if (m.from == null) room else m.from.toString()
@@ -806,6 +971,267 @@ class XmppBackend(
         mucNicks[room] = nick.toString()
         core.ensureSession(acc.id, room, roomName(room), "group")
         return muc
+    }
+
+    /** XMPP 的投票、回应、编辑：同样是自定义扩展，真实写入对端数据库。 */
+    private fun takeWeaveEvent(m: Message, peer: String, outgoing: Boolean, sender: String, nick: String = "", group: Boolean = false): Boolean {
+        val el = m.getExtension("weavechat", NS_WEAVE) as? StandardExtensionElement ?: return false
+        if (outgoing) return true
+        if (group && nick.isNotEmpty() && nick == mucNicks[peer]) return true
+        val raw = el.text ?: return true
+        val o = try { JSONObject(raw) } catch (_: Exception) { return true }
+        val t = o.optString("t")
+        if (t.isEmpty()) return true
+        val target = o.optString("target")
+        when (t) {
+            "poll" -> {
+                val sid = stanzaId(m)
+                if (core.db.exists(acc.id, sid)) return true
+                val ex = JSONObject()
+                ex.put("question", o.optString("q"))
+                ex.put("disclosed", o.optBoolean("disclosed", true))
+                ex.put("max", o.optInt("max", 1))
+                ex.put("closed", false)
+                ex.put("votes", JSONObject())
+                ex.put("options", o.optJSONArray("options") ?: JSONArray())
+                val msg = Msg()
+                msg.accountId = acc.id
+                msg.peerId = peer
+                msg.msgId = sid
+                msg.senderId = sender
+                msg.senderName = if (nick.isNotEmpty()) nick else displayFor(sender)
+                msg.ts = System.currentTimeMillis()
+                msg.outgoing = false
+                msg.state = "ok"
+                msg.kind = "poll"
+                msg.body = o.optString("q")
+                msg.extra = ex.toString()
+                core.onIncoming(acc.id, peer, msg, if (group) peer else displayFor(peer), if (group) "group" else "dm", !core.isOpen(acc.id, peer))
+            }
+            "pollvote" -> {
+                val targetMsg = core.db.byMsgId(acc.id, target) ?: return true
+                val ex = try { JSONObject(targetMsg.extra) } catch (_: Exception) { JSONObject() }
+                val votes = ex.optJSONObject("votes") ?: JSONObject()
+                votes.put(sender, o.optJSONArray("answers") ?: JSONArray())
+                ex.put("votes", votes)
+                core.db.updateExtra(acc.id, target, ex.toString())
+                core.dispatchMessages(acc.id, peer)
+            }
+            "pollend" -> {
+                val targetMsg = core.db.byMsgId(acc.id, target) ?: return true
+                val ex = try { JSONObject(targetMsg.extra) } catch (_: Exception) { JSONObject() }
+                ex.put("closed", true)
+                core.db.updateExtra(acc.id, target, ex.toString())
+                core.dispatchMessages(acc.id, peer)
+            }
+            "reaction" -> {
+                val targetMsg = core.db.byMsgId(acc.id, target) ?: return true
+                val ex = try { JSONObject(targetMsg.extra) } catch (_: Exception) { JSONObject() }
+                val reactions = ex.optJSONObject("reactions") ?: JSONObject()
+                val key = o.optString("key")
+                val users = reactions.optJSONArray(key) ?: JSONArray()
+                val remove = o.optBoolean("remove", false)
+                val next = JSONArray()
+                for (i in 0 until users.length()) {
+                    val u = users.optString(i)
+                    if (u != sender) next.put(u)
+                }
+                if (!remove) next.put(sender)
+                reactions.put(key, next)
+                ex.put("reactions", reactions)
+                core.db.updateExtra(acc.id, target, ex.toString())
+                core.dispatchMessages(acc.id, peer)
+            }
+            "edit" -> {
+                val targetMsg = core.db.byMsgId(acc.id, target) ?: return true
+                val ex = try { JSONObject(targetMsg.extra) } catch (_: Exception) { JSONObject() }
+                ex.put("edited", true)
+                core.db.updateBody(acc.id, target, o.optString("body"), ex.toString())
+                core.dispatchMessages(acc.id, peer)
+            }
+        }
+        return true
+    }
+
+    private fun sendWeaveRaw(s: Session, json: JSONObject, body: String?, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val jid = JidCreate.entityBareFrom(if (s.isGroup()) s.peerId else s.address())
+                val mt = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+                val m = Message(jid, mt)
+                if (!body.isNullOrEmpty()) m.body = body
+                val el = StandardExtensionElement.builder("weavechat", NS_WEAVE).setText(json.toString()).build()
+                m.addExtension(el)
+                val id = "we" + System.currentTimeMillis() + (Math.random() * 100000).toInt()
+                m.stanzaId = id
+                (con ?: throw IOException("未连接")).sendStanza(m)
+                cb.onOk(id)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun supportsPolls(): Boolean = true
+    override fun supportsReactions(): Boolean = true
+    override fun supportsEdits(): Boolean = true
+
+    override fun sendPoll(s: Session, question: String, options: List<String>, maxSelections: Int, disclosed: Boolean, cb: ChatBackend.Callback<String>) {
+        val o = JSONObject()
+        o.put("t", "poll")
+        o.put("q", question)
+        o.put("max", maxSelections)
+        o.put("disclosed", disclosed)
+        val arr = JSONArray()
+        for ((i, t) in options.withIndex()) arr.put(JSONObject().put("id", "opt" + (i + 1)).put("text", t))
+        o.put("options", arr)
+        sendWeaveRaw(s, o, question, cb)
+    }
+
+    override fun votePoll(s: Session, pollEventId: String, optionIds: List<String>, cb: ChatBackend.Callback<String>) {
+        val o = JSONObject()
+        o.put("t", "pollvote")
+        o.put("target", pollEventId)
+        val arr = JSONArray()
+        for (id in optionIds) arr.put(id)
+        o.put("answers", arr)
+        val target = core.db.byMsgId(acc.id, pollEventId)
+        if (target != null) {
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            val votes = ex.optJSONObject("votes") ?: JSONObject()
+            votes.put(acc.userId, arr)
+            ex.put("votes", votes)
+            core.db.updateExtra(acc.id, pollEventId, ex.toString())
+            core.dispatchMessages(acc.id, s.peerId)
+        }
+        sendWeaveRaw(s, o, null, cb)
+    }
+
+    override fun endPoll(s: Session, pollEventId: String, cb: ChatBackend.Callback<String>) {
+        val o = JSONObject()
+        o.put("t", "pollend")
+        o.put("target", pollEventId)
+        val target = core.db.byMsgId(acc.id, pollEventId)
+        if (target != null) {
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            ex.put("closed", true)
+            core.db.updateExtra(acc.id, pollEventId, ex.toString())
+            core.dispatchMessages(acc.id, s.peerId)
+        }
+        sendWeaveRaw(s, o, null, cb)
+    }
+
+    override fun sendReaction(s: Session, targetEventId: String, key: String, cb: ChatBackend.Callback<String>) {
+        val target = core.db.byMsgId(acc.id, targetEventId)
+        if (target != null) {
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            val reactions = ex.optJSONObject("reactions") ?: JSONObject()
+            val users = reactions.optJSONArray(key) ?: JSONArray()
+            var found = false
+            for (i in 0 until users.length()) if (users.optString(i) == acc.userId) found = true
+            if (!found) users.put(acc.userId)
+            reactions.put(key, users)
+            ex.put("reactions", reactions)
+            core.db.updateExtra(acc.id, targetEventId, ex.toString())
+            core.dispatchMessages(acc.id, s.peerId)
+        }
+        val o = JSONObject()
+        o.put("t", "reaction")
+        o.put("target", targetEventId)
+        o.put("key", key)
+        sendWeaveRaw(s, o, null, cb)
+    }
+
+    override fun removeReaction(s: Session, targetEventId: String, key: String, cb: ChatBackend.Callback<String>) {
+        val target = core.db.byMsgId(acc.id, targetEventId)
+        if (target != null) {
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            val reactions = ex.optJSONObject("reactions") ?: JSONObject()
+            val users = reactions.optJSONArray(key) ?: JSONArray()
+            val next = JSONArray()
+            for (i in 0 until users.length()) {
+                val u = users.optString(i)
+                if (u != acc.userId) next.put(u)
+            }
+            reactions.put(key, next)
+            ex.put("reactions", reactions)
+            core.db.updateExtra(acc.id, targetEventId, ex.toString())
+            core.dispatchMessages(acc.id, s.peerId)
+        }
+        val o = JSONObject()
+        o.put("t", "reaction")
+        o.put("target", targetEventId)
+        o.put("key", key)
+        o.put("remove", true)
+        sendWeaveRaw(s, o, null, cb)
+    }
+
+    override fun sendEdit(s: Session, targetEventId: String, newBody: String, cb: ChatBackend.Callback<String>) {
+        val target = core.db.byMsgId(acc.id, targetEventId)
+        if (target != null) {
+            val ex = try { JSONObject(target.extra) } catch (_: Exception) { JSONObject() }
+            ex.put("edited", true)
+            core.db.updateBody(acc.id, targetEventId, newBody, ex.toString())
+            core.dispatchMessages(acc.id, s.peerId)
+        }
+        val o = JSONObject()
+        o.put("t", "edit")
+        o.put("target", targetEventId)
+        o.put("body", newBody)
+        sendWeaveRaw(s, o, null, cb)
+    }
+
+    /** 织语客户端之间的通话信令，放在普通 XMPP message 的自定义扩展里；不产生聊天消息。 */
+    private fun takeCallEvent(m: Message, roomOrPeer: String, outgoing: Boolean, fullFrom: String = "", nick: String = ""): Boolean {
+        val el = m.getExtension("call", NS_CALL) as? StandardExtensionElement ?: return false
+        if (outgoing) return true
+        if (m.type == Message.Type.groupchat && nick.isNotEmpty() && nick == mucNicks[roomOrPeer]) return true
+        val raw = el.text ?: return true
+        val payload = try { JSONObject(raw) } catch (_: Exception) { return true }
+        val type = payload.optString("t")
+        if (type.isEmpty()) return true
+        var sender = roomOrPeer
+        if (m.type == Message.Type.groupchat) {
+            sender = fullFrom
+            try {
+                val ff = m.from?.asEntityFullJidIfPossible()
+                if (ff != null) {
+                    val occ = mucs[roomOrPeer]?.getOccupant(ff)
+                    if (occ?.jid != null) sender = occ.jid.toString()
+                }
+            } catch (_: Exception) {}
+        }
+        if (sender.equals(acc.userId, ignoreCase = true)) return true
+        val json = payload
+        val callRoom = if (m.type == Message.Type.groupchat) roomOrPeer else roomOrPeer
+        CallCenter.onCallEvent(acc.id, callRoom, type, json, sender)
+        return true
+    }
+
+    override fun supportsCalls(): Boolean = true
+
+    override fun supportsRoomCreation(): Boolean = true
+
+    override fun sendCallEvent(s: Session, type: String, content: JSONObject, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val jid = JidCreate.entityBareFrom(if (s.isGroup()) s.peerId else s.address())
+                val mt = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+                val m = Message(jid, mt)
+                val payload = JSONObject(content.toString())
+                payload.put("t", type)
+                val el = StandardExtensionElement.builder("call", NS_CALL)
+                    .setText(payload.toString())
+                    .build()
+                m.addExtension(el)
+                val id = "call-" + System.currentTimeMillis() + "-" + (Math.random() * 100000).toInt()
+                m.stanzaId = id
+                (con ?: throw IOException("未连接")).sendStanza(m)
+                cb.onOk(id)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
     }
 
     private fun roomName(room: String): String {
@@ -1096,6 +1522,8 @@ class XmppBackend(
 
     companion object {
         private const val NS_CHATSTATES = "http://jabber.org/protocol/chatstates"
+        private const val NS_CALL = "urn:weavechat:call"
+        private const val NS_WEAVE = "urn:weavechat:msg"
         private const val NS_OOB = "jabber:x:oob"
 
         private fun isMediaUrl(s: String?): Boolean {

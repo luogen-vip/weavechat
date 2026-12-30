@@ -66,6 +66,8 @@ class Account {
 
     fun isMatrix(): Boolean = P_MATRIX == protocol
 
+    fun isXmpp(): Boolean = P_XMPP == protocol
+
     fun shortName(): String {
         if (displayName.isNotEmpty()) return displayName
         val u = userId

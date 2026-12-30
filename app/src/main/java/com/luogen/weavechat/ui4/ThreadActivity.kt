@@ -37,6 +37,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.core.Msg
 import com.luogen.weavechat.core.Session
 import com.luogen.weavechat.core.UserInfo
@@ -281,6 +282,14 @@ class ThreadActivity : Activity(), Core.Listener {
         subtitle.setPadding(0, Ui.dp(this, 2f), 0, 0)
         subtitle.isSingleLine = true
         who.addView(subtitle)
+        if (backend.supportsCalls()) {
+            bar.addView(Ui.iconButton(this, Glyph.PHONE, Theme.SUB) {
+                CallCenter.startOutgoing(this, account, session, false)
+            })
+            bar.addView(Ui.iconButton(this, Glyph.VIDEO, Theme.SUB) {
+                CallCenter.startOutgoing(this, account, session, true)
+            })
+        }
         bar.addView(Ui.iconButton(this, Glyph.MORE, Theme.SUB) { menu() })
         page.addView(Ui.hair(this))
 
@@ -1193,6 +1202,15 @@ class ThreadActivity : Activity(), Core.Listener {
             }.start()
             return
         }
+        if (req == REQ_ROOM_AVATAR) {
+            val uri = data?.data ?: return
+            val f = copyUri(uri, "room_avatar_" + System.currentTimeMillis() + ".jpg") ?: return
+            backend.setRoomAvatar(session.peerId, f, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) { runOnUiThread { Ui.notice(this@ThreadActivity, "群头像已更新"); reload(false) } }
+                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
+            })
+            return
+        }
         if (req != REQ_IMAGE) return
         Thread {
             try {
@@ -1227,8 +1245,8 @@ class ThreadActivity : Activity(), Core.Listener {
             Ui.notice(this, if (muted) "已恢复通知" else "已静音：这个会话来消息不再弹通知")
         }
         if (session.isGroup()) s.item(Glyph.USERS, "看看成员", Theme.INK) { showMembers() }
-        if (session.isGroup() && account.isMatrix() && backend.myPower(session.peerId) >= 50) {
-            s.item(Glyph.EDIT, "群管理（管理员）", Theme.INK) { manageGroup() }
+        if (session.isGroup() && (!account.isMatrix() || backend.myPower(session.peerId) >= 50)) {
+            s.item(Glyph.EDIT, if (account.isMatrix()) "群管理（管理员）" else "群配置", Theme.INK) { manageGroup() }
         }
         s.item(Glyph.INFO, "这个协议能做什么", Theme.INK) {
             val d = Sheet.of(this).title(if (account.isMatrix()) "Matrix 能力" else "XMPP 能力")
@@ -1332,11 +1350,43 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun manageGroup() {
-        val s = Sheet.of(this).title("群管理")
+        val s = Sheet.of(this).title(if (account.isMatrix()) "群管理" else "群配置")
         val name = Ui.field(this, "群名称", session.name)
         s.custom(name.box)
         val topic = Ui.field(this, "群简介", backend.topicOf(session.peerId))
         s.custom(topic.box)
+        if (!account.isMatrix()) {
+            val membersOnly = Ui.SwitchRow(this, "仅成员可加入", "开启后只有被邀请/批准的人能进", false, null)
+            val password = Ui.field(this, "房间密码（可不填）", "留空表示取消密码")
+            s.custom(membersOnly)
+            s.custom(password.box)
+            s.group("新成员能看到的历史")
+            val hist = Ui.Seg(this, "加入后", "全部")
+            hist.select(0)
+            s.custom(hist)
+            val save = Ui.primary(this, "保存 XMPP 群配置", Runnable {
+                backend.setRoomConfig(
+                    session.peerId, name.value(), topic.value(), membersOnly.value(),
+                    password.value(), if (hist.index() == 0) "joined" else "shared",
+                    object : ChatBackend.Callback<String> {
+                        override fun onOk(value: String) {
+                            session.name = name.value()
+                            runOnUiThread {
+                                s.dismiss()
+                                Ui.notice(this@ThreadActivity, "群配置已更新")
+                                reload(false)
+                            }
+                        }
+                        override fun onErr(message: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, "没改成：" + Err.friendly(message)) }
+                        }
+                    }
+                )
+            })
+            s.custom(save)
+            s.cancelRow().show()
+            return
+        }
         val save = Ui.primary(this, "保存名称和简介", Runnable {
             backend.setRoomName(session.peerId, name.value(), object : ChatBackend.Callback<String> {
                 override fun onOk(value: String) {
@@ -1375,7 +1425,155 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
             })
         }
+        s.item(Glyph.IMAGE, "修改群头像", Theme.INK) { pickRoomAvatar() }
+        s.item(Glyph.SWITCH, "升级房间版本", Theme.INK) { roomUpgradeDialog() }
+        s.item(Glyph.LOCK, "服务器 ACL", Theme.INK) { roomAclDialog() }
+        s.item(Glyph.STAR, "查看固定消息", Theme.INK) { showPinned() }
+        s.item(Glyph.LOCK, "修改加入方式", Theme.INK) { roomJoinRuleDialog() }
+        s.item(Glyph.INFO, "修改历史可见性", Theme.INK) { roomHistoryDialog() }
         s.cancelRow().show()
+    }
+
+    private fun togglePin(m: Msg) {
+        backend.pinnedEvents(session.peerId, object : ChatBackend.Callback<List<String>> {
+            override fun onOk(value: List<String>) {
+                val pinned = value?.contains(m.msgId) == true
+                runOnUiThread {
+                    backend.setPinned(session.peerId, m.msgId, !pinned, object : ChatBackend.Callback<String> {
+                        override fun onOk(v: String) { runOnUiThread { Ui.notice(this@ThreadActivity, if (pinned) "已取消固定" else "已固定到群") } }
+                        override fun onErr(msg: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(msg)) } }
+                    })
+                }
+            }
+            override fun onErr(message: String) {
+                runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+            }
+        })
+    }
+
+    private fun showPinned() {
+        backend.pinnedEvents(session.peerId, object : ChatBackend.Callback<List<String>> {
+            override fun onOk(value: List<String>) {
+                runOnUiThread {
+                    val list = value ?: ArrayList()
+                    val s = Sheet.of(this@ThreadActivity).title("固定消息（" + list.size + "）")
+                    if (list.isEmpty()) s.note("这个群还没有固定消息。长按一条消息可以固定。")
+                    else for (id in list) {
+                        s.item(Glyph.STAR, id, Theme.INK) {
+                            s.dismiss()
+                            jumpToMessage(id)
+                        }
+                    }
+                    s.cancelRow().show()
+                }
+            }
+            override fun onErr(message: String) {
+                runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+            }
+        })
+    }
+
+    private fun roomUpgradeDialog() {
+        val s = Sheet.of(this).title("升级房间版本")
+        s.note("Matrix 升级会创建一个新房间并把成员迁过去。旧房间不会自动删除。")
+        val v = Ui.field(this, "目标版本", "例如 10")
+        v.setText("10")
+        s.custom(v.box)
+        val go = Ui.primary(this, "开始升级", Runnable {
+            val ver = v.value()
+            if (ver.isEmpty()) { Ui.notice(this, "先填版本号"); return@Runnable }
+            s.dismiss()
+            backend.upgradeRoom(session.peerId, ver, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    runOnUiThread {
+                        Ui.notice(this@ThreadActivity, "房间已升级")
+                        if (value.isNotEmpty()) {
+                            val i = Intent(this@ThreadActivity, ThreadActivity::class.java)
+                                .putExtra("account", account.id)
+                                .putExtra("peer", value)
+                                .putExtra("name", session.name)
+                                .putExtra("kind", "group")
+                            startActivity(i)
+                        }
+                    }
+                }
+                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
+            })
+        })
+        s.custom(go)
+        s.cancelRow().show()
+    }
+
+    private fun roomJoinRuleDialog() {
+        val s = Sheet.of(this).title("谁能加入")
+        val seg = Ui.Seg(this, "任何人", "需要申请", "仅邀请")
+        seg.select(if (backend.joinRuleOf(session.peerId) == "public") 0 else if (backend.joinRuleOf(session.peerId) == "knock") 1 else 2)
+        seg.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 40f)); s.custom(seg)
+        s.item(Glyph.CHECK, "保存", Theme.INK) {
+            val rule = when (seg.index()) { 0 -> "public"; 1 -> "knock"; else -> "invite" }
+            s.dismiss()
+            backend.setRoomJoinRule(session.peerId, rule, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) { runOnUiThread { Ui.notice(this@ThreadActivity, "加入方式已更新") } }
+                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
+            })
+        }
+        s.cancelRow().show()
+    }
+
+    private fun roomHistoryDialog() {
+        val s = Sheet.of(this).title("新成员能看到的历史")
+        val seg = Ui.Seg(this, "加入后", "仅成员", "任何人")
+        val cur = backend.historyVisibilityOf(session.peerId)
+        seg.select(if (cur == "joined") 0 else if (cur == "shared") 1 else 2)
+        seg.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 40f)); s.custom(seg)
+        s.item(Glyph.CHECK, "保存", Theme.INK) {
+            val v = when (seg.index()) { 0 -> "joined"; 1 -> "shared"; else -> "world_readable" }
+            s.dismiss()
+            backend.setRoomHistory(session.peerId, v, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) { runOnUiThread { Ui.notice(this@ThreadActivity, "历史可见性已更新") } }
+                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
+            })
+        }
+        s.cancelRow().show()
+    }
+
+    private fun roomAclDialog() {
+        val s = Sheet.of(this).title("服务器 ACL")
+        s.note("按域名限制谁能进这个房间。allow 写 * 表示允许其余所有服务器；deny 每行一个域名。")
+        val allow = Ui.field(this, "allow（逗号分隔）", "*")
+        allow.setText("*")
+        val deny = Ui.field(this, "deny（逗号分隔）", "例如 bad.example")
+        s.custom(allow.box)
+        s.custom(deny.box)
+        val go = Ui.primary(this, "保存 ACL", Runnable {
+            val a = allow.value().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val d = deny.value().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            s.dismiss()
+            backend.setRoomAcl(session.peerId, a, d, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) { runOnUiThread { Ui.notice(this@ThreadActivity, "ACL 已保存") } }
+                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
+            })
+        })
+        s.custom(go)
+        s.cancelRow().show()
+    }
+
+    private fun pickRoomAvatar() {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = "image/*"
+        startActivityForResult(i, REQ_ROOM_AVATAR)
+    }
+
+    private fun copyUri(uri: Uri, name: String): File? {
+        return try {
+            val dir = File(cacheDir, "room")
+            if (!dir.exists()) dir.mkdirs()
+            val f = File(dir, name)
+            contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } }
+            if (f.exists() && f.length() > 0) f else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun showMembers() {
@@ -1594,11 +1792,7 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun inviteToCurrentRoom(u: UserInfo) {
-        if (backend !is MatrixBackend) {
-            Ui.notice(this, "XMPP 群邀请暂未接入")
-            return
-        }
-        (backend as MatrixBackend).inviteToRoom(session.peerId, u.id, object : ChatBackend.Callback<String> {
+        backend.inviteToRoom(session.peerId, u.id, object : ChatBackend.Callback<String> {
             override fun onOk(value: String) {
                 runOnUiThread { Ui.notice(this@ThreadActivity, "已邀请 " + (if (TextUtils.isEmpty(u.name)) u.id else u.name)) }
             }
@@ -1691,6 +1885,9 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         if (m.outgoing && backend.supportsEdits() && ("text" == m.kind || "notice" == m.kind)) {
             s.item(Glyph.EDIT, "编辑这条消息", Theme.INK) { editMessage(m) }
+        }
+        if (session.isGroup() && account.isMatrix() && backend.myPower(session.peerId) >= 50) {
+            s.item(Glyph.STAR, "固定 / 取消固定到群", Theme.INK) { togglePin(m) }
         }
         if (m.kind == "image" || m.kind == "video" || m.kind == "audio" || m.kind == "file") {
             s.item(Glyph.IMAGE, "保存到手机", Theme.INK) { saveMedia(m) }
@@ -3142,6 +3339,7 @@ class ThreadActivity : Activity(), Core.Listener {
         private const val REQ_CAMERA = 3004
         private const val REQ_VIDEO_CAPTURE = 3005
         private const val REQ_MIC = 3006
+        private const val REQ_ROOM_AVATAR = 3007
 
         private fun sameDay(a: Long, b: Long): Boolean {
             val ca = Calendar.getInstance()

@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.core.Msg
 import com.luogen.weavechat.core.RoomInfo
 import com.luogen.weavechat.core.Session
@@ -693,6 +694,12 @@ class MatrixBackend(
                 core.dispatchMessages(acc.id, roomId)
                 continue
             }
+            if (type.startsWith("m.call.")) {
+                if (sender != acc.userId) {
+                    try { CallCenter.onCallEvent(acc.id, roomId, type, content, sender) } catch (_: Exception) {}
+                }
+                continue
+            }
             if (handleRelation(roomId, type, content, sender, eid)) continue
             if (!isRenderable(type)) continue
             if (core.db.exists(acc.id, eid)) continue
@@ -868,6 +875,10 @@ class MatrixBackend(
     override fun supportsPolls(): Boolean = true
     override fun supportsReactions(): Boolean = true
     override fun supportsEdits(): Boolean = true
+    override fun supportsCalls(): Boolean = true
+    override fun sendCallEvent(s: Session, type: String, content: JSONObject, cb: ChatBackend.Callback<String>) {
+        sendRelationEvent(s, type, content, cb)
+    }
 
     private fun sendRelationEvent(s: Session, type: String, content: JSONObject, cb: ChatBackend.Callback<String>) {
         io.execute {
@@ -876,7 +887,7 @@ class MatrixBackend(
                 var wireType = type
                 if (isEncryptedRoom(s.peerId)) {
                     val c = crypto ?: throw IOException("加密还没准备好，请等连接完成后重试")
-                    out = c.encryptForRoom(s.peerId, content)
+                    out = c.encryptForRoom(s.peerId, content, type)
                     wireType = "m.room.encrypted"
                 }
                 val txn = "w" + System.currentTimeMillis() + (Math.random() * 100000).toInt()
@@ -1578,7 +1589,7 @@ class MatrixBackend(
         }
     }
 
-    fun inviteToRoom(roomId: String, userId: String, cb: ChatBackend.Callback<String>) {
+    override fun inviteToRoom(roomId: String, userId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
                 val body = JSONObject()
@@ -1711,6 +1722,137 @@ class MatrixBackend(
                 val b = JSONObject().put("topic", topic)
                 raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.topic/", b)
                 roomTopics[roomId] = topic
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun upgradeRoom(roomId: String, newVersion: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("new_version", newVersion)
+                val r = raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/upgrade", b)
+                val replacement = r.optString("replacement_room")
+                if (replacement.isEmpty()) {
+                    cb.onErr("服务器没有返回新房间")
+                    return@execute
+                }
+                try { raw("POST", "/_matrix/client/v3/rooms/" + enc(replacement) + "/join", JSONObject()) } catch (_: Exception) {}
+                val old = core.db.session(acc.id, roomId)
+                if (old != null) {
+                    val ns = core.ensureSession(acc.id, replacement, old.name, "group")
+                    ns.joined = true
+                    core.db.upsertSession(ns)
+                }
+                core.refreshSessions()
+                cb.onOk(replacement)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomAvatar(roomId: String, file: File, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val bytes = readAll(file)
+                val mime = java.net.URLConnection.guessContentTypeFromName(file.name) ?: "image/jpeg"
+                val mxc = rawUpload(
+                    "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name),
+                    bytes, mime
+                ).optString("content_uri")
+                val b = JSONObject().put("url", mxc)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.avatar/", b)
+                val s = core.db.session(acc.id, roomId)
+                if (s != null) {
+                    s.avatar = mxc
+                    core.db.upsertSession(s)
+                    core.refreshSessions()
+                }
+                cb.onOk(mxc)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomAcl(roomId: String, allow: List<String>, deny: List<String>, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                val a = JSONArray()
+                for (v in allow) if (v.isNotBlank()) a.put(v.trim())
+                val d = JSONArray()
+                for (v in deny) if (v.isNotBlank()) d.put(v.trim())
+                b.put("allow", a)
+                b.put("deny", d)
+                b.put("allow_ip_literals", false)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.server_acl/", b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun pinnedEvents(roomId: String, cb: ChatBackend.Callback<List<String>>) {
+        io.execute {
+            try {
+                val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.pinned_events/", null)
+                val arr = r.optJSONArray("events") ?: JSONArray()
+                val out = ArrayList<String>()
+                for (i in 0 until arr.length()) out.add(arr.optString(i))
+                cb.onOk(out)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setPinned(roomId: String, eventId: String, pin: Boolean, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val r = try {
+                    raw("GET", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.pinned_events/", null)
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                val arr = r.optJSONArray("events") ?: JSONArray()
+                val out = JSONArray()
+                var found = false
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i)
+                    if (id == eventId) { found = true; if (pin) out.put(id) } else out.put(id)
+                }
+                if (pin && !found) out.put(eventId)
+                val b = JSONObject().put("events", out)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.pinned_events/", b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomJoinRule(roomId: String, rule: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("join_rule", rule)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.join_rules/", b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun setRoomHistory(roomId: String, visibility: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("history_visibility", visibility)
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.history_visibility/", b)
                 cb.onOk("")
             } catch (e: Exception) {
                 cb.onErr(msg(e))

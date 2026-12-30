@@ -3,6 +3,7 @@ package com.luogen.weavechat
 import android.app.Application
 import android.content.Intent
 import android.os.Build
+import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.service.LinkService
 import com.luogen.weavechat.ui4.Theme
 import org.jivesoftware.smack.android.AndroidSmackInitializer
@@ -11,6 +12,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Theme.load(this)
+        CallCenter.install(this)
         com.luogen.weavechat.util.Perf.watchMain()
         // XMPP 库的初始化放到后台线程：以前放在启动主线程上，冷启动要白等它跑完。
         Thread({

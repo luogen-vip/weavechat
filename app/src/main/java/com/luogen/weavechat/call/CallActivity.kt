@@ -1,0 +1,490 @@
+package com.luogen.weavechat.call
+
+import android.Manifest
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Rational
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.ui4.Glyph
+import com.luogen.weavechat.ui4.IconView
+import com.luogen.weavechat.ui4.Theme
+import com.luogen.weavechat.ui4.Ui
+import org.json.JSONArray
+import org.json.JSONObject
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+
+/**
+ * 全屏通话页：真实 WebRTC 媒体 + 信令 + 通话中文字/表情 + 画中画。
+ * 没有假按钮：每个按钮都会改真实的 track / 发送真实的信令。
+ */
+class CallActivity : Activity(), CallCenter.Listener {
+    private lateinit var core: Core
+    private lateinit var account: Account
+    private lateinit var session: Session
+    private lateinit var call: CallCenter.Call
+    private var engine: WebRtcEngine? = null
+    private var remote: SurfaceViewRenderer? = null
+    private var local: SurfaceViewRenderer? = null
+    private var stateText: TextView? = null
+    private var timerText: TextView? = null
+    private var micBtn: LinearLayout? = null
+    private var camBtn: LinearLayout? = null
+    private var speakerBtn: LinearLayout? = null
+    private var switchBtn: LinearLayout? = null
+    private var incomingBar: LinearLayout? = null
+    private var avatarView: View? = null
+    private var controlBar: LinearLayout? = null
+    private var overlay: View? = null
+    private var started = false
+    private var engineVideo = false
+    private var speakerOn = false
+    private var connectedAt = 0L
+    private val main = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            val t = timerText ?: return
+            if (connectedAt > 0) {
+                val s = (System.currentTimeMillis() - connectedAt) / 1000
+                t.text = String.format("%02d:%02d", s / 60, s % 60)
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        core = Core.get(this)
+        val accountId = intent.getStringExtra("account").orEmpty()
+        val roomId = intent.getStringExtra("room").orEmpty()
+        val callId = intent.getStringExtra("callId").orEmpty()
+        val acc = core.accounts.get(accountId)
+        val sess = core.db.session(accountId, roomId)
+        val current = CallCenter.current
+        if (acc == null || sess == null || current == null || current.callId != callId) {
+            CallUi.toast(this, "通话已经结束")
+            finish()
+            return
+        }
+        account = acc
+        session = sess
+        call = current
+        CallCenter.listener = this
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        buildUi()
+        enterAudioMode()
+        if (call.incoming && !call.answered && intent.getBooleanExtra("answer", false) == false) {
+            incomingBar?.visibility = View.VISIBLE
+            controlBar?.visibility = View.GONE
+            stateText?.text = if (call.video) "邀请你视频通话" else "邀请你语音通话"
+        } else {
+            call.answered = true
+            incomingBar?.visibility = View.GONE
+            controlBar?.visibility = View.VISIBLE
+            askAndStart(call.video)
+        }
+    }
+
+    private fun buildUi() {
+        val root = FrameLayout(this)
+        root.setBackgroundColor(0xFF0A0B0E.toInt())
+
+        remote = SurfaceViewRenderer(this).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundColor(0xFF0A0B0E.toInt())
+        }
+        root.addView(remote)
+
+        val avatar = LinearLayout(this)
+        avatar.orientation = LinearLayout.VERTICAL
+        avatar.gravity = Gravity.CENTER
+        val initial = Ui.title(this, call.peerName.take(1).ifEmpty { "?" }, 64f, 0xFFF3F4F7.toInt())
+        initial.gravity = Gravity.CENTER
+        val name = Ui.title(this, call.peerName, 24f, 0xFFF3F4F7.toInt())
+        name.gravity = Gravity.CENTER
+        val sub = Ui.mono(this, if (call.video) "视频通话" else "语音通话", 11f, 0xFF9AA1AE.toInt())
+        sub.gravity = Gravity.CENTER
+        avatar.addView(initial)
+        avatar.addView(Ui.spacer(this, 14f))
+        avatar.addView(name)
+        avatar.addView(Ui.spacer(this, 8f))
+        avatar.addView(sub)
+        avatarView = avatar
+        root.addView(avatar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+
+        val top = Ui.row(this)
+        top.setPadding(Ui.dp(this, 18f), Ui.dp(this, 18f), Ui.dp(this, 18f), 0)
+        val back = iconButton(Glyph.BACK, "返回") { leave() }
+        top.addView(back, LinearLayout.LayoutParams(Ui.dp(this, 46f), Ui.dp(this, 46f)))
+        val titleBox = Ui.col(this)
+        titleBox.setPadding(Ui.dp(this, 12f), 0, 0, 0)
+        titleBox.addView(Ui.title(this, call.peerName, 17f, 0xFFF3F4F7.toInt()))
+        stateText = Ui.mono(this, if (call.incoming) "来电" else "正在呼叫…", 10.5f, 0xFF9AA1AE.toInt())
+        titleBox.addView(stateText)
+        top.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        timerText = Ui.mono(this, "00:00", 13f, 0xFFD8F24E.toInt())
+        top.addView(timerText)
+        root.addView(top, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+
+        local = SurfaceViewRenderer(this).apply {
+            setBackgroundColor(0xFF15171C.toInt())
+            layoutParams = FrameLayout.LayoutParams(Ui.dp(this@CallActivity, 110f), Ui.dp(this@CallActivity, 150f), Gravity.TOP or Gravity.END)
+            setPadding(0, 0, 0, 0)
+        }
+        val lp = local!!.layoutParams as FrameLayout.LayoutParams
+        lp.topMargin = Ui.dp(this, 92f)
+        lp.rightMargin = Ui.dp(this, 16f)
+        root.addView(local)
+        local?.visibility = if (call.video) View.VISIBLE else View.GONE
+
+        val bottom = Ui.col(this)
+        bottom.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 26f))
+        val reaction = Ui.row(this)
+        reaction.gravity = Gravity.CENTER
+        reaction.addView(iconButton(Glyph.CHAT, "打字") { openChat() }, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 70f)))
+        reaction.addView(iconButton(Glyph.STAR, "表情") { openReactions() }, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 70f)))
+        bottom.addView(reaction)
+        bottom.addView(Ui.spacer(this, 12f))
+
+        val controls = Ui.row(this)
+        controls.gravity = Gravity.CENTER
+        micBtn = iconButton(Glyph.MIC, "麦克风") { toggleMic() }
+        camBtn = iconButton(Glyph.CAMERA, "摄像头") { toggleCamera() }
+        speakerBtn = iconButton(Glyph.SPEAKER, "扬声器") { toggleSpeaker() }
+        switchBtn = iconButton(Glyph.SWITCH, "切换") { engine?.switchCamera() }
+        controls.addView(micBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 78f), 1f))
+        if (call.video) controls.addView(camBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 78f), 1f))
+        controls.addView(speakerBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 78f), 1f))
+        if (call.video) controls.addView(switchBtn, LinearLayout.LayoutParams(0, Ui.dp(this, 78f), 1f))
+        bottom.addView(controls)
+        bottom.addView(Ui.spacer(this, 18f))
+
+        val hang = Ui.primary(this, if (call.incoming && !call.answered) "挂断" else "结束通话", Runnable {
+            CallCenter.hangup(this, call)
+            finish()
+        })
+        hang.background = Theme.panel(this, Theme.DANGER, Theme.LINE, 13f, 1.5f, 4f)
+        hang.setTextColor(Color.WHITE)
+        bottom.addView(hang)
+        controlBar = bottom
+        root.addView(bottom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        val inc = Ui.row(this)
+        inc.gravity = Gravity.CENTER
+        inc.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 30f))
+        val decline = Ui.primary(this, "拒绝", Runnable {
+            CallCenter.decline(this, call)
+            finish()
+        })
+        decline.background = Theme.panel(this, Theme.DANGER, Theme.LINE, 13f, 1.5f, 4f)
+        decline.setTextColor(Color.WHITE)
+        val answer = Ui.primary(this, "接听", Runnable { answerInPlace() })
+        answer.background = Theme.panel(this, Theme.ACCENT, Theme.LINE, 13f, 1.5f, 4f)
+        val lp1 = LinearLayout.LayoutParams(0, Ui.dp(this, 56f), 1f)
+        lp1.rightMargin = Ui.dp(this, 10f)
+        inc.addView(decline, lp1)
+        val lp2 = LinearLayout.LayoutParams(0, Ui.dp(this, 56f), 1f)
+        lp2.leftMargin = Ui.dp(this, 10f)
+        inc.addView(answer, lp2)
+        incomingBar = inc
+        inc.visibility = View.GONE
+        root.addView(inc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        setContentView(root)
+        Ui.insets(root)
+        main.post(tick)
+    }
+
+    private fun iconButton(g: Glyph, label: String, click: () -> Unit): LinearLayout {
+        val box = Ui.col(this)
+        box.gravity = Gravity.CENTER
+        val holder = FrameLayout(this)
+        val ic = IconView(this).glyph(g).color(0xFFF3F4F7.toInt()).stroke(2.1f)
+        holder.addView(ic, FrameLayout.LayoutParams(Ui.dp(this, 23f), Ui.dp(this, 23f), Gravity.CENTER))
+        holder.background = Theme.panel(this, 0x3315171C, 0x66E9EBF0, 26f, 1.2f, 0f)
+        box.addView(holder, LinearLayout.LayoutParams(Ui.dp(this, 52f), Ui.dp(this, 52f)))
+        val t = Ui.mono(this, label, 9.5f, 0xFF9AA1AE.toInt())
+        t.gravity = Gravity.CENTER
+        box.addView(t)
+        box.setOnClickListener { click() }
+        return box
+    }
+
+    private fun answerInPlace() {
+        call.answered = true
+        CallNotifications.cancel(this, call)
+        incomingBar?.visibility = View.GONE
+        controlBar?.visibility = View.VISIBLE
+        askAndStart(call.video)
+    }
+
+    private fun askAndStart(wantVideo: Boolean) {
+        if (started) return
+        val need = ArrayList<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.RECORD_AUDIO)
+        if (wantVideo && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.CAMERA)
+        if (need.isNotEmpty()) {
+            requestPermissions(need.toTypedArray(), 71)
+            return
+        }
+        startEngine(wantVideo && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 71) return
+        var audio = false
+        var camera = false
+        for (i in permissions.indices) {
+            if (permissions[i] == Manifest.permission.RECORD_AUDIO) audio = grantResults[i] == PackageManager.PERMISSION_GRANTED
+            if (permissions[i] == Manifest.permission.CAMERA) camera = grantResults[i] == PackageManager.PERMISSION_GRANTED
+        }
+        if (!audio) {
+            CallUi.toast(this, "没有麦克风权限，无法通话")
+            CallCenter.hangup(this, call)
+            finish()
+            return
+        }
+        if (call.video && !camera) CallUi.toast(this, "没有摄像头权限，将以语音继续")
+        startEngine(call.video && camera)
+    }
+
+    private fun startEngine(video: Boolean) {
+        if (started) return
+        started = true
+        engineVideo = video
+        local?.visibility = if (video) View.VISIBLE else View.GONE
+        CallService.start(this)
+        val e = WebRtcEngine(this, video, object : WebRtcEngine.Listener {
+            override fun onLocalOffer(sdp: String) {
+                val c = JSONObject()
+                c.put("version", 1)
+                c.put("video", call.video)
+                c.put("offer", JSONObject().put("type", "offer").put("sdp", sdp))
+                c.put("lifetime", 60000)
+                CallCenter.send(call, CallCenter.INVITE, c)
+                runOnUiThread { stateText?.text = "正在呼叫…" }
+            }
+            override fun onLocalAnswer(sdp: String) {
+                val c = JSONObject()
+                c.put("answer", JSONObject().put("type", "answer").put("sdp", sdp))
+                CallCenter.send(call, CallCenter.ANSWER, c)
+                runOnUiThread { stateText?.text = "正在接通…" }
+            }
+            override fun onLocalIce(candidate: JSONObject) {
+                val c = JSONObject()
+                c.put("candidates", JSONArray().put(candidate))
+                CallCenter.send(call, CallCenter.CANDIDATES, c)
+            }
+            override fun onRemoteVideo(track: VideoTrack) {
+                runOnUiThread { avatarView?.visibility = View.GONE }
+            }
+            override fun onConnected() {
+                runOnUiThread {
+                    call.connected = true
+                    connectedAt = System.currentTimeMillis()
+                    stateText?.text = "已接通"
+                    CallService.start(this@CallActivity)
+                }
+            }
+            override fun onFailed(reason: String) {
+                runOnUiThread {
+                    stateText?.text = reason
+                    CallUi.toast(this@CallActivity, reason)
+                }
+            }
+        })
+        engine = e
+        e.bindRenderers(local, remote)
+        e.start()
+        val pending = synchronized(call.pendingIce) { ArrayList(call.pendingIce) }
+        for (o in pending) e.addRemoteIce(o)
+        if (call.incoming) {
+            val offer = call.offerSdp
+            if (!offer.isNullOrEmpty()) e.acceptRemoteOffer(offer)
+            else stateText?.text = "来电信息不完整"
+        } else {
+            e.createOffer()
+        }
+        val ans = call.remoteAnswer
+        if (!ans.isNullOrEmpty()) e.setRemoteAnswer(ans)
+    }
+
+    override fun onRemoteAnswer(sdp: String) { engine?.setRemoteAnswer(sdp) }
+    override fun onRemoteIce(candidate: JSONObject) { engine?.addRemoteIce(candidate) }
+    override fun onRemoteReaction(sender: String, emoji: String) { showReaction(emoji, false) }
+    override fun onEnded(reason: String) {
+        runOnUiThread {
+            CallUi.toast(this, reason)
+            finish()
+        }
+    }
+    override fun onConnected() {}
+
+    private fun toggleMic() {
+        call.muted = !call.muted
+        engine?.setMuted(call.muted)
+        micBtn?.alpha = if (call.muted) 0.42f else 1f
+    }
+
+    private fun toggleCamera() {
+        if (!call.video) return
+        call.cameraOff = !call.cameraOff
+        engine?.setCameraEnabled(!call.cameraOff)
+        camBtn?.alpha = if (call.cameraOff) 0.42f else 1f
+        local?.visibility = if (call.cameraOff) View.GONE else View.VISIBLE
+    }
+
+    private fun toggleSpeaker() {
+        speakerOn = !speakerOn
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.isSpeakerphoneOn = speakerOn
+        speakerBtn?.alpha = if (speakerOn) 1f else 0.55f
+    }
+
+    private fun enterAudioMode() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            speakerOn = call.video
+            am.isSpeakerphoneOn = speakerOn
+        } catch (_: Exception) {}
+    }
+
+    private fun openChat() {
+        closeOverlay()
+        val panel = Ui.col(this)
+        panel.background = Theme.panel(this, Theme.SURF, Theme.LINE, 16f, 1.5f, 3f)
+        panel.setPadding(Ui.dp(this, 14f), Ui.dp(this, 14f), Ui.dp(this, 14f), Ui.dp(this, 14f))
+        val head = Ui.row(this)
+        head.addView(Ui.title(this, "通话中发消息", 16f, Theme.INK), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(Ui.mono(this, "关闭", 11f, Theme.SUB).apply { setOnClickListener { closeOverlay() } })
+        panel.addView(head)
+        panel.addView(Ui.spacer(this, 10f))
+        val f = Ui.field(this, "文字会直接发到当前会话", "输入文字…")
+        panel.addView(f.box)
+        panel.addView(Ui.spacer(this, 10f))
+        val send = Ui.primary(this, "发送", Runnable {
+            val text = f.value()
+            if (text.isNotEmpty()) {
+                core.sendText(account, session, text)
+                closeOverlay()
+            }
+        })
+        panel.addView(send)
+        overlay = panel
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        lp.leftMargin = Ui.dp(this, 14f); lp.rightMargin = Ui.dp(this, 14f); lp.bottomMargin = Ui.dp(this, 20f)
+        (window.decorView as ViewGroup).addView(panel, lp)
+    }
+
+    private fun openReactions() {
+        closeOverlay()
+        val row = Ui.row(this)
+        row.background = Theme.panel(this, Theme.SURF, Theme.LINE, 18f, 1.5f, 3f)
+        row.setPadding(Ui.dp(this, 8f), Ui.dp(this, 8f), Ui.dp(this, 8f), Ui.dp(this, 8f))
+        for (e in listOf("👍", "❤️", "😂", "😮", "😢", "👏", "🔥", "🎉")) {
+            val t = Ui.text(this, e, 24f, Theme.INK)
+            t.gravity = Gravity.CENTER
+            t.setPadding(Ui.dp(this, 8f), Ui.dp(this, 6f), Ui.dp(this, 8f), Ui.dp(this, 6f))
+            t.setOnClickListener {
+                CallCenter.sendReaction(call, e)
+                showReaction(e, true)
+                closeOverlay()
+            }
+            row.addView(t)
+        }
+        overlay = row
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        lp.bottomMargin = Ui.dp(this, 24f)
+        (window.decorView as ViewGroup).addView(row, lp)
+    }
+
+    private fun showReaction(emoji: String, mine: Boolean) {
+        val t = Ui.text(this, emoji, 38f, Color.WHITE)
+        t.background = Theme.panel(this, if (mine) Theme.ACCENT else Theme.SURF2, Theme.LINE, 22f, 1.2f, 2f)
+        t.setPadding(Ui.dp(this, 14f), Ui.dp(this, 6f), Ui.dp(this, 14f), Ui.dp(this, 6f))
+        val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        (window.decorView as ViewGroup).addView(t, lp)
+        main.postDelayed({ try { (window.decorView as ViewGroup).removeView(t) } catch (_: Exception) {} }, 1800)
+    }
+
+    private fun closeOverlay() {
+        val o = overlay ?: return
+        try { (window.decorView as ViewGroup).removeView(o) } catch (_: Exception) {}
+        overlay = null
+    }
+
+    private fun leave() {
+        if (call.video && call.answered && Build.VERSION.SDK_INT >= 26) {
+            try {
+                enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16)).build())
+                return
+            } catch (_: Exception) {}
+        }
+        moveTaskToBack(true)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (call.video && call.answered && Build.VERSION.SDK_INT >= 26 && !isFinishing) {
+            try { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16)).build()) } catch (_: Exception) {}
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            controlBar?.visibility = View.GONE
+            incomingBar?.visibility = View.GONE
+        } else if (call.answered) {
+            controlBar?.visibility = View.VISIBLE
+        }
+    }
+
+    override fun onBackPressed() {
+        if (overlay != null) { closeOverlay(); return }
+        leave()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        main.removeCallbacksAndMessages(null)
+        if (CallCenter.listener === this) CallCenter.listener = null
+        engine?.release()
+        engine = null
+        CallService.stop(this)
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.isSpeakerphoneOn = false
+            am.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {}
+        if (!call.ended && !isChangingConfigurations) {
+            // 通话页被系统销毁时不能让对方一直等；正常按返回/小窗不会走到这里。
+            if (!isInPictureInPictureMode) CallCenter.hangup(this, call)
+        }
+    }
+}

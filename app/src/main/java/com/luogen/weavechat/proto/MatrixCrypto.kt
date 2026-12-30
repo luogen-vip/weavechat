@@ -99,7 +99,7 @@ internal class MatrixCrypto private constructor(
     /** 发消息前调用：确保房间密钥已分发给所有成员设备，然后返回 m.room.encrypted 的 content。 */
     @Synchronized
     @Throws(Exception::class)
-    fun encryptForRoom(roomId: String, clear: JSONObject): JSONObject {
+    fun encryptForRoom(roomId: String, clear: JSONObject, eventType: String = "m.room.message"): JSONObject {
         val users = backend.memberIds(roomId)
         if (users.isEmpty()) users.add(acc.userId)
         // 设备密钥查询/一次性密钥认领可能要来回几轮，别只发一次就急着加密
@@ -109,7 +109,7 @@ internal class MatrixCrypto private constructor(
         }
         val share = machine.shareRoomKey(roomId, users, settings())
         if (share != null) for (r in share) sendOne(r)
-        val enc = machine.encrypt(roomId, "m.room.message", clear.toString())
+        val enc = machine.encrypt(roomId, eventType, clear.toString())
         return JSONObject(enc)
     }
 

@@ -23,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "2.3.0"
+        versionCode = 20
+        versionName = "2.4.0"
         resConfigs("zh", "en")
     }
 
@@ -109,6 +109,9 @@ dependencies {
     implementation("androidx.cardview:cardview:1.0.0")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // WebRTC：通话使用真实音视频媒体栈，不是系统拨号占位
+    implementation("io.github.webrtc-sdk:android:125.6422.07")
 
     // Matrix 官方 Rust 加密核心（Olm/Megolm、设备密钥、密钥请求都由它处理）
     implementation("org.matrix.rustcomponents:crypto-android:26.12.17")
