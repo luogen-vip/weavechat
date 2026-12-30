@@ -2,9 +2,11 @@ package com.luogen.weavechat.ui4
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -22,6 +24,7 @@ class Sheet private constructor(private val act: Activity) {
     private val layer: FrameLayout
     private val panel: LinearLayout
     private val body: LinearLayout
+    private val scroller: MaxScroll
     private var closed = false
 
     init {
@@ -55,6 +58,7 @@ class Sheet private constructor(private val act: Activity) {
         panel.addView(handle, hlp)
 
         val sv = MaxScroll(act)
+        scroller = sv
         sv.isVerticalScrollBarEnabled = false
         body = Ui.col(act)
         sv.addView(
@@ -82,13 +86,42 @@ class Sheet private constructor(private val act: Activity) {
         plp.bottomMargin = Ui.dp(act, 14f)
         panel.layoutParams = plp
         layer.addView(panel)
+
+        // 底部弹层是直接挂在 Activity 内容层上的自定义 View，不自动吃 adjustResize。
+        // 这里统一监听可见区域：键盘一出现就把整个面板抬到键盘上方；键盘收起再落回去。
+        // 编辑消息、备注、建群、成员搜索、输入框全部走同一套逻辑。
+        var lastCap = -1
+        layer.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (closed) return
+                val rootH = layer.height
+                if (rootH <= 0) return
+                val r = Rect()
+                layer.getWindowVisibleDisplayFrame(r)
+                val hidden = rootH - r.bottom
+                val keyboard = if (hidden > rootH / 8) hidden else 0
+                panel.translationY = if (keyboard > 0) -keyboard.toFloat() else 0f
+                val screenH = act.resources.displayMetrics.heightPixels
+                val cap = if (keyboard > 0) {
+                    minOf((screenH * 0.72f).toInt(), ((rootH - keyboard) * 0.86f).toInt())
+                } else {
+                    minOf((screenH * 0.72f).toInt(), (rootH * 0.86f).toInt())
+                }.coerceAtLeast(Ui.dp(act, 150f))
+                if (cap != lastCap) {
+                    lastCap = cap
+                    scroller.capPx = cap
+                    scroller.requestLayout()
+                }
+            }
+        })
     }
 
-    /** 内容再多也不超过屏幕 72%，超出部分内部滚动 */
+    /** 内容再多也不超过屏幕 72%，超出部分内部滚动；键盘弹出时再按可见高度收紧。 */
     private class MaxScroll(c: Context) : ScrollView(c) {
+        var capPx: Int = (resources.displayMetrics.heightPixels * 0.72f).toInt()
+
         override fun onMeasure(w: Int, h: Int) {
-            val cap = (resources.displayMetrics.heightPixels * 0.72f).toInt()
-            val capped = MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST)
+            val capped = MeasureSpec.makeMeasureSpec(capPx, MeasureSpec.AT_MOST)
             super.onMeasure(w, capped)
         }
     }
@@ -113,7 +146,13 @@ class Sheet private constructor(private val act: Activity) {
 
     /** 塞入自定义内容（例如一个输入框） */
     fun custom(v: View): Sheet {
-        body.addView(v)
+        // 弹层里的输入框、开关之间留一点呼吸，不再一块贴一块。
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        if (body.childCount > 0) lp.topMargin = Ui.dp(act, 7f)
+        body.addView(v, lp)
         return this
     }
 

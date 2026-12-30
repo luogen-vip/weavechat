@@ -40,9 +40,11 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".ui4.InboxActivity" android:exported="false" />
+        <activity android:name=".ui4.InboxActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui4.VerifyActivity" android:exported="false" />
-        <activity android:name=".ui4.SearchActivity" android:exported="false" />
+        <activity android:name=".ui4.SearchActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui4.ThreadActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui4.SsoActivity" android:exported="false"

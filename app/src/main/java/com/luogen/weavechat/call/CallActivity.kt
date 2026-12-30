@@ -31,6 +31,7 @@ import com.luogen.weavechat.ui4.Glyph
 import com.luogen.weavechat.ui4.IconView
 import com.luogen.weavechat.ui4.Theme
 import com.luogen.weavechat.ui4.Ui
+import com.luogen.weavechat.util.ImageCache
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.SurfaceViewRenderer
@@ -48,6 +49,8 @@ class CallActivity : Activity(), CallCenter.Listener {
     private var engine: WebRtcEngine? = null
     private var remote: SurfaceViewRenderer? = null
     private var local: SurfaceViewRenderer? = null
+    private var localBox: FrameLayout? = null
+    private var localAvatar: Ui.Avatar? = null
     private var stateText: TextView? = null
     private var timerText: TextView? = null
     private var micBtn: LinearLayout? = null
@@ -60,6 +63,7 @@ class CallActivity : Activity(), CallCenter.Listener {
     private var overlay: View? = null
     private var started = false
     private var engineVideo = false
+    private var remoteHasVideo = false
     private var speakerOn = false
     private var focus: AudioFocusRequest? = null
     private var connectedAt = 0L
@@ -127,14 +131,16 @@ class CallActivity : Activity(), CallCenter.Listener {
         val avatar = LinearLayout(this)
         avatar.orientation = LinearLayout.VERTICAL
         avatar.gravity = Gravity.CENTER
-        val initial = Ui.title(this, call.peerName.take(1).ifEmpty { "?" }, 64f, 0xFFF3F4F7.toInt())
-        initial.gravity = Gravity.CENTER
+        // 通话页显示真实头像；没有头像时才退回名字首字。
+        val face = Ui.Avatar(this)
+        face.set(call.peerName.ifEmpty { "?" })
+        loadPeerAvatar(face)
+        avatar.addView(face, LinearLayout.LayoutParams(Ui.dp(this, 112f), Ui.dp(this, 112f)))
         val name = Ui.title(this, call.peerName, 24f, 0xFFF3F4F7.toInt())
         name.gravity = Gravity.CENTER
+        name.setPadding(0, Ui.dp(this, 14f), 0, 0)
         val sub = Ui.mono(this, if (call.video) "视频通话" else "语音通话", 11f, 0xFF9AA1AE.toInt())
         sub.gravity = Gravity.CENTER
-        avatar.addView(initial)
-        avatar.addView(Ui.spacer(this, 14f))
         avatar.addView(name)
         avatar.addView(Ui.spacer(this, 8f))
         avatar.addView(sub)
@@ -155,16 +161,27 @@ class CallActivity : Activity(), CallCenter.Listener {
         top.addView(timerText)
         root.addView(top, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
+        // 本地画面加一层头像占位：摄像头关闭时显示自己的头像，而不是一块黑。
+        val holder = FrameLayout(this)
+        holder.setBackgroundColor(0xFF15171C.toInt())
         local = SurfaceViewRenderer(this).apply {
             setBackgroundColor(0xFF15171C.toInt())
-            layoutParams = FrameLayout.LayoutParams(Ui.dp(this@CallActivity, 110f), Ui.dp(this@CallActivity, 150f), Gravity.TOP or Gravity.END)
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setPadding(0, 0, 0, 0)
         }
-        val lp = local!!.layoutParams as FrameLayout.LayoutParams
-        lp.topMargin = Ui.dp(this, 92f)
-        lp.rightMargin = Ui.dp(this, 16f)
-        root.addView(local)
-        local?.visibility = if (call.video) View.VISIBLE else View.GONE
+        holder.addView(local!!)
+        val mine = Ui.Avatar(this)
+        mine.set(account.displayName.ifEmpty { account.shortName() })
+        loadAvatar(mine, account)
+        holder.addView(mine, FrameLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 58f), Gravity.CENTER))
+        localAvatar = mine
+        localBox = holder
+        val llp = FrameLayout.LayoutParams(Ui.dp(this, 110f), Ui.dp(this, 150f), Gravity.TOP or Gravity.END)
+        llp.topMargin = Ui.dp(this, 92f)
+        llp.rightMargin = Ui.dp(this, 16f)
+        root.addView(holder, llp)
+        holder.visibility = if (call.video) View.VISIBLE else View.GONE
+        mine.visibility = View.GONE
 
         val bottom = Ui.col(this)
         bottom.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 26f))
@@ -222,6 +239,33 @@ class CallActivity : Activity(), CallCenter.Listener {
         setContentView(root)
         Ui.insets(root)
         main.post(tick)
+    }
+
+    private fun loadAvatar(v: Ui.Avatar, a: Account = account) {
+        val url = a.avatarUrl
+        if (url.isEmpty()) return
+        val hit = ImageCache.get(this).peek(url)
+        if (hit != null) {
+            v.bitmap(hit)
+            return
+        }
+        ImageCache.get(this).load(a.id, url) { bmp ->
+            if (bmp != null) runOnUiThread { v.bitmap(bmp) }
+        }
+    }
+
+    /** 对方头像来自会话缓存；没有就是首字母，不再错误地加载成本机账号头像。 */
+    private fun loadPeerAvatar(v: Ui.Avatar) {
+        val url = session.avatar
+        if (url.isNullOrEmpty()) return
+        val hit = ImageCache.get(this).peek(url)
+        if (hit != null) {
+            v.bitmap(hit)
+            return
+        }
+        ImageCache.get(this).load(account.id, url) { bmp ->
+            if (bmp != null) runOnUiThread { v.bitmap(bmp) }
+        }
     }
 
     private fun iconButton(g: Glyph, label: String, click: () -> Unit): LinearLayout {
@@ -288,7 +332,10 @@ class CallActivity : Activity(), CallCenter.Listener {
         if (started) return
         started = true
         engineVideo = video
+        localBox?.visibility = if (video) View.VISIBLE else View.GONE
         local?.visibility = if (video) View.VISIBLE else View.GONE
+        // 摄像头真正出画之前先盖自己的头像，避免一上来就是黑块。
+        localAvatar?.visibility = if (video && !call.cameraOff) View.VISIBLE else View.GONE
         if (!video) {
             camBtn?.visibility = View.GONE
             switchBtn?.visibility = View.GONE
@@ -316,7 +363,18 @@ class CallActivity : Activity(), CallCenter.Listener {
                 CallCenter.send(call, CallCenter.CANDIDATES, c)
             }
             override fun onRemoteVideo(track: VideoTrack) {
-                runOnUiThread { avatarView?.visibility = View.GONE }
+                runOnUiThread {
+                    remoteHasVideo = true
+                    avatarView?.visibility = View.GONE
+                }
+            }
+
+            override fun onLocalVideo() {
+                runOnUiThread {
+                    if (!call.video || call.cameraOff) return@runOnUiThread
+                    local?.visibility = View.VISIBLE
+                    localAvatar?.visibility = View.GONE
+                }
             }
             override fun onConnected() {
                 runOnUiThread {
@@ -330,7 +388,16 @@ class CallActivity : Activity(), CallCenter.Listener {
                 runOnUiThread {
                     stateText?.text = reason
                     CallUi.toast(this@CallActivity, reason)
+                    // 摄像头没起来时别让用户只看到一块黑：保留真实头像占位。
+                    if (call.video) {
+                        local?.visibility = View.GONE
+                        localAvatar?.visibility = View.VISIBLE
+                    }
                 }
+            }
+
+            override fun onInfo(message: String) {
+                runOnUiThread { CallUi.toast(this@CallActivity, message) }
             }
         })
         engine = e
@@ -354,6 +421,14 @@ class CallActivity : Activity(), CallCenter.Listener {
     override fun onRemoteIce(candidate: JSONObject) { engine?.addRemoteIce(candidate) }
     override fun onRemoteReaction(sender: String, emoji: String) { runOnUiThread { showReaction(emoji, false) } }
     override fun onRemoteChat(sender: String, text: String) { runOnUiThread { showChat(text, call.peerName) } }
+    override fun onRemoteCamera(sender: String, on: Boolean) {
+        runOnUiThread {
+            if (!call.video) return@runOnUiThread
+            remote?.visibility = if (on) View.VISIBLE else View.GONE
+            if (!on) avatarView?.visibility = View.VISIBLE
+            else if (remoteHasVideo) avatarView?.visibility = View.GONE
+        }
+    }
     override fun onEnded(reason: String) {
         runOnUiThread {
             CallUi.toast(this, reason)
@@ -373,7 +448,15 @@ class CallActivity : Activity(), CallCenter.Listener {
         call.cameraOff = !call.cameraOff
         engine?.setCameraEnabled(!call.cameraOff)
         camBtn?.alpha = if (call.cameraOff) 0.42f else 1f
+        // 通知对方：我关了摄像头就显示我的头像，开了再恢复画面。
+        try {
+            CallCenter.send(call, CallCenter.CAMERA, JSONObject().put("on", !call.cameraOff))
+        } catch (_: Exception) {
+        }
+        // 关摄像头时不要留一块黑：显示自己的头像；打开后再恢复画面。
         local?.visibility = if (call.cameraOff) View.GONE else View.VISIBLE
+        // 重新打开时先保留头像，等摄像头发回第一帧再撤掉。
+        localAvatar?.visibility = View.VISIBLE
     }
 
     private fun toggleSpeaker() {

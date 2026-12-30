@@ -54,6 +54,10 @@ interface ChatBackend {
     fun acceptInvite(roomId: String, cb: Callback<String>)
     fun leaveRoom(peerId: String, cb: Callback<String>)
     fun updateProfile(displayName: String, avatar: File?, cb: Callback<String>)
+    /** 恢复默认头像：清空服务器头像并回退到首字母/默认样式。 */
+    fun clearAvatar(cb: Callback<String>) {
+        cb.onErr("当前协议不支持恢复默认头像")
+    }
     fun members(peerId: String, cb: Callback<List<UserInfo>>)
     fun deleteMessage(s: Session, m: Msg)
 

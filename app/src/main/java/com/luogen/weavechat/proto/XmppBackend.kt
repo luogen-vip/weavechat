@@ -1618,6 +1618,22 @@ class XmppBackend(
         }
     }
 
+    override fun clearAvatar(cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val vm = VCardManager.getInstanceFor(con)
+                val vc = vm.loadVCard()
+                vc.removeAvatar()
+                vm.saveVCard(vc)
+                acc.avatarUrl = ""
+                core.accounts.save(acc)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
     override fun members(peerId: String, cb: ChatBackend.Callback<List<UserInfo>>) {
         io.execute {
             try {

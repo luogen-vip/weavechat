@@ -1959,6 +1959,21 @@ class MatrixBackend(
         }
     }
 
+    override fun clearAvatar(cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject()
+                b.put("avatar_url", "")
+                raw("PUT", "/_matrix/client/v3/profile/" + enc(acc.userId) + "/avatar_url", b)
+                acc.avatarUrl = ""
+                core.accounts.save(acc)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
     override fun members(peerId: String, cb: ChatBackend.Callback<List<UserInfo>>) {
         io.execute {
             try {
@@ -2041,29 +2056,40 @@ class MatrixBackend(
                 else if ("sha" == k) sha = v
             }
         }
-        val real: String
+        val candidates = ArrayList<String>()
         if (mediaUrl.startsWith("mxc://")) {
             val rest = mediaUrl.substring(6)
             val slash = rest.indexOf('/')
             if (slash < 0) throw IOException("bad mxc")
             val server = rest.substring(0, slash)
             val id = rest.substring(slash + 1)
-            real = baseUrl() + "/_matrix/media/v3/download/" + server + "/" + id + "?allow_redirect=true"
+            // Matrix 1.11 起很多服务器只接受认证媒体接口；旧服务器只有 media/v3/r0。
+            // 三个都试，避免同样一张图在 Element 能看、织语却 404。
+            candidates.add(baseUrl() + "/_matrix/client/v1/media/download/" + server + "/" + id)
+            candidates.add(baseUrl() + "/_matrix/media/v3/download/" + server + "/" + id + "?allow_redirect=true")
+            candidates.add(baseUrl() + "/_matrix/media/r0/download/" + server + "/" + id + "?allow_redirect=true")
         } else {
-            real = mediaUrl
+            candidates.add(mediaUrl)
         }
-        val req = Request.Builder().url(real).header("Authorization", "Bearer " + token()).build()
-        val resp = mediaHttp.newCall(req).execute()
-        if (!resp.isSuccessful) {
-            resp.close()
-            throw IOException("图片下载失败 " + resp.code)
+        var resp: okhttp3.Response? = null
+        var lastCode = 0
+        for (u in candidates) {
+            val req = Request.Builder().url(u).header("Authorization", "Bearer " + token()).build()
+            val r = mediaHttp.newCall(req).execute()
+            if (r.isSuccessful) {
+                resp = r
+                break
+            }
+            lastCode = r.code
+            r.close()
         }
-        val b = resp.body ?: run {
-            resp.close()
+        val response = resp ?: throw IOException("附件下载失败 " + lastCode)
+        val b = response.body ?: run {
+            response.close()
             throw IOException("服务器返回了空内容")
         }
         if (b.contentLength() == 0L) {
-            resp.close()
+            response.close()
             throw IOException("服务器返回了空内容")
         }
         if (key.isEmpty() || iv.isEmpty()) return b.byteStream()

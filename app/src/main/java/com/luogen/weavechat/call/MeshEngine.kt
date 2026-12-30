@@ -45,7 +45,10 @@ class MeshEngine(
         fun onAnswer(peerId: String, sdp: String)
         fun onIce(peerId: String, candidate: JSONObject)
         fun onConnected(peerId: String)
+        fun onRemoteVideo(peerId: String)
         fun onFailed(peerId: String, reason: String)
+        fun onLocalVideo() {}
+        fun onInfo(message: String) {}
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -93,21 +96,40 @@ class MeshEngine(
     }
 
     private fun startVideo(f: PeerConnectionFactory, egl: EglBase) {
-        val en: CameraEnumerator = try {
-            if (Camera2Enumerator.isSupported(context)) Camera2Enumerator(context) else Camera1Enumerator(true)
-        } catch (_: Throwable) { Camera1Enumerator(true) }
-        val names = en.deviceNames
-        if (names.isEmpty()) return
-        val chosen = names.firstOrNull { en.isFrontFacing(it) } ?: names[0]
-        val cap = en.createCapturer(chosen, null) ?: return
-        capturer = cap
-        val helper = SurfaceTextureHelper.create("mesh-capture", egl.eglBaseContext)
-        captureHelper = helper
-        val src = f.createVideoSource(false)
-        videoSource = src
-        cap.initialize(helper, context, src.capturerObserver)
-        cap.startCapture(640, 480, 24)
-        videoTrack = f.createVideoTrack("mesh-video", src)
+        // 和一对一通话一样：Camera2 失败就退 Camera1，别留黑块。
+        val ens = ArrayList<CameraEnumerator>()
+        try { if (Camera2Enumerator.isSupported(context)) ens.add(Camera2Enumerator(context)) } catch (_: Throwable) {}
+        try { ens.add(Camera1Enumerator(true)) } catch (_: Throwable) {}
+        var last = ""
+        for (en in ens) {
+            val names = try { en.deviceNames } catch (t: Throwable) { last = t.message ?: ""; emptyArray<String>() }
+            if (names.isEmpty()) continue
+            val ordered = names.filter { runCatching { en.isFrontFacing(it) }.getOrDefault(false) } +
+                names.filterNot { runCatching { en.isFrontFacing(it) }.getOrDefault(false) }
+            for (name in ordered) {
+                var cap: VideoCapturer? = null
+                var helper: SurfaceTextureHelper? = null
+                try {
+                    val c = en.createCapturer(name, null) ?: continue
+                    cap = c
+                    helper = SurfaceTextureHelper.create("mesh-capture", egl.eglBaseContext)
+                    val src = f.createVideoSource(false)
+                    c.initialize(helper, context, src.capturerObserver)
+                    c.startCapture(640, 480, 24)
+                    capturer = c
+                    captureHelper = helper
+                    videoSource = src
+                    videoTrack = f.createVideoTrack("mesh-video", src)
+                    main.post { listener.onLocalVideo() }
+                    return
+                } catch (t: Throwable) {
+                    last = t.message ?: t.toString()
+                    try { cap?.dispose() } catch (_: Throwable) {}
+                    try { helper?.dispose() } catch (_: Throwable) {}
+                }
+            }
+        }
+        main.post { listener.onFailed("", "摄像头启动失败：" + (last.ifEmpty { "这台手机没有可用摄像头" })) }
     }
 
     /** 本地预览单独一块，不能塞进成员格子，否则每个成员画面都会叠上自己。 */
@@ -146,7 +168,10 @@ class MeshEngine(
             }
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val v = transceiver?.receiver?.track() as? VideoTrack ?: return
-                main.post { renderer?.let { v.addSink(it) } }
+                main.post {
+                    renderer?.let { v.addSink(it) }
+                    listener.onRemoteVideo(peerId)
+                }
             }
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
                 if (newState == PeerConnection.PeerConnectionState.CONNECTED) main.post { listener.onConnected(peerId) }
@@ -242,12 +267,41 @@ class MeshEngine(
 
     fun setMuted(muted: Boolean) { audioTrack?.setEnabled(!muted) }
 
+    fun hasVideo(): Boolean = capturer != null && videoTrack != null
+
     fun setCameraEnabled(on: Boolean) {
         videoTrack?.setEnabled(on)
-        try { if (on) capturer?.startCapture(640, 480, 24) else capturer?.stopCapture() } catch (_: Exception) {}
+        try {
+            if (on) {
+                capturer?.startCapture(640, 480, 24)
+                main.post { listener.onLocalVideo() }
+            } else {
+                capturer?.stopCapture()
+            }
+        } catch (_: Exception) {
+        }
     }
 
-    fun switchCamera() { try { (capturer as? CameraVideoCapturer)?.switchCamera(null) } catch (_: Exception) {} }
+    fun switchCamera() {
+        val c = capturer as? CameraVideoCapturer
+        if (c == null) {
+            main.post { listener.onInfo("当前没有可切换的摄像头") }
+            return
+        }
+        try {
+            c.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontFacing: Boolean) {
+                    main.post { listener.onInfo(if (isFrontFacing) "已切换到前置摄像头" else "已切换到后置摄像头") }
+                }
+
+                override fun onCameraSwitchError(error: String?) {
+                    main.post { listener.onInfo("切换摄像头失败：" + (error ?: "设备不支持")) }
+                }
+            })
+        } catch (t: Throwable) {
+            main.post { listener.onInfo("切换摄像头失败：" + (t.message ?: "设备不支持")) }
+        }
+    }
 
     fun removePeer(peerId: String) {
         val link = links.remove(peerId) ?: return

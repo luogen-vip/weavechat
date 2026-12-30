@@ -27,6 +27,7 @@ object CallCenter {
     const val REJECT = "m.call.reject"
     const val REACTION = "m.call.reaction"
     const val CHAT = "m.call.chat"
+    const val CAMERA = "m.call.camera"
 
     class Call(
         val accountId: String,
@@ -65,6 +66,8 @@ object CallCenter {
         fun onOfferParty(peerId: String, sdp: String, partyId: String) { onOffer(peerId, sdp) }
         fun onAnswer(peerId: String, sdp: String) {}
         fun onRemoteIceFrom(peerId: String, candidate: JSONObject) {}
+        /** 对方开/关摄像头：关了就显示真实头像，不留黑块。 */
+        fun onRemoteCamera(sender: String, on: Boolean) {}
     }
 
     @Volatile private var app: Context? = null
@@ -229,6 +232,10 @@ object CallCenter {
                 if (call == null || call.callId != callId) return
                 val text = content.optString("text")
                 if (text.isNotBlank()) listener?.onRemoteChat(sender, text)
+            }
+            CAMERA -> {
+                if (call == null || call.callId != callId) return
+                listener?.onRemoteCamera(sender, content.optBoolean("on", true))
             }
         }
     }

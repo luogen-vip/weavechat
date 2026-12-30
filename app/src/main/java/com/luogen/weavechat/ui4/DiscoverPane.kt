@@ -172,6 +172,25 @@ class DiscoverPane(
         s.custom(name.box)
         val topic = Ui.field(ctx, "简介（可不填）", "这个群聊什么")
         s.custom(topic.box)
+        if (account.isMatrix()) {
+            // 群头像放在名称/简介下面：先定这个群长什么样，再邀请人，不再压在最底部。
+            newRoomAvatar = null
+            val avRow = Ui.row(ctx)
+            avRow.setPadding(Ui.dp(ctx, 16f), Ui.dp(ctx, 9f), Ui.dp(ctx, 16f), Ui.dp(ctx, 9f))
+            avRow.background = Theme.panel(ctx, Theme.SURF, Theme.LINE, 12f, 1.5f, 3f)
+            avRow.addView(Ui.icon(ctx, Glyph.IMAGE, Theme.SUB, 18f))
+            val avCol = Ui.col(ctx)
+            val alp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            alp.leftMargin = Ui.dp(ctx, 12f)
+            avRow.addView(avCol, alp)
+            avCol.addView(Ui.title(ctx, "群头像", 13.5f, Theme.INK))
+            val label = Ui.text(ctx, "使用默认（点这里从相册选）", 11f, Theme.SUB)
+            label.setPadding(0, Ui.dp(ctx, 3f), 0, 0)
+            avCol.addView(label)
+            newRoomAvatarLabel = label
+            Ui.tap(avRow) { host.pickRoomAvatar() }
+            s.custom(avRow)
+        }
         val invites = Ui.field(ctx, "邀请成员（可不填）", "填用户 ID，多个用逗号分隔")
         s.custom(invites.box)
         // 从现有私聊里点选联系人，避免让用户手打一长串 ID。
@@ -187,6 +206,8 @@ class DiscoverPane(
                 row.addView(av, LinearLayout.LayoutParams(Ui.dp(ctx, 30f), Ui.dp(ctx, 30f)))
                 av.set(if (c.name.isEmpty()) c.peerId.take(1) else c.name.take(1))
                 val t = Ui.text(ctx, if (c.name.isEmpty()) c.peerId else c.name, 13f, Theme.INK)
+                t.maxLines = 1
+                t.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
                 val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 lp.leftMargin = Ui.dp(ctx, 10f)
                 row.addView(t, lp)
@@ -223,14 +244,6 @@ class DiscoverPane(
         if (!account.isXmpp()) s.custom(enc)
         val pwd = if (account.isXmpp()) Ui.field(ctx, "房间密码（可不填）", "留空就是不设密码") else null
         if (pwd != null) s.custom(pwd.box)
-        if (account.isMatrix()) {
-            newRoomAvatar = null
-            val label = Ui.text(ctx, "群头像：使用默认", 12f, Theme.ACCENT)
-            label.setPadding(Ui.dp(ctx, 20f), Ui.dp(ctx, 10f), Ui.dp(ctx, 20f), Ui.dp(ctx, 10f))
-            Ui.tap(label) { host.pickRoomAvatar() }
-            newRoomAvatarLabel = label
-            s.custom(label)
-        }
         val btn = Ui.primary(ctx, "创建", Runnable {
             val n = name.value()
             if (n.isEmpty()) {
@@ -303,7 +316,7 @@ class DiscoverPane(
             }
             if (f.exists() && f.length() > 0) {
                 newRoomAvatar = f
-                newRoomAvatarLabel?.text = "群头像：已选择，创建后自动上传"
+                newRoomAvatarLabel?.text = "已选择，创建后自动上传"
                 Ui.notice(context as android.app.Activity, "群头像已选好，点创建就会上传")
             }
         } catch (_: Exception) {

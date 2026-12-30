@@ -32,6 +32,7 @@ import com.luogen.weavechat.ui4.Glyph
 import com.luogen.weavechat.ui4.IconView
 import com.luogen.weavechat.ui4.Theme
 import com.luogen.weavechat.ui4.Ui
+import com.luogen.weavechat.util.ImageCache
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.SurfaceViewRenderer
@@ -58,6 +59,9 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
     private val parties = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val names = HashMap<String, String>()
     private val labels = HashMap<String, TextView>()
+    private val avatars = HashMap<String, Ui.Avatar>()
+    private val memberAvatars = HashMap<String, String>()
+    private val videoSeen = HashSet<String>()
     private val earlyIce = HashMap<String, MutableList<JSONObject>>()
     private var overlay: View? = null
     private var speakerOn = false
@@ -263,6 +267,23 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
                     state?.text = "群通话中 · " + (cells.size + 1) + " 人"
                 }
             }
+            override fun onRemoteVideo(peerId: String) {
+                runOnUiThread {
+                    videoSeen.add(peerId)
+                    avatars[peerId]?.visibility = View.GONE
+                }
+            }
+            override fun onInfo(message: String) {
+                runOnUiThread { CallUi.toast(this@GroupCallActivity, message) }
+            }
+
+            override fun onLocalVideo() {
+                runOnUiThread {
+                    if (!call.video || call.cameraOff) return@runOnUiThread
+                    localRenderer?.visibility = View.VISIBLE
+                    avatars["local"]?.visibility = View.GONE
+                }
+            }
             override fun onFailed(peerId: String, reason: String) {
                 runOnUiThread { if (peerId.isEmpty()) state?.text = reason }
             }
@@ -287,6 +308,18 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         }
     }
 
+    private fun loadAvatar(v: Ui.Avatar, url: String?) {
+        if (url.isNullOrEmpty()) return
+        val hit = ImageCache.get(this).peek(url)
+        if (hit != null) {
+            v.bitmap(hit)
+            return
+        }
+        ImageCache.get(this).load(account.id, url) { bmp ->
+            if (bmp != null) runOnUiThread { v.bitmap(bmp) }
+        }
+    }
+
     private fun addLocalCell() {
         if (localCell != null) return
         val cell = FrameLayout(this)
@@ -294,6 +327,14 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         r.setBackgroundColor(0xFF15171C.toInt())
         localRenderer = r
         cell.addView(r, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val av = Ui.Avatar(this)
+        av.set(account.displayName.ifEmpty { account.shortName() })
+        loadAvatar(av, account.avatarUrl)
+        cell.addView(av, FrameLayout.LayoutParams(Ui.dp(this, 62f), Ui.dp(this, 62f), Gravity.CENTER))
+        avatars["local"] = av
+        // 视频时也先显示头像，等 onLocalVideo 回调（摄像头真正开始采集）再撤掉；
+        // 摄像头失败就一直留头像，不留黑块。语音群通话则始终显示头像。
+        av.visibility = View.VISIBLE
         val label = Ui.mono(this, "我", 10f, 0xFFF3F4F7.toInt())
         label.setBackgroundColor(0x66000000)
         label.setPadding(Ui.dp(this, 6f), Ui.dp(this, 3f), Ui.dp(this, 6f), Ui.dp(this, 3f))
@@ -308,6 +349,13 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         val r = SurfaceViewRenderer(this)
         r.setBackgroundColor(0xFF15171C.toInt())
         cell.addView(r, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val av = Ui.Avatar(this)
+        av.set(names[peerId] ?: peerId)
+        loadAvatar(av, memberAvatars[peerId])
+        // 有画面后由 onRemoteVideo 把头像藏起来；语音通话或对方没开摄像头时一直显示头像。
+        av.visibility = View.VISIBLE
+        cell.addView(av, FrameLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 58f), Gravity.CENTER))
+        avatars[peerId] = av
         val label = Ui.mono(this, names[peerId] ?: peerId, 10f, 0xFFF3F4F7.toInt())
         labels[peerId] = label
         label.setBackgroundColor(0x66000000)
@@ -322,8 +370,18 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
             core.ensureBackend(account).members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
                 override fun onOk(value: List<UserInfo>) {
                     runOnUiThread {
-                        for (u in value) if (!u.id.isNullOrEmpty()) names[u.id] = if (u.name.isNullOrEmpty()) u.id else u.name
+                        for (u in value) {
+                            if (!u.id.isNullOrEmpty()) {
+                                names[u.id] = if (u.name.isNullOrEmpty()) u.id else u.name
+                                memberAvatars[u.id] = u.avatar
+                            }
+                        }
                         for ((id, t) in labels) names[id]?.let { t.text = it }
+                        for ((id, av) in avatars) {
+                            if (id == "local") continue
+                            av.set(names[id] ?: id)
+                            loadAvatar(av, memberAvatars[id])
+                        }
                     }
                 }
                 override fun onErr(message: String) {}
@@ -381,6 +439,13 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
     override fun onRemoteIce(candidate: JSONObject) {}
     override fun onRemoteReaction(sender: String, emoji: String) { runOnUiThread { showReaction(emoji, names[sender] ?: sender) } }
     override fun onRemoteChat(sender: String, text: String) { runOnUiThread { showChat(text, names[sender] ?: sender) } }
+    override fun onRemoteCamera(sender: String, on: Boolean) {
+        runOnUiThread {
+            cells[sender]?.visibility = if (on) View.VISIBLE else View.GONE
+            if (!on) avatars[sender]?.visibility = View.VISIBLE
+            else if (videoSeen.contains(sender)) avatars[sender]?.visibility = View.GONE
+        }
+    }
     override fun onEnded(reason: String) { runOnUiThread { CallUi.toast(this, reason); finish() } }
     override fun onConnected() {}
 
@@ -394,7 +459,10 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         call.cameraOff = !call.cameraOff
         engine?.setCameraEnabled(!call.cameraOff)
         camBtn?.alpha = if (call.cameraOff) 0.42f else 1f
+        try { CallCenter.send(call, CallCenter.CAMERA, JSONObject().put("on", !call.cameraOff)) } catch (_: Exception) {}
         localRenderer?.visibility = if (call.cameraOff) View.GONE else View.VISIBLE
+        // 关闭时显示头像；重新打开先保留头像，等画面真正回来再隐藏。
+        avatars["local"]?.visibility = View.VISIBLE
     }
 
     private fun toggleSpeaker() {

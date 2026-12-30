@@ -292,8 +292,10 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
     }
 
     fun markRedacted(accountId: String, msgId: String) {
+        // 不能把正文改成“消息已撤回”：如果用户刚好发了同样一句文字，界面就分不清哪条是真撤回。
+        // 这里清空正文并把 state 标成 redacted，由 UI 用独立的撤回占位样式渲染。
         writableDatabase.execSQL(
-            "UPDATE messages SET kind='notice', body='消息已撤回' WHERE account_id=? AND msg_id=?",
+            "UPDATE messages SET kind='notice', body='', state='redacted' WHERE account_id=? AND msg_id=?",
             arrayOf<Any>(accountId, msgId)
         )
     }

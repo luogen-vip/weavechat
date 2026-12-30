@@ -43,6 +43,17 @@ object Ui {
     @JvmField val MED: Typeface = Theme.BOLD
     @JvmField val REG: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
 
+    /**
+     * 长按气泡弹出菜单时，手指抬起仍会触发 ClickableSpan.onClick。
+     * 记录一个短期抑制窗口：长按菜单里的“回复/撤回/删除”只出菜单，不再同时打开链接。
+     */
+    @JvmField @Volatile var linkSuppressedUntil: Long = 0L
+
+    @JvmStatic
+    fun suppressLinks(ms: Long = 1500L) {
+        linkSuppressedUntil = System.currentTimeMillis() + ms
+    }
+
     @JvmStatic
     fun dp(c: Context, v: Float): Int = Theme.dp(c, v)
 
@@ -75,6 +86,8 @@ object Ui {
             sp.removeSpan(span)
             sp.setSpan(object : ClickableSpan() {
                 override fun onClick(widget: View) {
+                    // 这是长按菜单后的“抬手”，不是用户想打开链接。
+                    if (System.currentTimeMillis() < linkSuppressedUntil) return
                     // 显示时去掉了句末标点，点击也必须用去掉标点后的地址。
                     var u = url
                     val punct = ".,;:!?)]}，。；：！？、"
@@ -355,8 +368,8 @@ object Ui {
             c = ctx
             hint = hintText
             box = col(ctx)
-            box.background = Theme.panel(ctx, Theme.SURF, Theme.LINE, 12f, 1.5f, 3f)
-            box.setPadding(dp(ctx, 13f), dp(ctx, 9f), dp(ctx, 13f), dp(ctx, 9f))
+            box.background = Theme.panel(ctx, Theme.SURF, Theme.LINE, 10f, 1.2f, 2f)
+            box.setPadding(dp(ctx, 12f), dp(ctx, 9f), dp(ctx, 12f), dp(ctx, 9f))
             val lab = label(ctx, label)
             box.addView(lab)
             edit = EditText(ctx)
@@ -373,7 +386,7 @@ object Ui {
             edit.setOnFocusChangeListener { _, has ->
                 box.background = Theme.panel(
                     ctx, Theme.SURF, if (has) Theme.ACCENT else Theme.LINE,
-                    12f, if (has) 2f else 1.5f, 3f
+                    10f, if (has) 1.6f else 1.2f, 2f
                 )
             }
         }

@@ -2592,6 +2592,24 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun msgMenu(m: Msg) {
+        // 长按出菜单后，手指抬起还会触发一次链接点击；这里设一个短抑制窗口，
+        // 保证长按只出菜单，不会顺手把气泡里的链接也打开。
+        Ui.suppressLinks(1600L)
+        if (m.kind == "call") {
+            callMenu(m)
+            return
+        }
+        if (m.state == "redacted") {
+            val s = Sheet.of(this).title("已撤回的消息")
+            s.note("这条消息已经被发送者撤回，正文不再显示，也不能编辑、转发或复制。")
+            s.danger(Glyph.TRASH, "从本机删除这条记录") {
+                core.db.deleteMessage(account.id, m.id)
+                reload(false)
+                Ui.notice(this, "已删除这条记录")
+            }
+            s.cancelRow().show()
+            return
+        }
         val senderLabel = when {
             m.outgoing -> "你"
             TextUtils.isEmpty(m.senderName) -> m.senderId
@@ -2692,6 +2710,54 @@ class ThreadActivity : Activity(), Core.Listener {
         s.cancelRow().show()
     }
 
+
+    /**
+     * 通话记录是本机根据通话结果写下的记录（kind=call），不是服务器消息，
+     * 因此没有“撤回”这个概念，也不该出现编辑/撤回入口。
+     * 这里给它专用菜单：重新拨打、看详情、本机删除。
+     */
+    private fun callMenu(m: Msg) {
+        val ex = try { JSONObject(m.extra ?: "{}") } catch (_: Exception) { JSONObject() }
+        val video = ex.optBoolean("video", false)
+        val group = ex.optBoolean("group", false)
+        val incoming = ex.optBoolean("incoming", false)
+        val sec = ex.optLong("duration", 0L)
+        val reason = ex.optString("reason", "")
+        val type = if (video) "视频通话" else "语音通话"
+        val s = Sheet.of(this).title(
+            if (group) "通话记录 · " + (if (TextUtils.isEmpty(session.name)) "群聊" else session.name)
+            else "通话记录 · " + (if (incoming) (if (TextUtils.isEmpty(m.senderName)) "对方" else m.senderName) else "你")
+        )
+        s.note(
+            type + " · " + (if (sec > 0) (sec / 60).toString() + ":" + String.format("%02d", sec % 60) else "未接通") +
+                (if (reason.isNotEmpty() && sec <= 0) "（" + reason + "）" else "")
+        )
+        s.item(Glyph.PHONE, "重新拨打语音通话", Theme.INK) {
+            CallCenter.startOutgoing(this, account, session, false)
+        }
+        s.item(Glyph.VIDEO, "重新拨打视频通话", Theme.INK) {
+            CallCenter.startOutgoing(this, account, session, true)
+        }
+        s.item(Glyph.INFO, "通话详情", Theme.INK) {
+            val d = Sheet.of(this).title("通话详情")
+            d.note(
+                "类型：" + type +
+                    "\n方向：" + (if (incoming) "对方打给你" else "你打给对方") +
+                    "\n场景：" + (if (group) "群聊通话" else "一对一通话") +
+                    "\n时长：" + (if (sec > 0) (sec / 60).toString() + " 分 " + (sec % 60) + " 秒" else "未接通") +
+                    "\n结果：" + (if (reason.isEmpty()) "已结束" else reason) +
+                    "\n时间：" + Fmt.fullTime(m.ts) +
+                    "\n说明：这是本机根据通话结果生成的记录，不是服务器消息，所以不能撤回；只能从本机删除。"
+            )
+            d.cancelRow().show()
+        }
+        s.danger(Glyph.TRASH, "从本机删除这条通话记录") {
+            core.db.deleteMessage(account.id, m.id)
+            reload(false)
+            Ui.notice(this, "已删除通话记录")
+        }
+        s.cancelRow().show()
+    }
 
     /** 多选最近的消息，再选择转发目标。所有选择都是真实消息，不做占位。 */
     private fun pickMessagesForForward() {
@@ -3198,8 +3264,8 @@ class ThreadActivity : Activity(), Core.Listener {
             image.adjustViewBounds = true
             // 按原图比例完整显示，绝不裁切成统一宽度/高度。
             image.scaleType = ImageView.ScaleType.FIT_CENTER
-            image.maxWidth = (resources.displayMetrics.widthPixels * 0.56f).toInt()
-            image.maxHeight = Ui.dp(this@ThreadActivity, 240f)
+            image.maxWidth = (resources.displayMetrics.widthPixels * 0.48f).toInt()
+            image.maxHeight = Ui.dp(this@ThreadActivity, 190f)
             image.setPadding(
                 Ui.dp(this@ThreadActivity, 3f), Ui.dp(this@ThreadActivity, 3f),
                 Ui.dp(this@ThreadActivity, 3f), Ui.dp(this@ThreadActivity, 3f)
@@ -3497,35 +3563,46 @@ class ThreadActivity : Activity(), Core.Listener {
                 caption.gravity = if (out) Gravity.END else Gravity.START
             } else {
                 caption.visibility = View.GONE
-                body.text = when {
-                    video -> "▶  " + (mediaTitle(m).ifEmpty { "视频" }) + "\n点击播放"
-                    audio -> "🎙  " + (mediaTitle(m).ifEmpty { "语音消息" }) + "\n点击播放"
-                    m.kind == "location" -> "📍 " + (if (TextUtils.isEmpty(m.body)) "位置" else m.body) + "\n点击打开地图"
-                    m.kind == "call" -> "📞 " + m.body
-                    else -> richText(m)
+                if (m.state == "redacted") {
+                    // 独立撤回占位，不会被用户自己发的“消息已撤回”文字混淆。
+                    body.text = "⌫  这条消息已撤回"
+                    body.setTextColor(Theme.SUB)
+                    body.typeface = Ui.REG
+                    body.setOnClickListener(null)
+                } else {
+                    body.setTextColor(Theme.INK)
+                    body.typeface = Ui.REG
+                    body.text = when {
+                        video -> "▶  " + (mediaTitle(m).ifEmpty { "视频" }) + "\n点击播放"
+                        audio -> "🎙  " + (mediaTitle(m).ifEmpty { "语音消息" }) + "\n点击播放"
+                        m.kind == "location" -> "📍 " + (if (TextUtils.isEmpty(m.body)) "位置" else m.body) + "\n点击打开地图"
+                        m.kind == "call" -> "📞 " + m.body
+                        else -> richText(m)
+                    }
+                    Ui.linkify(body, this@ThreadActivity)
+                    body.setOnClickListener(
+                        when {
+                            video -> View.OnClickListener { openVideo(m) }
+                            audio -> View.OnClickListener { openAudio(m) }
+                            file -> View.OnClickListener { openAttachment(m) }
+                            m.kind == "location" -> View.OnClickListener {
+                                try {
+                                    val geo = if (m.body.contains(":")) m.body else "geo:0,0?q=" + m.body
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo)))
+                                } catch (_: Exception) {
+                                    Ui.notice(this@ThreadActivity, "没有可打开地图的应用")
+                                }
+                            }
+                            poll -> null
+                            m.kind == "call" -> View.OnClickListener { callMenu(m) }
+                            else -> null
+                        }
+                    )
                 }
-                Ui.linkify(body, this@ThreadActivity)
                 body.setOnLongClickListener {
                     msgMenu(m)
                     true
                 }
-                body.setOnClickListener(
-                    when {
-                        video -> View.OnClickListener { openVideo(m) }
-                        audio -> View.OnClickListener { openAudio(m) }
-                        file -> View.OnClickListener { openAttachment(m) }
-                        m.kind == "location" -> View.OnClickListener {
-                            try {
-                                val geo = if (m.body.contains(":")) m.body else "geo:0,0?q=" + m.body
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo)))
-                            } catch (_: Exception) {
-                                Ui.notice(this@ThreadActivity, "没有可打开地图的应用")
-                            }
-                        }
-                        poll -> null
-                        else -> null
-                    }
-                )
             }
             bindExtras(m, out, extraBox)
 
@@ -3592,8 +3669,8 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun fitImage(iv: ImageView, bmp: Bitmap) {
         // adjustViewBounds + FIT_CENTER 会按图片真实宽高比显示；这里只负责别超过气泡宽度。
-        val maxW = (resources.displayMetrics.widthPixels * 0.56f).toInt()
-        val maxH = Ui.dp(this, 240f)
+        val maxW = (resources.displayMetrics.widthPixels * 0.48f).toInt()
+        val maxH = Ui.dp(this, 190f)
         var w = bmp.width
         var h = bmp.height
         if (w > maxW) {
@@ -3983,6 +4060,15 @@ class ThreadActivity : Activity(), Core.Listener {
         val disclosed = ex.optBoolean("disclosed", true)
         val voteMap = ex.optJSONObject("votes") ?: JSONObject()
         val options = ex.optJSONArray("options") ?: JSONArray()
+        if (options.length() == 0) {
+            // 2.5.1 之前的旧记录没有把选项写进 extra，无法还原创建者当时的选项。
+            // 不再只显示一个“结束投票”按钮让人误以为能投，直接说明并提示重新发起。
+            val note = Ui.text(this, "这条投票是旧版本留下的记录，没有保存选项，已经无法投票。请让对方重新发起一个投票。", 11.5f, Theme.SUB)
+            note.setPadding(0, Ui.dp(this, 6f), 0, Ui.dp(this, 4f))
+            card.addView(note)
+            box.addView(card)
+            return
+        }
         val counts = HashMap<String, Int>()
         var totalVotes = 0
         val voters = voteMap.keys()
@@ -4160,7 +4246,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     runOnUiThread { done(out) }
                 } catch (e: Exception) {
                     runOnUiThread {
-                        Ui.notice(this@ThreadActivity, "附件打不开：" + Err.friendly(e.message ?: ""))
+                        Ui.notice(this@ThreadActivity, mediaFailText(m) + Err.friendly(e.message ?: ""))
                         done(null)
                     }
                 }
@@ -4199,11 +4285,19 @@ class ThreadActivity : Activity(), Core.Listener {
                 runOnUiThread { done(out) }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Ui.notice(this@ThreadActivity, "附件打不开：" + Err.friendly(e.message ?: ""))
+                    Ui.notice(this@ThreadActivity, mediaFailText(m) + Err.friendly(e.message ?: ""))
                     done(null)
                 }
             }
         }.start()
+    }
+
+    /** 出错的提示必须说对类型：语音不能显示“图片下载失败”。 */
+    private fun mediaFailText(m: Msg): String = when (m.kind) {
+        "image" -> "图片打不开："
+        "video" -> "视频打不开："
+        "audio" -> "语音打不开："
+        else -> "附件打不开："
     }
 
     private fun mediaMime(m: Msg, file: File): String {

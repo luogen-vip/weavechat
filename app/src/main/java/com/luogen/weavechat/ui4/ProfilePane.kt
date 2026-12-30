@@ -46,6 +46,8 @@ class ProfilePane(
     private var callToneValue: TextView? = null
     private var videoToneValue: TextView? = null
     private var msgToneValue: TextView? = null
+    private var editPreview: Ui.Avatar? = null
+    private var editSheet: Sheet? = null
 
     init {
         isFillViewport = true
@@ -349,32 +351,39 @@ class ProfilePane(
     }
 
     private fun row(parent: LinearLayout, g: Glyph, title: String, value: String, click: Runnable): TextView {
+        // 标题和说明改成上下两行：横排时中文说明一长就被挤成多行，
+        // 行高被撑大，卡片里就会出现一大片空白。
         val r = Ui.row(context)
         r.setPadding(
-            Ui.dp(context, 18f), Ui.dp(context, 15f),
-            Ui.dp(context, 18f), Ui.dp(context, 15f)
+            Ui.dp(context, 16f), Ui.dp(context, 11f),
+            Ui.dp(context, 16f), Ui.dp(context, 11f)
         )
         r.addView(Ui.icon(context, g, Theme.SUB, 18f))
-        val t = Ui.title(context, title, 14.5f, Theme.INK)
-        val tlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        tlp.leftMargin = Ui.dp(context, 12f)
-        r.addView(t, tlp)
-        val v = Ui.text(context, value, 12f, Theme.SUB)
-        r.addView(v)
+        val col = Ui.col(context)
+        val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        clp.leftMargin = Ui.dp(context, 12f)
+        r.addView(col, clp)
+        col.addView(Ui.title(context, title, 14f, Theme.INK))
+        val v = Ui.text(context, value, 11.5f, Theme.SUB)
+        v.maxLines = 2
+        v.ellipsize = android.text.TextUtils.TruncateAt.END
+        v.setPadding(0, Ui.dp(context, 3f), 0, 0)
+        col.addView(v)
         Ui.tap(r, click)
         parent.addView(r)
-        parent.addView(Ui.hair(context, 18f))
+        parent.addView(Ui.hair(context, 16f))
         return v
     }
 
     private fun rebuildAccounts(box: LinearLayout) {
         box.removeAllViews()
-        val all = core.accounts.accounts()
+        // 当前账号永远排第一，切换账号后也立即回到顶部。
+        val all = core.accounts.accounts().sortedBy { if (it.id == account.id) 0 else 1 }
         for (a in all) {
             val r = Ui.row(context)
             r.setPadding(
-                Ui.dp(context, 16f), Ui.dp(context, 12f),
-                Ui.dp(context, 12f), Ui.dp(context, 12f)
+                Ui.dp(context, 14f), Ui.dp(context, 11f),
+                Ui.dp(context, 10f), Ui.dp(context, 11f)
             )
             val av = Ui.Avatar(context)
             av.set(a.shortName())
@@ -382,34 +391,27 @@ class ProfilePane(
             loadAvatar(av, a)
             val mid = Ui.col(context)
             val mlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            mlp.leftMargin = Ui.dp(context, 12f)
+            mlp.leftMargin = Ui.dp(context, 11f)
             r.addView(mid, mlp)
-            mid.addView(
-                Ui.title(
-                    context,
-                    a.shortName() + (if (a.id == account.id) " · 当前" else ""),
-                    14.5f, Theme.INK
-                )
+            val title = Ui.title(
+                context,
+                a.shortName() + (if (a.id == account.id) " · 当前" else ""),
+                14f, Theme.INK
             )
+            title.maxLines = 1
+            title.ellipsize = android.text.TextUtils.TruncateAt.END
+            mid.addView(title)
             val s = Ui.text(
                 context,
                 (if (a.isMatrix()) "Matrix" else "XMPP") + " · " + a.host(),
-                11.5f, Theme.SUB
+                11f, Theme.SUB
             )
+            s.maxLines = 2
+            s.ellipsize = android.text.TextUtils.TruncateAt.END
             s.setPadding(0, Ui.dp(context, 3f), 0, 0)
             mid.addView(s)
-            if (a.id == account.id) {
-                val tag = Ui.title(context, "当前", 10f, Theme.ON_ACCENT)
-                tag.setPadding(
-                    Ui.dp(context, 7f), Ui.dp(context, 3f),
-                    Ui.dp(context, 7f), Ui.dp(context, 3f)
-                )
-                tag.typeface = Theme.BLACK
-                tag.background = Theme.panel(context, Theme.ACCENT, Theme.LINE, 5f, 1.2f, 1.5f)
-                r.addView(tag)
-            }
             val out = Ui.text(context, "退出", 11.5f, Theme.DANGER)
-            out.setPadding(Ui.dp(context, 10f), Ui.dp(context, 7f), Ui.dp(context, 2f), Ui.dp(context, 7f))
+            out.setPadding(Ui.dp(context, 8f), Ui.dp(context, 8f), Ui.dp(context, 2f), Ui.dp(context, 8f))
             Ui.tap(out) { confirmLogout(a) }
             r.addView(out)
             Ui.press(r) {
@@ -417,11 +419,12 @@ class ProfilePane(
                     core.accounts.setCurrent(a.id)
                     core.connect(a)
                     account = a
+                    rebuildAccounts(box)
                     host.onSwitched(a)
                 }
             }
             box.addView(r)
-            box.addView(Ui.hair(context, 18f))
+            box.addView(Ui.hair(context, 14f))
         }
         val add = Ui.row(context)
         add.setPadding(
@@ -496,18 +499,57 @@ class ProfilePane(
         val act = context as Activity
         val box = Ui.col(context)
         box.setPadding(Ui.dp(context, 20f), 0, Ui.dp(context, 20f), Ui.dp(context, 4f))
-        val nick = Ui.field(context, "昵称", "显示给别人看的名字")
-        nick.setText(account.displayName)
-        box.addView(nick.box)
-        val av = Ui.text(context, "顺手换一张头像（从相册选）", 12f, Theme.ACCENT)
-        av.setPadding(0, Ui.dp(context, 14f), 0, Ui.dp(context, 14f))
-        Ui.tap(av) {
+
+        // 头像预览：打开就能看到当前头像；选完图先本地立即显示，再上传。
+        val head = Ui.row(context)
+        head.setPadding(0, Ui.dp(context, 4f), 0, Ui.dp(context, 14f))
+        val preview = Ui.Avatar(context)
+        preview.set(account.shortName())
+        loadAvatar(preview, account)
+        head.addView(preview, LinearLayout.LayoutParams(Ui.dp(context, 64f), Ui.dp(context, 64f)))
+        val headCol = Ui.col(context)
+        val hlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        hlp.leftMargin = Ui.dp(context, 14f)
+        head.addView(headCol, hlp)
+        headCol.addView(Ui.title(context, "头像", 13f, Theme.INK))
+        val hint = Ui.text(context, "选一张新图会先在本机立即显示，上传成功后再同步到服务器。", 10.5f, Theme.SUB)
+        hint.setPadding(0, Ui.dp(context, 3f), 0, Ui.dp(context, 6f))
+        headCol.addView(hint)
+        val change = Ui.outline(context, "更换头像") {
             val i = Intent(Intent.ACTION_GET_CONTENT)
             i.type = "image/*"
             act.startActivityForResult(i, 2001)
         }
-        box.addView(av)
+        headCol.addView(change, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 34f)))
+        val reset = Ui.text(context, "恢复默认头像", 11f, Theme.DANGER)
+        reset.setPadding(0, Ui.dp(context, 8f), 0, 0)
+        Ui.tap(reset) {
+            core.ensureBackend(account).clearAvatar(object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    act.runOnUiThread {
+                        account.avatarUrl = ""
+                        core.accounts.save(account)
+                        preview.bitmap(null)
+                        preview.set(account.shortName())
+                        Ui.notice(act, "已恢复默认头像")
+                        host.recreateAll()
+                    }
+                }
+
+                override fun onErr(message: String) {
+                    act.runOnUiThread { Ui.notice(act, "恢复默认失败：" + message) }
+                }
+            })
+        }
+        headCol.addView(reset)
+        box.addView(head)
+        editPreview = preview
+
+        val nick = Ui.field(context, "昵称", "显示给别人看的名字")
+        nick.setText(account.displayName)
+        box.addView(nick.box)
         val s = Sheet.of(act).title("编辑资料").custom(box)
+        editSheet = s
         s.item(Glyph.CHECK, "保存昵称", Theme.ACCENT) {
             val n = nick.value()
             if (n.isEmpty()) {
@@ -532,7 +574,7 @@ class ProfilePane(
         s.cancelRow().show()
     }
 
-    /** Inbox 把选好的图交回来，这里上传头像 */
+    /** Inbox 把选好的图交回来，这里先本地预览，再上传头像 */
     fun onPicked(uri: Uri?) {
         if (uri == null) return
         val act = context as Activity
@@ -554,6 +596,16 @@ class ProfilePane(
                         }
                     }
                 }
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(f.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 720 || bounds.outHeight / sample > 720) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+                act.runOnUiThread {
+                    // 先显示本地图：用户点完相册马上就能看到，不用等服务器。
+                    if (bmp != null) editPreview?.bitmap(bmp)
+                }
                 core.ensureBackend(account).updateProfile(
                     if (account.displayName.isEmpty()) account.shortName() else account.displayName,
                     f,
@@ -561,6 +613,7 @@ class ProfilePane(
                         override fun onOk(value: String) {
                             act.runOnUiThread {
                                 Ui.notice(act, "头像已更新")
+                                editPreview?.bitmap(bmp)
                                 host.recreateAll()
                             }
                         }

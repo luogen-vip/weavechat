@@ -319,13 +319,14 @@ class SignInActivity : Activity() {
     }
 
     private fun addChip(parent: LinearLayout, host: String) {
-        val c = Ui.title(this, host, 12f, Theme.SUB)
-        c.setPadding(Ui.dp(this, 12f), Ui.dp(this, 7f), Ui.dp(this, 12f), Ui.dp(this, 7f))
+        // 三个服务器等宽平分一行；长地址中间省略，绝不再被挤成竖排单字。
+        val c = Ui.title(this, host, 11.5f, Theme.SUB)
+        c.maxLines = 1
+        c.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        c.gravity = Gravity.CENTER
+        c.setPadding(Ui.dp(this, 6f), Ui.dp(this, 8f), Ui.dp(this, 6f), Ui.dp(this, 8f))
         c.background = Theme.panel(this, Theme.SURF, Theme.LINE, 10f, 1.4f, 2.5f)
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         lp.rightMargin = Ui.dp(this, 8f)
         parent.addView(c, lp)
         Ui.tap(c) { pickServer(host) }

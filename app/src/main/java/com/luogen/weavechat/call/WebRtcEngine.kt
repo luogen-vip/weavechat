@@ -45,8 +45,12 @@ class WebRtcEngine(
         fun onLocalAnswer(sdp: String)
         fun onLocalIce(candidate: JSONObject)
         fun onRemoteVideo(track: VideoTrack)
+        /** 本机摄像头已真正开始采集，可以撤掉本地头像占位。 */
+        fun onLocalVideo() {}
         fun onConnected()
         fun onFailed(reason: String)
+        /** 非致命提示，例如“已切换摄像头”。 */
+        fun onInfo(message: String) {}
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -122,27 +126,51 @@ class WebRtcEngine(
     }
 
     private fun startVideo(f: PeerConnectionFactory, egl: EglBase) {
-        val en: CameraEnumerator = try {
-            if (Camera2Enumerator.isSupported(context)) Camera2Enumerator(context) else Camera1Enumerator(true)
+        // 有些 ROM 明明报告支持 Camera2，但枚举不到任何摄像头，或者 createCapturer 直接失败。
+        // 这里 Camera2 → Camera1 逐个尝试，全部失败要明确告诉用户，而不是留一块黑屏。
+        val enumerators = ArrayList<CameraEnumerator>()
+        try {
+            if (Camera2Enumerator.isSupported(context)) enumerators.add(Camera2Enumerator(context))
         } catch (_: Throwable) {
-            Camera1Enumerator(true)
         }
-        cameraEnumerator = en
-        val names = en.deviceNames
-        if (names.isEmpty()) return
-        var chosen = names.firstOrNull { en.isFrontFacing(it) } ?: names[0]
-        val cap = en.createCapturer(chosen, null) ?: return
-        capturer = cap
-        val helper = SurfaceTextureHelper.create("weavechat-capture", egl.eglBaseContext)
-        captureHelper = helper
-        val src = f.createVideoSource(false)
-        videoSource = src
-        cap.initialize(helper, context, src.capturerObserver)
-        cap.startCapture(1280, 720, 30)
-        val vt = f.createVideoTrack("weavechat-video", src)
-        videoTrack = vt
-        pc?.addTrack(vt, listOf("weavechat-stream"))
-        localRenderer?.let { vt.addSink(it) }
+        try {
+            enumerators.add(Camera1Enumerator(true))
+        } catch (_: Throwable) {
+        }
+        var lastError = ""
+        for (en in enumerators) {
+            val names = try { en.deviceNames } catch (t: Throwable) { lastError = t.message ?: ""; emptyArray<String>() }
+            if (names.isEmpty()) continue
+            val ordered = names.filter { runCatching { en.isFrontFacing(it) }.getOrDefault(false) } +
+                names.filterNot { runCatching { en.isFrontFacing(it) }.getOrDefault(false) }
+            for (name in ordered) {
+                var cap: VideoCapturer? = null
+                var helper: SurfaceTextureHelper? = null
+                try {
+                    val c = en.createCapturer(name, null) ?: continue
+                    cap = c
+                    helper = SurfaceTextureHelper.create("weavechat-capture", egl.eglBaseContext)
+                    val src = f.createVideoSource(false)
+                    c.initialize(helper, context, src.capturerObserver)
+                    c.startCapture(1280, 720, 30)
+                    cameraEnumerator = en
+                    capturer = cap
+                    captureHelper = helper
+                    videoSource = src
+                    val vt = f.createVideoTrack("weavechat-video", src)
+                    videoTrack = vt
+                    pc?.addTrack(vt, listOf("weavechat-stream"))
+                    localRenderer?.let { vt.addSink(it) }
+                    main.post { listener.onLocalVideo() }
+                    return
+                } catch (t: Throwable) {
+                    lastError = t.message ?: t.toString()
+                    try { cap?.dispose() } catch (_: Throwable) {}
+                    try { helper?.dispose() } catch (_: Throwable) {}
+                }
+            }
+        }
+        main.post { listener.onFailed("摄像头启动失败：" + (lastError.ifEmpty { "这台手机没有可用摄像头" })) }
     }
 
     fun bindRenderers(local: SurfaceViewRenderer?, remote: SurfaceViewRenderer?) {
@@ -263,13 +291,35 @@ class WebRtcEngine(
     fun setCameraEnabled(on: Boolean) {
         videoTrack?.setEnabled(on)
         try {
-            if (on) capturer?.startCapture(1280, 720, 30) else capturer?.stopCapture()
+            if (on) {
+                capturer?.startCapture(1280, 720, 30)
+                main.post { listener.onLocalVideo() }
+            } else {
+                capturer?.stopCapture()
+            }
         } catch (_: Exception) {
         }
     }
 
     fun switchCamera() {
-        try { (capturer as? CameraVideoCapturer)?.switchCamera(null) } catch (_: Exception) {}
+        val c = capturer as? CameraVideoCapturer
+        if (c == null) {
+            main.post { listener.onInfo("当前没有可切换的摄像头") }
+            return
+        }
+        try {
+            c.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontFacing: Boolean) {
+                    main.post { listener.onInfo(if (isFrontFacing) "已切换到前置摄像头" else "已切换到后置摄像头") }
+                }
+
+                override fun onCameraSwitchError(error: String?) {
+                    main.post { listener.onInfo("切换摄像头失败：" + (error ?: "设备不支持")) }
+                }
+            })
+        } catch (t: Throwable) {
+            main.post { listener.onInfo("切换摄像头失败：" + (t.message ?: "设备不支持")) }
+        }
     }
 
     private val observer = object : PeerConnection.Observer {
