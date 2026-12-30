@@ -67,6 +67,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     private var profile: ProfilePane? = null
     private var listening = false
     private val avatarTried = HashSet<String>()
+    private val searchSnippets = HashMap<String, String>()
     private val listHandler = Handler(Looper.getMainLooper())
     private val refreshRunnable = Runnable {
         if (!isFinishing) refreshList()
@@ -388,10 +389,38 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             unread += maxOf(0, s.unread)
             if (filter.isEmpty()) {
                 out.add(s)
-            } else {
-                val hay = (s.name + " " + core.chatPrefs.remark(account.id, s.peerId) + " " +
-                    s.lastText + " " + s.peerId).lowercase()
-                if (hay.contains(filter)) out.add(s)
+            }
+        }
+        if (filter.isNotEmpty()) {
+            // 以前只比 lastText，所以只能搜到“最后一条”。
+            // 现在直接查消息库，任何一条历史消息命中，都会把对应会话带出来。
+            searchSnippets.clear()
+            val seen = ArrayList<String>()
+            val hits = core.db.searchMessages(account.id, "", filter, "", 500)
+            for (h in hits) {
+                val m = h.msg
+                val key = m.peerId
+                if (!seen.contains(key)) {
+                    seen.add(key)
+                    val text = when (m.kind) {
+                        "image" -> "[图片] " + m.body
+                        "video" -> "[视频] " + m.body
+                        "audio" -> "[语音] " + m.body
+                        "file" -> "[文件] " + m.body
+                        "poll" -> "[投票] " + m.body
+                        else -> m.body
+                    }.replace('\n', ' ').trim()
+                    searchSnippets[key] = if (text.length > 80) text.substring(0, 80) + "…" else text
+                }
+            }
+            for (s in all) {
+                val named = (s.name + " " + core.chatPrefs.remark(account.id, s.peerId) + " " + s.peerId)
+                    .lowercase().contains(filter)
+                if (named && !seen.contains(s.peerId)) seen.add(s.peerId)
+            }
+            for (id in seen) {
+                val s = all.firstOrNull { it.peerId == id }
+                if (s != null) out.add(s)
             }
         }
         out.sortWith(compareByDescending<Session> {
@@ -529,8 +558,15 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             name.text = (if (core.chatPrefs.pinned(account.id, s.peerId)) "★ " else "") +
                 (if (remark.isNotEmpty()) remark else realName)
             name.typeface = if (s.unread > 0) Theme.BLACK else Theme.BOLD
-            preview.text = s.lastText
-            preview.setTextColor(if (s.unread > 0) Theme.INK else Theme.SUB)
+            val hitText = if (filter.isNotEmpty()) searchSnippets[s.peerId] else null
+            preview.text = if (hitText.isNullOrEmpty()) s.lastText else "命中：" + hitText
+            preview.setTextColor(
+                when {
+                    !hitText.isNullOrEmpty() -> Theme.ACCENT
+                    s.unread > 0 -> Theme.INK
+                    else -> Theme.SUB
+                }
+            )
             time.text = if (s.lastTs == 0L) "" else Fmt.listTime(s.lastTs)
             if (s.unread > 0) {
                 badge.visibility = View.VISIBLE

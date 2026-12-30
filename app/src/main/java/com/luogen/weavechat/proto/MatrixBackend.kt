@@ -462,33 +462,62 @@ class MatrixBackend(
             // 它们是修改投票的关系事件，若也渲染，一个投票会被拆成“问题 + 每个回答”好几条。
 
     /** 投票：保留完整的选项、票数、是否公开，让界面可以真正投票，而不是只显示一段文字。 */
-    private fun fillPoll(m: Msg, type: String, c: JSONObject) {
+    private fun fillPoll(m: Msg, type: String, c: JSONObject): Boolean {
         var q = textOf(c.opt("question"))
+        if (q.isEmpty()) q = c.optString("org.matrix.msc1767.text")
         if (q.isEmpty()) q = c.optString("body")
+        if (q.isEmpty()) q = c.optString("topic")
         if (q.isEmpty()) q = "投票"
         val ex = JSONObject()
         ex.put("question", q)
-        ex.put("disclosed", c.optString("kind", "m.poll.disclosed") != "m.poll.undisclosed")
-        ex.put("max", c.optInt("max_selections", 1).coerceAtLeast(1))
+        val kind = c.optString("kind", "m.poll.disclosed")
+        ex.put("disclosed", !kind.endsWith("undisclosed"))
+        ex.put("max", c.optInt("max_selections", c.optInt("maxSelections", 1)).coerceAtLeast(1))
         val opts = JSONArray()
-        val answers = c.optJSONArray("answers")
+        val answers = c.optJSONArray("answers") ?: c.optJSONArray("options")
         if (answers != null) {
             for (i in 0 until answers.length()) {
-                val a = answers.optJSONObject(i) ?: continue
-                var t = textOf(a.opt("text"))
-                if (t.isEmpty()) t = a.optString("org.matrix.msc1767.text", a.optString("body", a.optString("id")))
+                val raw = answers.opt(i)
+                var t = ""
+                var id = (i + 1).toString()
+                if (raw is JSONObject) {
+                    t = textOf(raw.opt("text"))
+                    if (t.isEmpty()) t = raw.optString("org.matrix.msc1767.text", raw.optString("body", raw.optString("value", "")))
+                    id = raw.optString("id", id)
+                } else if (raw != null) {
+                    t = raw.toString()
+                }
+                if (t.isBlank()) continue
                 val o = JSONObject()
-                o.put("id", a.optString("id", (i + 1).toString()))
+                o.put("id", id)
                 o.put("text", t)
                 opts.put(o)
             }
+        } else {
+            // 兼容把 answers 写成 {id: text} 对象的客户端。
+            val obj = c.optJSONObject("answers") ?: c.optJSONObject("options")
+            if (obj != null) {
+                val it = obj.keys()
+                while (it.hasNext()) {
+                    val id = it.next()
+                    val t = textOf(obj.opt(id))
+                    if (t.isBlank()) continue
+                    val o = JSONObject()
+                    o.put("id", id)
+                    o.put("text", t)
+                    opts.put(o)
+                }
+            }
         }
+        // 没有选项的 poll.* 不是投票（常见于只带 m.text 的结束/回显事件），不要画成空卡。
+        if (opts.length() == 0) return false
         ex.put("options", opts)
         ex.put("votes", JSONObject())
         ex.put("closed", false)
         m.kind = "poll"
         m.body = q
         m.extra = ex.toString()
+        return true
     }
 
     private fun fillFromContent(m: Msg, msgtype: String, c: JSONObject, senderName: String) {
@@ -718,7 +747,7 @@ class MatrixBackend(
                 m.kind = "notice"
                 m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
             } else if (type.contains("poll.")) {
-                fillPoll(m, type, content)
+                if (!fillPoll(m, type, content)) continue
             } else if ("m.sticker" == type) {
                 fillFromContent(m, "m.image", content, m.senderName)
                 if (m.body.isEmpty()) m.body = "贴纸"
@@ -726,6 +755,16 @@ class MatrixBackend(
                 fillFromContent(m, content.optString("msgtype"), content, m.senderName)
             }
             if (m.outgoing) {
+                // 本机刚发的投票回显可能比 send 回调先到：先按“同问题、同发送者”的本地卡片绑定，
+                // 否则服务器回显会被当成第二条投票，界面上就出现一张有选项、一张空白的“投票”。
+                if (m.kind == "poll") {
+                    val localPoll = core.db.recentMessage(acc.id, roomId, "poll", m.body, 180_000L)
+                    if (localPoll != null && localPoll.msgId.isEmpty()) {
+                        core.db.updateState(acc.id, localPoll.localId, eid, "ok")
+                        eventTs[roomId + "|" + eid] = ts
+                        continue
+                    }
+                }
                 // 同一账号在另一台设备/另一个客户端发的消息也要显示。
                 // 如果是本机刚发的回显，则绑定到本地那条记录，不能插成第二条。
                 val local = core.db.findOutgoingEcho(acc.id, roomId, m.body, ts)
@@ -1408,6 +1447,10 @@ class MatrixBackend(
         if (eid.isEmpty() || redacted.contains(eid)) return
         if (!isRenderable(et)) return
         if (core.db.exists(acc.id, eid)) return
+        val evTs = ev.optLong("origin_server_ts")
+        // 清除本机记录后重新打开房间会补拉历史；必须挡掉清除时间点之前的消息，
+        // 否则用户会看到“清了又回来”，尤其是旧的未加密/无法解密提示。
+        if (evTs > 0 && evTs <= core.chatPrefs.clearedAt(acc.id, s.peerId)) return
         var c = ev.optJSONObject("content") ?: return
         val wasEnc = "m.room.encrypted" == et
         if (wasEnc) {
@@ -1433,7 +1476,7 @@ class MatrixBackend(
             m.kind = "notice"
             m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
         } else if (et.contains("poll.")) {
-            fillPoll(m, et, c)
+            if (!fillPoll(m, et, c)) return
         } else if ("m.sticker" == et) {
             fillFromContent(m, "m.image", c, m.senderName)
             if (m.body.isEmpty()) m.body = "贴纸"

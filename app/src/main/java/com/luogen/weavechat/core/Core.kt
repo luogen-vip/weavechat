@@ -530,8 +530,10 @@ class Core private constructor(private val app: Context) {
                 (if (TextUtils.isEmpty(m.senderName)) "有人" else m.senderName) + " @了你 · "
             } else ""
             val text = whoMention + who + preview
+            val sessionTitle = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val titleText = if ("poll" == m.kind) "投票 · " + sessionTitle else sessionTitle
             b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
-                .setContentTitle(if (TextUtils.isEmpty(s.name)) s.peerId else s.name)
+                .setContentTitle(titleText)
                 .setContentText(if (text.length > 120) text.substring(0, 120) + "…" else text)
                 .setAutoCancel(true)
                 .setContentIntent(pi)

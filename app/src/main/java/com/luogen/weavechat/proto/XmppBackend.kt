@@ -825,6 +825,8 @@ class XmppBackend(
                     msg.senderName = if (msg.outgoing) acc.shortName() else displayFor(s.peerId)
                     // MAM 里的历史消息必须用服务器给的送达时间，否则全排到底部并显示“刚刚”。
                     msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
+                    // 用户清过记录后，服务器历史里早于清除时间点的消息不能再“长回来”。
+                    if (msg.ts > 0 && msg.ts <= core.chatPrefs.clearedAt(acc.id, s.peerId)) continue
                     val body = m.body
                     if (isImage(body)) {
                         msg.kind = "image"
@@ -870,6 +872,7 @@ class XmppBackend(
             msg.outgoing = msg.senderId.equals(acc.userId, ignoreCase = true)
             msg.senderName = if (nick.isNotEmpty()) nick else s.peerId
             msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
+            if (msg.ts > 0 && msg.ts <= core.chatPrefs.clearedAt(acc.id, s.peerId)) continue
             val body = m.body
             val media = oobUrl(m) ?: if (isMediaUrl(body)) body.trim() else null
             if (media != null) {
@@ -1273,7 +1276,11 @@ class XmppBackend(
         val arr = JSONArray()
         for ((i, t) in options.withIndex()) arr.put(JSONObject().put("id", "opt" + (i + 1)).put("text", t))
         o.put("options", arr)
-        sendWeaveRaw(s, o, question, cb)
+        // 不识别织语 poll 扩展的客户端至少能看到完整投票内容，而不是一片空白。
+        val text = StringBuilder(question)
+        for ((i, t) in options.withIndex()) text.append("\n").append(i + 1).append(". ").append(t)
+        text.append("\n（在织语 WeaveChat 中可参与投票）")
+        sendWeaveRaw(s, o, text.toString(), cb)
     }
 
     override fun votePoll(s: Session, pollEventId: String, optionIds: List<String>, cb: ChatBackend.Callback<String>) {
@@ -1675,6 +1682,25 @@ class XmppBackend(
         }
         val b = resp.body ?: throw IOException("空响应")
         return b.byteStream()
+    }
+
+    /**
+     * XMPP 私聊头像用对方的 vCard 头像（vcard:JID 由 ImageCache 通过 openMedia 读取）。
+     * 不覆盖群聊：MUC 没有统一头像字段，乱塞会把群头像变成错误图片。
+     */
+    override fun enrichSession(s: Session, cb: ChatBackend.Callback<Session>) {
+        if (s.avatar.isNotEmpty() || s.isGroup()) {
+            cb.onOk(s)
+            return
+        }
+        val jid = s.address().ifEmpty { s.peerId }
+        if (jid.isNotEmpty()) {
+            s.avatar = "vcard:$jid"
+            core.db.upsertSession(s)
+            cb.onOk(s)
+        } else {
+            cb.onErr("没有可用的 JID")
+        }
     }
 
     override fun capabilityNote(): String =

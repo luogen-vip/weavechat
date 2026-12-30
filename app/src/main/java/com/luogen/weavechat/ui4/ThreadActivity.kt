@@ -92,6 +92,7 @@ class ThreadActivity : Activity(), Core.Listener {
     private var callBanner: View? = null
     private var callBannerText: TextView? = null
     private var mentionSheet: Sheet? = null
+    private var memberSheet: Sheet? = null
     private var suppressMention = false
     /** 私聊详情里显示对方地址，而不是 Matrix 房间 ID */
     private var peerAddress = ""
@@ -303,7 +304,7 @@ class ThreadActivity : Activity(), Core.Listener {
         val bar = Ui.row(this)
         bar.setPadding(Ui.dp(this, 4f), Ui.dp(this, 6f), Ui.dp(this, 8f), Ui.dp(this, 6f))
         page.addView(bar)
-        bar.addView(Ui.iconButton(this, Glyph.BACK) { finish() })
+        bar.addView(Ui.iconButton(this, Glyph.BACK) { goBack() })
         avatar = Ui.Avatar(this)
         bar.addView(avatar, LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 36f)))
         Ui.tap(avatar) { showInfo() }
@@ -592,14 +593,20 @@ class ThreadActivity : Activity(), Core.Listener {
 
         val field = Ui.row(this)
         field.background = Theme.panel(this, Theme.SURF, Theme.LINE, 14f, 1.5f, 3f)
-        field.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), 0)
+        field.setPadding(Ui.dp(this, 2f), 0, Ui.dp(this, 2f), 0)
         val flp = LinearLayout.LayoutParams(0, Ui.dp(this, 46f), 1f)
-        flp.rightMargin = Ui.dp(this, 8f)
+        flp.rightMargin = Ui.dp(this, 7f)
         bar.addView(field, flp)
 
-        field.addView(Ui.iconButton(this, Glyph.IMAGE, Theme.SUB) { pickImage() })
-        field.addView(Ui.iconButton(this, Glyph.PLUS, Theme.SUB) { openAttachSheet() })
-        field.addView(Ui.iconButton(this, Glyph.MIC, Theme.SUB) { startVoiceRecord() })
+        // 三个小按钮只占点击所需宽度，给输入框留出空间；之前 42dp×3 把输入框挤得很窄。
+        fun addIcon(g: Glyph, action: Runnable) {
+            val b = Ui.iconButton(this, g, Theme.SUB) { action.run() }
+            b.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 34f), Ui.dp(this, 46f))
+            field.addView(b)
+        }
+        addIcon(Glyph.IMAGE) { pickImage() }
+        addIcon(Glyph.PLUS) { openAttachSheet() }
+        addIcon(Glyph.MIC) { startVoiceRecord() }
 
         input = EditText(this)
         input.hint = "说点什么…"
@@ -830,6 +837,9 @@ class ThreadActivity : Activity(), Core.Listener {
         avatarInto(avatar, session.name, session.avatar)
         avatar.group(session.isGroup()).online("online" == session.presence)
         avatar.dot(!session.isGroup() && "online" == session.presence)
+        avatar.setOnClickListener {
+            if (session.isGroup()) showMembers() else showInfo()
+        }
         if (core.stateOf(account.id) != Core.ST_ONLINE) {
             subtitle.text = "离线 · 消息会在连上之后发出"
         } else if ("online" == session.presence) {
@@ -1392,14 +1402,34 @@ class ThreadActivity : Activity(), Core.Listener {
     private fun showVoicePreview(f: File) {
         removeVoiceOverlay()
         val root = findViewById<ViewGroup>(android.R.id.content)
-        val bar = Ui.row(this)
-        bar.background = Theme.panel(this, Theme.SURF, Theme.ACCENT, 14f, 1.6f, 4f)
-        bar.setPadding(Ui.dp(this, 10f), Ui.dp(this, 9f), Ui.dp(this, 10f), Ui.dp(this, 9f))
+        val card = Ui.col(this)
+        card.background = Theme.panel(this, Theme.SURF, Theme.ACCENT, 14f, 1.6f, 4f)
+        card.setPadding(
+            Ui.dp(this, 12f), Ui.dp(this, 10f),
+            Ui.dp(this, 12f), Ui.dp(this, 10f)
+        )
+
+        val top = Ui.row(this)
+        top.gravity = Gravity.CENTER_VERTICAL
+        card.addView(top)
         val play = Ui.pill(this, "▶ 试听", false, null)
-        bar.addView(play, LinearLayout.LayoutParams(Ui.dp(this, 76f), Ui.dp(this, 34f)))
-        val time = Ui.mono(this, "0:00", 11f, Theme.SUB)
-        time.setPadding(Ui.dp(this, 8f), 0, 0, 0)
-        bar.addView(time, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(play, LinearLayout.LayoutParams(Ui.dp(this, 78f), Ui.dp(this, 32f)))
+        val time = Ui.mono(this, "0:00", 10.5f, Theme.SUB)
+        time.setPadding(Ui.dp(this, 10f), 0, 0, 0)
+        top.addView(time, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val seek = SeekBar(this)
+        seek.max = 1000
+        seek.progress = 0
+        val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 28f))
+        slp.topMargin = Ui.dp(this, 2f)
+        card.addView(seek, slp)
+
+        val actions = Ui.row(this)
+        actions.gravity = Gravity.CENTER_VERTICAL
+        val alp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 34f))
+        alp.topMargin = Ui.dp(this, 2f)
+        card.addView(actions, alp)
         val again = Ui.pill(this, "重录", false, Runnable {
             releaseVoicePreview()
             f.delete()
@@ -1407,23 +1437,26 @@ class ThreadActivity : Activity(), Core.Listener {
             removeVoiceOverlay()
             input.postDelayed({ startVoiceRecord() }, 250)
         })
-        bar.addView(again)
+        actions.addView(again, LinearLayout.LayoutParams(0, Ui.dp(this, 32f), 1f))
         val cancel = Ui.pill(this, "取消", false, Runnable {
             releaseVoicePreview()
             f.delete()
             voiceFile = null
             removeVoiceOverlay()
         })
-        bar.addView(cancel)
+        val clp = LinearLayout.LayoutParams(0, Ui.dp(this, 32f), 1f)
+        clp.leftMargin = Ui.dp(this, 8f)
+        actions.addView(cancel, clp)
         val send = Ui.pill(this, "发送", true, Runnable {
             releaseVoicePreview()
             voiceFile = null
             removeVoiceOverlay()
             sendVoiceFile(f)
         })
-        val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
-        slp.leftMargin = Ui.dp(this, 6f)
-        bar.addView(send, slp)
+        val sendLp = LinearLayout.LayoutParams(0, Ui.dp(this, 32f), 1f)
+        sendLp.leftMargin = Ui.dp(this, 8f)
+        actions.addView(send, sendLp)
+
         val lp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1432,41 +1465,69 @@ class ThreadActivity : Activity(), Core.Listener {
         lp.leftMargin = Ui.dp(this, 12f)
         lp.rightMargin = Ui.dp(this, 12f)
         lp.bottomMargin = Ui.dp(this, 82f)
-        bar.tag = "voiceOverlay"
-        root.addView(bar, lp)
-        voiceOverlay = bar
+        card.tag = "voiceOverlay"
+        root.addView(card, lp)
+        voiceOverlay = card
+
         val p = android.media.MediaPlayer()
         voicePreviewPlayer = p
+        var duration = 0
+        var prepared = false
         try {
             p.setDataSource(f.absolutePath)
             p.prepare()
+            duration = p.duration.coerceAtLeast(0)
+            prepared = true
+            seek.isEnabled = true
         } catch (_: Exception) {
+            seek.isEnabled = false
             Ui.notice(this, "这段录音试听不了，可以直接发送或重录")
         }
-        val duration = try { p.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
         time.text = "0:00 / " + fmtMs(duration)
+        var dragging = false
         play.setOnClickListener {
+            if (!prepared) {
+                Ui.notice(this, "这段录音试听不了，可以直接发送或重录")
+                return@setOnClickListener
+            }
             try {
                 if (p.isPlaying) {
                     p.pause()
-                    play.text = "▶ 试听"
+                    play.text = "▶ 继续"
                 } else {
+                    if (p.currentPosition >= duration - 80) p.seekTo(0)
                     p.start()
                     play.text = "Ⅱ 暂停"
                 }
             } catch (_: Exception) {
             }
         }
+        seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser && prepared && duration > 0) {
+                    val ms = duration * progress / 1000
+                    try { p.seekTo(ms) } catch (_: Exception) {}
+                    time.text = fmtMs(ms) + " / " + fmtMs(duration)
+                }
+            }
+
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) { dragging = true }
+
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) { dragging = false }
+        })
         p.setOnCompletionListener {
             play.text = "▶ 重听"
-            time.text = fmtMs(duration)
+            if (!dragging) seek.progress = 0
+            time.text = "0:00 / " + fmtMs(duration)
         }
         val h = Handler(Looper.getMainLooper())
         val tick = object : Runnable {
             override fun run() {
                 try {
-                    if (p.isPlaying) {
-                        time.text = fmtMs(p.currentPosition) + " / " + fmtMs(duration)
+                    if (p.isPlaying && !dragging && duration > 0) {
+                        val pos = p.currentPosition.coerceAtLeast(0)
+                        seek.progress = (pos * 1000 / duration).coerceIn(0, 1000)
+                        time.text = fmtMs(pos) + " / " + fmtMs(duration)
                     }
                 } catch (_: Exception) {
                 }
@@ -1781,6 +1842,18 @@ class ThreadActivity : Activity(), Core.Listener {
         Ui.notice(this, "名片已发送")
     }
 
+    /** 点自己的消息头像：把自己的名片发到当前聊天。 */
+    private fun shareSelfCard() {
+        val name = if (TextUtils.isEmpty(account.displayName)) account.username else account.displayName
+        core.sendCard(
+            account, session, "user", account.userId,
+            if (TextUtils.isEmpty(name)) account.userId else name,
+            account.avatarUrl
+        )
+        reload(true)
+        Ui.notice(this, "已把自己的名片发到当前聊天")
+    }
+
     private fun editRemark() {
         val old = core.chatPrefs.remark(account.id, session.peerId)
         val box = Ui.col(this)
@@ -1822,7 +1895,7 @@ class ThreadActivity : Activity(), Core.Listener {
             applyChatBackground()
         }
         s.item(Glyph.CLOSE, "全部聊天恢复默认", Theme.INK) {
-            core.chatPrefs.setGlobalBackground("")
+            core.chatPrefs.clearAllBackgrounds(account.id)
             applyChatBackground()
         }
         val history = core.chatPrefs.backgroundHistory()
@@ -1842,23 +1915,28 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun applyChatBackground() {
         val shell = shellView ?: return
-        val path = core.chatPrefs.background(account.id, session.peerId)
-            .ifEmpty { core.chatPrefs.globalBackground() }
+        // 顶栏和输入栏保持纯色，只给消息列表铺背景。
+        // 以前整页铺图，顶部会被图片的边线切出一条，看起来像掉了一块。
+        shell.background = Theme.canvas()
+        if (!::list.isInitialized) return
+        val path = core.chatPrefs.effectiveBackground(account.id, session.peerId)
         if (path.isEmpty()) {
-            shell.background = Theme.canvas()
+            list.background = null
             return
         }
         try {
             val bmp = BitmapFactory.decodeFile(path)
             if (bmp == null) {
-                shell.background = Theme.canvas()
+                list.background = null
                 return
             }
             val d = android.graphics.drawable.BitmapDrawable(resources, bmp)
             d.setGravity(Gravity.FILL)
-            shell.background = d
+            // 让气泡文字仍然清楚，又不把图片压成一块死灰。
+            d.alpha = 220
+            list.background = d
         } catch (_: Exception) {
-            shell.background = Theme.canvas()
+            list.background = null
         }
     }
 
@@ -2157,7 +2235,8 @@ class ThreadActivity : Activity(), Core.Listener {
                             .thenByDescending { it.power }
                             .thenBy { if (it.name.isEmpty()) it.id else it.name }
                     )
-                    if (memberList.isEmpty()) renderMembers()
+                    // 之前只在列表为空时才重画，结果先弹出来的成员页永远停在旧头像/旧名字。
+                    renderMembers()
                 }
             }
 
@@ -2171,7 +2250,9 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun renderMembers() {
         if (isFinishing) return
+        memberSheet?.dismiss()
         val s = Sheet.of(this@ThreadActivity).title("成员（" + memberList.size + "）")
+        memberSheet = s
         s.note("创建者、管理员排在最上面。可搜索名字或 ID；点成员看资料、私聊或邀请。")
         val sf = Ui.field(this@ThreadActivity, "搜索成员", "输入昵称、名字或准确 ID")
         s.custom(sf.box)
@@ -2332,6 +2413,19 @@ class ThreadActivity : Activity(), Core.Listener {
             Ui.notice(this, "已复制")
         }
         s.cancelRow().show()
+    }
+
+    /** 群里的创建者/管理员/协管员，长按消息和提及建议都用同一套称呼。 */
+    private fun roleLabel(id: String?): String {
+        if (TextUtils.isEmpty(id)) return ""
+        for (u in memberList) {
+            if (u == null || u.id != id) continue
+            if (u.creator) return "群主"
+            if (u.admin) return "管理员"
+            if (u.power > 0) return "协管员"
+            return ""
+        }
+        return ""
     }
 
     private fun hasMember(id: String?): Boolean {
@@ -2498,7 +2592,13 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun msgMenu(m: Msg) {
-        val s = Sheet.of(this).title("这条消息")
+        val senderLabel = when {
+            m.outgoing -> "你"
+            TextUtils.isEmpty(m.senderName) -> m.senderId
+            else -> m.senderName
+        }
+        val role = roleLabel(m.senderId)
+        val s = Sheet.of(this).title("这条消息 · " + senderLabel + (if (role.isEmpty()) "" else "（$role）"))
         if (m.kind == "poll") {
             val pex = extraOf(m)
             val closed = pex?.optBoolean("closed", false) ?: false
@@ -2572,6 +2672,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val d = Sheet.of(this).title("消息详情")
             d.note(
                 "发送者：" + (if (TextUtils.isEmpty(m.senderName)) m.senderId else m.senderName) +
+                    (if (role.isEmpty()) "" else "（$role）") +
                     "\n时间：" + Fmt.fullTime(m.ts) +
                     "\n状态：" + m.state +
                     "\n事件：" + (if (TextUtils.isEmpty(m.msgId)) "仅本机" else m.msgId)
@@ -2878,6 +2979,12 @@ class ThreadActivity : Activity(), Core.Listener {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val root = findViewById<ViewGroup>(android.R.id.content)
+        val voice = root.findViewWithTag<View>("voiceOverlay")
+        if (voice != null) {
+            // 返回键先收起录音/试听条，不能让人正试听时一下退回首页。
+            cancelVoice()
+            return
+        }
         val overlay = root.findViewWithTag<View>("imageOverlay")
             ?: root.findViewWithTag<View>("audioOverlay")
             ?: root.findViewWithTag<View>("videoOverlay")
@@ -2886,6 +2993,25 @@ class ThreadActivity : Activity(), Core.Listener {
             return
         }
         if (Sheet.closeTop(this)) return
+        goBack()
+    }
+
+    /**
+     * 从通知点进来时，ThreadActivity 可能是整个任务栈的根。
+     * 这时 finish() 会直接把人丢到桌面，必须先补一个首页，再结束当前页。
+     */
+    private fun goBack() {
+        if (!isFinishing && isTaskRoot) {
+            try {
+                val i = Intent(this, InboxActivity::class.java)
+                i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                startActivity(i)
+            } catch (_: Exception) {
+            }
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
         // 直接 finish，不走 super.onBackPressed 的 Fragment/预测返回分发；
         // 返回是最高频操作，少一层分发就少一帧卡顿。
         finish()
@@ -3225,7 +3351,12 @@ class ThreadActivity : Activity(), Core.Listener {
                 av.setOnClickListener {
                     if (session.isGroup()) {
                         val u = memberList.firstOrNull { it.id == m.senderId }
-                        if (u != null) openMember(u)
+                            ?: UserInfo().also {
+                                it.id = m.senderId
+                                it.name = m.senderName
+                                it.avatar = memberAvatars[m.senderId].orEmpty()
+                            }
+                        openMember(u)
                     } else {
                         showInfo()
                     }
@@ -3236,6 +3367,8 @@ class ThreadActivity : Activity(), Core.Listener {
                     if (TextUtils.isEmpty(account.displayName)) account.username else account.displayName,
                     account.avatarUrl
                 )
+                // 自己的头像也能点：发自己的名片，不能只有别人的头像有反应。
+                avOut.setOnClickListener { shareSelfCard() }
             }
 
             content.gravity = if (out) Gravity.END else Gravity.START
@@ -3620,28 +3753,67 @@ class ThreadActivity : Activity(), Core.Listener {
     private fun bindFileCard(m: Msg, h: H) {
         h.fileBox.removeAllViews()
         val ex = extraOf(m)
-        val name = ex?.optString("filename").orEmpty().ifEmpty {
-            if (m.body.isNotEmpty() && !m.body.contains('\n')) m.body else "附件"
-        }
+        val name = fileNameOf(m)
+        val kind = mediaKindOf(name, m)
         val top = Ui.row(this)
-        val icon = Ui.text(this, "📄", 22f, Theme.ACCENT)
-        icon.gravity = Gravity.CENTER
-        top.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 40f)))
+        top.gravity = Gravity.CENTER_VERTICAL
+
+        val thumb = ImageView(this)
+        thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+        thumb.background = Theme.panel(this, Theme.BG, Theme.LINE, 8f, 1f, 0f)
+        val thumbWrap = FrameLayout(this)
+        thumbWrap.addView(thumb, FrameLayout.LayoutParams(-1, -1))
+        val mark = Ui.text(
+            this,
+            when (kind) { "image" -> "图"; "video" -> "▶"; "audio" -> "♪"; else -> "文" },
+            15f, Theme.ACCENT
+        )
+        mark.gravity = Gravity.CENTER
+        thumbWrap.addView(mark, FrameLayout.LayoutParams(-1, -1))
+        val thumbUrl = when (kind) {
+            "image" -> if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
+            "video" -> ex?.optString("thumb").orEmpty()
+            else -> ""
+        }
+        if (thumbUrl.isNotEmpty()) {
+            val hit = ImageCache.get(this).peek(thumbUrl)
+            if (hit != null) {
+                thumb.setImageBitmap(hit)
+                mark.visibility = View.GONE
+            } else {
+                ImageCache.get(this).load(account.id, thumbUrl) { bmp ->
+                    if (bmp != null) {
+                        runOnUiThread {
+                            thumb.setImageBitmap(bmp)
+                            mark.visibility = View.GONE
+                        }
+                    }
+                }
+            }
+        }
+        top.addView(thumbWrap, LinearLayout.LayoutParams(Ui.dp(this, 44f), Ui.dp(this, 44f)))
+
         val col = Ui.col(this)
-        val t = Ui.title(this, name, 13.5f, Theme.INK)
+        val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        clp.leftMargin = Ui.dp(this, 10f)
+        top.addView(col, clp)
+        val t = Ui.title(this, name, 13f, Theme.INK)
         t.isSingleLine = true
         t.ellipsize = TextUtils.TruncateAt.MIDDLE
         col.addView(t)
         val ext = name.substringAfterLast('.', "").uppercase()
+        val action = when (kind) {
+            "image" -> "图片 · 点击查看"
+            "video" -> "视频 · 点击播放"
+            "audio" -> "音频 · 点击播放"
+            else -> (if (ext.isEmpty()) "文件" else ext + " 文件") + " · 点击打开"
+        }
         val sub = Ui.mono(
             this,
-            (if (ext.isEmpty()) "文件" else ext + " 文件") +
-                (if (m.mediaSize > 0) " · " + fmtSize(m.mediaSize) else "") +
-                " · 点击打开",
+            action + (if (m.mediaSize > 0) " · " + fmtSize(m.mediaSize) else ""),
             9.5f, Theme.SUB
         )
         col.addView(sub)
-        top.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         h.fileBox.addView(top)
         h.fileBox.setOnClickListener { openAttachment(m) }
         h.fileBox.setOnLongClickListener { msgMenu(m); true }
@@ -3965,14 +4137,43 @@ class ThreadActivity : Activity(), Core.Listener {
 
     /** 把加密/远程附件下载到缓存，返回可直接播放的本地文件。 */
     private fun cacheMedia(m: Msg, nameHint: String, done: (File?) -> Unit) {
-        if (!TextUtils.isEmpty(m.localPath)) {
-            val f = File(m.localPath)
-            if (f.exists() && f.length() > 0) {
-                done(f)
-                return
-            }
+        val local = localFileOf(m)
+        if (local != null) {
+            done(local)
+            return
         }
-        if (TextUtils.isEmpty(m.mediaUrl)) {
+        val rawLocal = m.localPath
+        if (rawLocal.startsWith("content:")) {
+            Thread {
+                try {
+                    val dir = File(cacheDir, "media")
+                    if (!dir.exists()) dir.mkdirs()
+                    var ext = MimeTypeMap.getFileExtensionFromUrl(nameHint)
+                    if (ext.isEmpty()) ext = "bin"
+                    val out = File(dir, "c" + Math.abs(m.msgId.hashCode()) + "." + ext)
+                    if (!out.exists() || out.length() == 0L) {
+                        contentResolver.openInputStream(Uri.parse(rawLocal)).use { input ->
+                            if (input == null) throw IllegalStateException("读不到这个文件")
+                            FileOutputStream(out).use { o -> input.copyTo(o) }
+                        }
+                    }
+                    runOnUiThread { done(out) }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Ui.notice(this@ThreadActivity, "附件打不开：" + Err.friendly(e.message ?: ""))
+                        done(null)
+                    }
+                }
+            }.start()
+            return
+        }
+        if (TextUtils.isEmpty(m.mediaUrl) || "/" == m.mediaUrl) {
+            done(null)
+            return
+        }
+        // 旧版本留下过“/”开头的坏 URL，不能再丢给网络层去报 Expected URL scheme。
+        if (m.mediaUrl.startsWith("/") || m.mediaUrl.startsWith("file:")) {
+            Ui.notice(this@ThreadActivity, "这条附件在本机已不存在，请对方重新发一次")
             done(null)
             return
         }
@@ -4226,76 +4427,110 @@ class ThreadActivity : Activity(), Core.Listener {
         }
     }
 
-    /** 附件：下载到缓存再交给系统打开。加密房间的附件会在 openMedia 里自动解密校验。 */
+    /** 附件：先按真实类型预览/播放，再交给系统或内置查看器；不再一上来就下载失败。 */
     private fun openAttachment(m: Msg) {
-        if (TextUtils.isEmpty(m.mediaUrl)) {
-            Ui.notice(this, "这条附件没有下载地址")
+        val local = localFileOf(m)
+        if (local != null) {
+            openLocalMedia(local, m)
             return
         }
-        if (!TextUtils.isEmpty(m.localPath)) {
+        // 相册/文件选择器给出的 content://，直接交给系统打开。
+        val lp = m.localPath
+        if (lp.startsWith("content:")) {
             try {
-                val u = Uri.parse(m.localPath)
                 val name = m.body.ifEmpty { "file" }
-                val ext = MimeTypeMap.getFileExtensionFromUrl(name)
-                var mime = if (ext.isEmpty()) "*/*" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                if (mime == null) mime = "*/*"
-                if ("content" == u.scheme) {
-                    val i = Intent(Intent.ACTION_VIEW).setDataAndType(u, mime)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    startActivity(Intent.createChooser(i, "打开文件"))
-                    return
-                }
-                if ("file" == u.scheme) {
-                    val f = File(u.path)
-                    if (f.exists()) {
-                        val share = FileProvider.getUriForFile(this, packageName + ".files", f)
-                        val i = Intent(Intent.ACTION_VIEW).setDataAndType(share, mime)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        startActivity(Intent.createChooser(i, "打开文件"))
-                        return
-                    }
-                }
+                val mime = mimeOf(name)
+                val i = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(Uri.parse(lp), mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(Intent.createChooser(i, "打开文件"))
+                return
             } catch (_: Exception) {
             }
         }
+        if (TextUtils.isEmpty(m.mediaUrl) || "/" == m.mediaUrl) {
+            Ui.notice(this, "这条附件没有可下载的地址")
+            return
+        }
         Ui.notice(this, "开始下载…")
-        Thread {
+        cacheMedia(m, fileNameOf(m)) { f ->
+            if (f == null) return@cacheMedia
+            openLocalMedia(f, m)
+        }
+    }
+
+    private fun localFileOf(m: Msg): File? {
+        fun check(raw: String): File? {
+            if (raw.isEmpty()) return null
             try {
-                var name = m.body.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
-                if (name.isEmpty()) name = "file"
-                val dir = File(cacheDir, "files")
-                if (!dir.exists()) dir.mkdirs()
-                val out = File(dir, name)
-                val input = core.backend(account.id)?.openMedia(m.mediaUrl)
-                    ?: throw IllegalStateException("没有拿到文件内容")
-                input.use { inp ->
-                    FileOutputStream(out).use { fos ->
-                        val buf = ByteArray(8192)
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            fos.write(buf, 0, n)
-                        }
-                    }
+                if (raw.startsWith("file:")) {
+                    val f = File(Uri.parse(raw).path ?: return null)
+                    return if (f.exists() && f.length() > 0) f else null
                 }
-                val ext = MimeTypeMap.getFileExtensionFromUrl(name)
-                var mime = if (ext.isEmpty()) "*/*" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                if (mime == null) mime = "*/*"
-                val uri = FileProvider.getUriForFile(this, packageName + ".files", out)
-                val i = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, mime)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                runOnUiThread {
-                    try {
-                        startActivity(Intent.createChooser(i, "打开文件"))
-                    } catch (_: Exception) {
-                        Ui.notice(this, "没有能打开这种文件的应用")
-                    }
+                if (raw.startsWith("/")) {
+                    val f = File(raw)
+                    return if (f.exists() && f.length() > 0) f else null
                 }
-            } catch (e: Exception) {
-                runOnUiThread { Ui.notice(this, "下载失败：" + e.message) }
+            } catch (_: Exception) {
             }
-        }.start()
+            return null
+        }
+        return check(m.localPath) ?: check(m.mediaUrl)
+    }
+
+    private fun fileNameOf(m: Msg): String {
+        val ex = extraOf(m)
+        val fromEx = ex?.optString("filename").orEmpty()
+        if (fromEx.isNotEmpty()) return fromEx
+        val b = m.body.trim()
+        if (b.isNotEmpty() && !b.contains('\n') && b.length <= 120) return b
+        return "file"
+    }
+
+    private fun mimeOf(name: String): String {
+        val ext = MimeTypeMap.getFileExtensionFromUrl(name)
+        val mime = if (ext.isEmpty()) null else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        return mime ?: "*/*"
+    }
+
+    private fun mediaKindOf(name: String, m: Msg): String {
+        if (m.kind == "image" || m.kind == "video" || m.kind == "audio") return m.kind
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif" -> "image"
+            "mp4", "mov", "mkv", "webm", "3gp", "m4v", "avi", "ts" -> "video"
+            "mp3", "m4a", "aac", "ogg", "opus", "wav", "amr", "flac", "wma" -> "audio"
+            else -> "file"
+        }
+    }
+
+    private fun openLocalMedia(f: File, m: Msg) {
+        val name = fileNameOf(m)
+        when (mediaKindOf(name, m)) {
+            "image" -> {
+                m.localPath = f.absolutePath
+                showImage(m)
+            }
+            "video" -> {
+                m.localPath = f.absolutePath
+                openVideo(m)
+            }
+            "audio" -> {
+                m.localPath = f.absolutePath
+                openAudio(m)
+            }
+            else -> {
+                try {
+                    val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
+                    val i = Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, mimeOf(name))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(Intent.createChooser(i, "打开文件"))
+                } catch (_: Exception) {
+                    Ui.notice(this, "没有能打开这种文件的应用")
+                }
+            }
+        }
     }
 
     // ---------------- Core 回调 ----------------

@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -18,7 +19,11 @@ import androidx.recyclerview.widget.RecyclerView
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.MsgStore
+import com.luogen.weavechat.core.Session
+import com.luogen.weavechat.core.UserInfo
+import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.util.Fmt
+import com.luogen.weavechat.util.ImageCache
 
 /** 聊天记录搜索：既可搜当前会话，也可从首页全局搜所有会话。 */
 class SearchActivity : Activity() {
@@ -31,6 +36,10 @@ class SearchActivity : Activity() {
     private lateinit var adapter: Adapter
     private lateinit var empty: TextView
     private val chips = ArrayList<Pair<String, TextView>>()
+    private val senderAvatars = HashMap<String, String>()
+    private val avatarRooms = HashSet<String>()
+    private val sessionCache = HashMap<String, Session>()
+    private val searchedSessions = HashMap<String, Session>()
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -46,6 +55,15 @@ class SearchActivity : Activity() {
         if (peerId.isNotEmpty()) {
             field.setText(intent.getStringExtra("q") ?: "")
             search()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从其他 App 切回来，头像失败冷却要清掉；有图就重新拉，不允许一直空着。
+        if (::account.isInitialized) {
+            ImageCache.get(this).retryFailed()
+            if (::adapter.isInitialized) adapter.notifyDataSetChanged()
         }
     }
 
@@ -80,6 +98,7 @@ class SearchActivity : Activity() {
         addChip(chipRow, "text", "文字")
         addChip(chipRow, "image", "图片")
         addChip(chipRow, "video", "视频")
+        addChip(chipRow, "audio", "语音")
         addChip(chipRow, "file", "文件")
         paintChips()
 
@@ -129,6 +148,11 @@ class SearchActivity : Activity() {
             return
         }
         val hits = core.db.searchMessages(account.id, peerId, q, kind, 200)
+        sessionCache.clear()
+        for (h in hits) {
+            val s = core.db.session(account.id, h.msg.peerId)
+            if (s != null) sessionCache[h.msg.peerId] = s
+        }
         adapter.set(hits)
         empty.visibility = if (hits.isEmpty()) View.VISIBLE else View.GONE
         empty.text = if (hits.isEmpty()) "没有找到相关资料" else ""
@@ -150,7 +174,8 @@ class SearchActivity : Activity() {
         private val name = top.getChildAt(0) as TextView
         private val kindTag = top.getChildAt(1) as TextView
         private val body = col.getChildAt(1) as TextView
-        private val time = col.getChildAt(2) as TextView
+        private val thumb = col.getChildAt(2) as ImageView
+        private val time = col.getChildAt(3) as TextView
 
         fun bind(hit: MsgStore.SearchHit) {
             val m = hit.msg
@@ -161,15 +186,44 @@ class SearchActivity : Activity() {
                 else -> if (m.outgoing) "我" else (if (m.senderName.isEmpty()) "文字" else m.senderName)
             }
             kindTag.text = kindLabel
-            av.set(title)
-            av.group(hit.sessionKind == "group")
-            val url = if (peerId.isNotEmpty()) null else null
+            val group = hit.sessionKind == "group"
+            val who = if (group && !m.outgoing && m.senderName.isNotEmpty()) m.senderName else title
+            av.set(who)
+            av.group(group)
+            loadAvatar(hit, av, who, group)
             body.text = when (m.kind) {
                 "image" -> "🖼 图片" + (if (m.body.isEmpty()) "" else " · " + m.body)
                 "video" -> "🎬 视频" + (if (m.body.isEmpty()) "" else " · " + m.body)
-                "audio" -> "🎙 语音"
+                "audio" -> "🎙 语音" + (if (m.body.isEmpty()) "" else " · " + m.body)
                 "file" -> "📄 " + m.body
                 else -> m.body.replace('\n', ' ')
+            }
+            val thumbUrl = when (m.kind) {
+                "image" -> if (!m.localPath.isNullOrEmpty()) m.localPath else m.mediaUrl
+                "video" -> {
+                    val ex = try { org.json.JSONObject(m.extra ?: "") } catch (_: Exception) { null }
+                    ex?.optString("thumb").orEmpty()
+                }
+                else -> ""
+            }
+            if (thumbUrl.isNotEmpty()) {
+                thumb.visibility = View.VISIBLE
+                val key = thumbUrl
+                thumb.tag = key
+                val cache = ImageCache.get(this@SearchActivity)
+                val mem = cache.peek(key)
+                if (mem != null) thumb.setImageBitmap(mem)
+                else {
+                    thumb.setImageBitmap(null)
+                    cache.load(account.id, key) { bmp ->
+                        if (bmp != null && thumb.tag == key) {
+                            runOnUiThread { thumb.setImageBitmap(bmp) }
+                        }
+                    }
+                }
+            } else {
+                thumb.visibility = View.GONE
+                thumb.setImageBitmap(null)
             }
             time.text = Fmt.chatTime(m.ts) + " · " + (if (m.outgoing) "我发出" else (m.senderName.ifEmpty { "对方" }))
             box.setOnClickListener {
@@ -180,6 +234,56 @@ class SearchActivity : Activity() {
                 i.putExtra("kind", hit.sessionKind.ifEmpty { "dm" })
                 i.putExtra("jumpTs", m.ts)
                 startActivity(i)
+            }
+        }
+
+        /** 群聊里用发送者自己的头像；一对一用会话头像。先显示首字母，真实头像到了再换。 */
+        private fun loadAvatar(hit: MsgStore.SearchHit, view: Ui.Avatar, name: String, group: Boolean) {
+            val m = hit.msg
+            val key = m.peerId + "|" + m.senderId
+            val cached = senderAvatars[key]
+            if (!cached.isNullOrEmpty()) {
+                applyAvatar(view, name, cached)
+                return
+            }
+            if (!group) {
+                val url = sessionCache[m.peerId]?.avatar.orEmpty()
+                if (url.isNotEmpty()) {
+                    senderAvatars[key] = url
+                    applyAvatar(view, name, url)
+                }
+                return
+            }
+            if (m.senderId.isEmpty()) return
+            val backend = core.ensureBackend(account)
+            if (!avatarRooms.add(m.peerId)) return
+            backend.members(m.peerId, object : ChatBackend.Callback<List<UserInfo>> {
+                override fun onOk(value: List<UserInfo>) {
+                    val map = HashMap<String, String>()
+                    if (value != null) for (u in value) {
+                        if (u != null && u.avatar.isNotEmpty()) map[u.id] = u.avatar
+                    }
+                    runOnUiThread {
+                        for ((id, url) in map) senderAvatars[m.peerId + "|" + id] = url
+                        adapter.notifyDataSetChanged()
+                    }
+                }
+
+                override fun onErr(message: String) {
+                    avatarRooms.remove(m.peerId)
+                }
+            })
+        }
+
+        private fun applyAvatar(view: Ui.Avatar, name: String, url: String) {
+            val mem = ImageCache.get(this@SearchActivity).peek(url)
+            if (mem != null) {
+                view.bitmap(mem)
+                return
+            }
+            view.bitmap(null)
+            ImageCache.get(this@SearchActivity).load(account.id, url) { bmp ->
+                if (bmp != null) runOnUiThread { view.bitmap(bmp) }
             }
         }
     }
@@ -199,11 +303,22 @@ class SearchActivity : Activity() {
         val name = Ui.title(this, "", 13.5f, Theme.INK)
         top.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val tag = Ui.mono(this, "", 9.5f, Theme.SUB)
+        tag.maxWidth = Ui.dp(this, 58f)
+        tag.maxLines = 1
+        tag.ellipsize = TextUtils.TruncateAt.END
+        tag.gravity = Gravity.END
         top.addView(tag)
         val body = Ui.text(this, "", 12.5f, Theme.SUB)
         body.maxLines = 2
         body.setPadding(0, Ui.dp(this, 3f), 0, 0)
         col.addView(body)
+        val thumb = ImageView(this)
+        thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+        thumb.background = Theme.panel(this, Theme.BG, Theme.LINE, 8f, 1f, 0f)
+        thumb.visibility = View.GONE
+        val tlp = LinearLayout.LayoutParams(Ui.dp(this, 132f), Ui.dp(this, 86f))
+        tlp.topMargin = Ui.dp(this, 5f)
+        col.addView(thumb, tlp)
         val time = Ui.mono(this, "", 9.5f, Theme.SUB)
         time.setPadding(0, Ui.dp(this, 3f), 0, 0)
         col.addView(time)

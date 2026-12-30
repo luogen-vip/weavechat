@@ -95,8 +95,7 @@ object CallNotifications {
             .setFullScreenIntent(full, true)
             .setContentIntent(full)
             .setTimeoutAfter(60_000L)
-            .addAction(Notification.Action.Builder(R.drawable.ic_call, "接听", answer).build())
-            .addAction(Notification.Action.Builder(R.drawable.ic_call_end, "挂断", decline).build())
+            // 不添加系统 Action：系统 Action 只能带文字，用户要的是自定义布局里的圆形接听/挂断按钮。
             .setCustomContentView(rv)
             .setCustomBigContentView(rv)
         val n = b.build()

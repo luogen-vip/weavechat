@@ -837,6 +837,7 @@ class SignInActivity : Activity() {
         i.putExtra("protocol", if (xmpp) Account.P_XMPP else Account.P_MATRIX)
         i.putExtra("server", serverField.value())
         i.putExtra("register", register)
+        i.putExtra("auth", true)
         startActivityForResult(i, 1001)
     }
 

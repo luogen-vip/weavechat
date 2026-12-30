@@ -47,22 +47,48 @@ class ChatPrefs(ctx: Context) {
     fun setBackground(accountId: String, peerId: String, uri: String) {
         val k = "bg:" + key(accountId, peerId)
         if (uri.isBlank()) {
-            sp.edit().remove(k).apply()
+            sp.edit().remove(k).remove("bgAt:" + key(accountId, peerId)).apply()
         } else {
-            sp.edit().putString(k, uri).apply()
+            sp.edit().putString(k, uri)
+                .putLong("bgAt:" + key(accountId, peerId), System.currentTimeMillis())
+                .apply()
             addBackgroundHistory(uri)
         }
     }
 
-    /** 全局背景；只给“全部聊天”使用，优先级低于单会话背景。 */
+    /** 全局背景；和单会话背景按“最近一次设置”生效，不再让旧的单聊背景永远压住新的全局背景。 */
     fun globalBackground(): String = sp.getString("bg:global", "").orEmpty()
 
     fun setGlobalBackground(uri: String) {
-        if (uri.isBlank()) sp.edit().remove("bg:global").apply()
+        if (uri.isBlank()) sp.edit().remove("bg:global").remove("bgAt:global").apply()
         else {
-            sp.edit().putString("bg:global", uri).apply()
+            sp.edit().putString("bg:global", uri)
+                .putLong("bgAt:global", System.currentTimeMillis())
+                .apply()
             addBackgroundHistory(uri)
         }
+    }
+
+    /** 当前这个会话实际该用哪张背景。 */
+    fun effectiveBackground(accountId: String, peerId: String): String {
+        val per = background(accountId, peerId)
+        val all = globalBackground()
+        if (per.isEmpty()) return all
+        if (all.isEmpty()) return per
+        val perAt = sp.getLong("bgAt:" + key(accountId, peerId), 0L)
+        val allAt = sp.getLong("bgAt:global", 0L)
+        return if (allAt > perAt) all else per
+    }
+
+    /** 全部聊天恢复默认：清掉这个账号下所有单聊背景和全局背景。 */
+    fun clearAllBackgrounds(accountId: String) {
+        val ed = sp.edit()
+        val prefix = "bg:" + accountId + "|"
+        for ((k, _) in sp.all) {
+            if (k.startsWith(prefix) || "bg:global" == k) ed.remove(k)
+            if (k.startsWith("bgAt:" + accountId + "|") || "bgAt:global" == k) ed.remove(k)
+        }
+        ed.apply()
     }
 
     fun backgroundHistory(): List<String> {

@@ -43,6 +43,8 @@ class ProfilePane(
     private val nameView: TextView
     private val idView: TextView
     private val protoView: TextView
+    private var callToneValue: TextView? = null
+    private var msgToneValue: TextView? = null
 
     init {
         isFillViewport = true
@@ -133,15 +135,17 @@ class ProfilePane(
         page.addView(Ui.spacer(c, 8f))
         val sounds = Ui.card(c)
         page.addView(sounds)
-        row(sounds, Glyph.PHONE, "来电铃声", if (core.chatPrefs.callRingtone().isEmpty()) "默认" else "已自定义") {
+        callToneValue = row(sounds, Glyph.PHONE, "来电铃声", if (core.chatPrefs.callRingtone().isEmpty()) "默认" else "已自定义") {
             pickTone(true)
         }
-        row(sounds, Glyph.BELL, "消息提示音", if (core.chatPrefs.messageTone().isEmpty()) "默认" else "已自定义") {
+        msgToneValue = row(sounds, Glyph.BELL, "消息提示音", if (core.chatPrefs.messageTone().isEmpty()) "默认" else "已自定义") {
             pickTone(false)
         }
         row(sounds, Glyph.CLOSE, "恢复默认声音", "来电和消息都恢复系统默认") {
             core.chatPrefs.setCallRingtone("")
             core.chatPrefs.setMessageTone("")
+            callToneValue?.text = "默认"
+            msgToneValue?.text = "默认"
             com.luogen.weavechat.call.CallNotifications.install(context)
             Ui.notice(context as Activity, "已恢复默认声音")
         }
@@ -294,11 +298,13 @@ class ProfilePane(
         val value = uri?.toString().orEmpty()
         if (req == 2002) {
             core.chatPrefs.setCallRingtone(value)
+            callToneValue?.text = if (value.isEmpty()) "默认" else "已自定义"
             // 通知通道的声音创建后不可改，必须用新通道重新注册。
             com.luogen.weavechat.call.CallNotifications.install(act)
             Ui.notice(act, if (value.isEmpty()) "来电铃声已恢复默认" else "来电铃声已更新")
         } else if (req == 2003) {
             core.chatPrefs.setMessageTone(value)
+            msgToneValue?.text = if (value.isEmpty()) "默认" else "已自定义"
             Ui.notice(act, if (value.isEmpty()) "消息提示音已恢复默认" else "消息提示音已更新")
         }
     }
@@ -314,7 +320,7 @@ class ProfilePane(
         fun set(v: Boolean)
     }
 
-    private fun row(parent: LinearLayout, g: Glyph, title: String, value: String, click: Runnable) {
+    private fun row(parent: LinearLayout, g: Glyph, title: String, value: String, click: Runnable): TextView {
         val r = Ui.row(context)
         r.setPadding(
             Ui.dp(context, 18f), Ui.dp(context, 15f),
@@ -330,6 +336,7 @@ class ProfilePane(
         Ui.tap(r, click)
         parent.addView(r)
         parent.addView(Ui.hair(context, 18f))
+        return v
     }
 
     private fun rebuildAccounts(box: LinearLayout) {

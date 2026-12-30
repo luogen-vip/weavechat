@@ -36,6 +36,7 @@ class WebActivity : Activity() {
     private var server = ""
     private var home = ""
     private var handled = false
+    private var auth = false
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -45,6 +46,9 @@ class WebActivity : Activity() {
         val url = intent.getStringExtra("url")
         home = url ?: ""
         val register = intent.getBooleanExtra("register", true)
+        // 只有从登录/注册流程打开的网页才是“服务器页面”。
+        // 从聊天里点链接打开的网页，地址栏随便输入都不该出现“已离开服务器页面”。
+        auth = intent.getBooleanExtra("auth", server.isNotEmpty())
 
         val root = Ui.col(this)
         root.setBackgroundColor(Theme.BG)
@@ -80,12 +84,22 @@ class WebActivity : Activity() {
             }
         }
         barBox.addView(bar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        barBox.addView(Ui.iconButton(this, Glyph.CHEVRON, Theme.ACCENT) { go() })
+        val open = Ui.pill(this, "打开", true, Runnable { go() })
+        open.setTextSize(11.5f)
+        open.setPadding(Ui.dp(this, 12f), 0, Ui.dp(this, 12f), 0)
+        val olp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Ui.dp(this, 30f)
+        )
+        olp.gravity = Gravity.CENTER_VERTICAL
+        olp.leftMargin = Ui.dp(this, 4f)
+        barBox.addView(open, olp)
 
         val tipRow = Ui.row(this)
         tipRow.gravity = Gravity.CENTER_VERTICAL
         tipRow.setPadding(Ui.dp(this, 18f), Ui.dp(this, 2f), Ui.dp(this, 12f), Ui.dp(this, 6f))
         root.addView(tipRow)
+        tipRow.visibility = if (auth) View.VISIBLE else View.GONE
         tip = Ui.text(
             this,
             if (register) "这是服务器自己的注册页，注册完会自动接回客户端" else "这是服务器自己的登录页，登录后令牌会自动回传",
@@ -183,6 +197,7 @@ class WebActivity : Activity() {
     }
 
     private fun updateWhere(u: String) {
+        if (!auth) return
         try {
             val a = Uri.parse(home).host
             val b = Uri.parse(u).host
@@ -208,7 +223,7 @@ class WebActivity : Activity() {
     }
 
     private fun catchToken(u: String?): Boolean {
-        if (handled || TextUtils.isEmpty(u)) return false
+        if (!auth || handled || TextUtils.isEmpty(u)) return false
         val uri = Uri.parse(u)
         // 只认当前登录服务器（或它自己的首页）发来的令牌。
         // 否则随便打开一个带 ?token= 的第三方网页都会被当成登录回调。
