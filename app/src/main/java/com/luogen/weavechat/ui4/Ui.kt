@@ -32,6 +32,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.lang.ref.WeakReference
 import java.util.regex.Pattern
 
 /**
@@ -40,8 +41,8 @@ import java.util.regex.Pattern
  */
 object Ui {
 
-    @JvmField val MED: Typeface = Theme.BOLD
-    @JvmField val REG: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    val MED: Typeface get() = Theme.BOLD
+    val REG: Typeface get() = Theme.bodyFace
 
     /**
      * 长按气泡弹出菜单时，手指抬起仍会触发 ClickableSpan.onClick。
@@ -141,7 +142,7 @@ object Ui {
         t.text = s
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         t.setTextColor(color)
-        t.typeface = REG
+        t.typeface = Theme.bodyFace
         t.includeFontPadding = false
         return t
     }
@@ -149,7 +150,7 @@ object Ui {
     @JvmStatic
     fun title(c: Context, s: String, sp: Float, color: Int): TextView {
         val t = text(c, s, sp, color)
-        t.typeface = Theme.BOLD
+        t.typeface = Theme.titleFace
         return t
     }
 
@@ -157,7 +158,7 @@ object Ui {
     @JvmStatic
     fun label(c: Context, s: String): TextView {
         val t = text(c, s, 9.5f, Theme.SUB)
-        t.typeface = Theme.MONO
+        t.typeface = Theme.labelFace
         t.isAllCaps = true
         t.letterSpacing = 0.14f
         return t
@@ -167,8 +168,13 @@ object Ui {
     @JvmStatic
     fun display(c: Context, s: String): TextView {
         val t = text(c, s, 30f, Theme.INK)
-        t.typeface = Theme.BLACK
-        t.letterSpacing = -0.035f
+        t.typeface = Theme.displayFace
+        t.letterSpacing = when (Theme.skin) {
+            Skin.INK -> 0f
+            Skin.MINT -> -0.012f
+            Skin.SUNSET -> -0.02f
+            Skin.PAPER -> -0.035f
+        }
         return t
     }
 
@@ -176,7 +182,7 @@ object Ui {
     @JvmStatic
     fun mono(c: Context, s: String, sp: Float, color: Int): TextView {
         val t = text(c, s, sp, color)
-        t.typeface = Theme.MONO
+        t.typeface = Theme.monoFace
         return t
     }
 
@@ -475,7 +481,7 @@ object Ui {
 
         init {
             edge.style = Paint.Style.STROKE
-            edge.strokeWidth = Theme.dp(c, 1.6f).toFloat()
+            edge.strokeWidth = Theme.dp(c, 1.6f * Theme.borderScale).toFloat()
             edge.color = Theme.LINE
             knob.color = Theme.INK
         }
@@ -483,7 +489,7 @@ object Ui {
         override fun onDraw(c: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val r = Theme.dp(context, 7f).toFloat()
+            val r = Theme.dp(context, 7f * Theme.radiusScale).toFloat()
             val box = RectF(1f, 1f, w - 1f, h - 1f)
             fill.color = if (checked) Theme.POP else (if (Theme.dark) Theme.SURF2 else Theme.SURF)
             c.drawRoundRect(box, r, r, fill)
@@ -493,7 +499,7 @@ object Ui {
             val ky = (h - ks) / 2f
             val kx = if (checked) w - ks - Theme.dp(context, 5f) else Theme.dp(context, 5f).toFloat()
             knob.color = if (checked) Theme.ON_POP else Theme.alpha(Theme.SUB, 0.6f)
-            val kr = Theme.dp(context, 4f).toFloat()
+            val kr = Theme.dp(context, 4f * Theme.radiusScale).toFloat()
             c.drawRoundRect(RectF(kx, ky, kx + ks, ky + ks), kr, kr, knob)
         }
     }
@@ -530,7 +536,7 @@ object Ui {
         override fun onDraw(c: Canvas) {
             val h = height.toFloat()
             val w = width.toFloat()
-            val rad = Theme.dp(context, 12f).toFloat()
+            val rad = Theme.dp(context, 12f * Theme.radiusScale).toFloat()
             bg.color = Theme.SURF
             c.drawRoundRect(RectF(0f, 0f, w, h), rad, rad, bg)
             val x0 = index * itemW()
@@ -586,14 +592,14 @@ object Ui {
 
         init {
             txt.textAlign = Paint.Align.CENTER
-            txt.typeface = Theme.BLACK
-            shadow.color = if (Theme.dark) 0xFFE9EBF0.toInt() else 0xFF101319.toInt()
+            txt.typeface = Theme.displayFace
+            shadow.color = Theme.SHADOW
             edge.style = Paint.Style.STROKE
-            edge.strokeWidth = Theme.dp(c, 1.6f).toFloat()
-            edge.color = if (Theme.dark) 0xFF0A0B0E.toInt() else 0xFF101319.toInt()
+            edge.strokeWidth = Theme.dp(c, 1.6f * Theme.borderScale).toFloat()
+            edge.color = Theme.LINE
             dotEdge.style = Paint.Style.STROKE
-            dotEdge.strokeWidth = Theme.dp(c, 1.6f).toFloat()
-            dotEdge.color = if (Theme.dark) 0xFF0A0B0E.toInt() else 0xFF101319.toInt()
+            dotEdge.strokeWidth = Theme.dp(c, 1.6f * Theme.borderScale).toFloat()
+            dotEdge.color = Theme.LINE
         }
 
         fun set(name: String?): Avatar {
@@ -635,10 +641,10 @@ object Ui {
         }
 
         override fun onDraw(c: Canvas) {
-            val off = Theme.dp(context, 2.4f).toFloat()
+            val off = Theme.dp(context, 2.4f * Theme.shadowScale).toFloat()
             val w = width - off
             val h = height - off
-            val rad = minOf(w, h) * 0.28f
+            val rad = minOf(w, h) * Theme.avatarRound
             box.set(0f, 0f, w, h)
             shadowBox.set(off, off, w + off, h + off)
 
@@ -652,7 +658,8 @@ object Ui {
                 c.drawBitmap(b, null, box, bmpPaint)
                 c.restore()
             } else {
-                fill.color = if (group) Theme.INK else PALETTE[indexFor(name)]
+                val idx = indexFor(name)
+                fill.color = if (group) Theme.INK else if (idx == 0) Theme.ACCENT else PALETTE[idx]
                 c.drawRoundRect(box, rad, rad, fill)
                 val s = if (group) "#" else (if (name.isEmpty()) "?" else name.substring(0, 1).uppercase())
                 txt.color = if (group) Theme.BG else 0xFFFFFFFF.toInt()
@@ -684,25 +691,45 @@ object Ui {
     // ---------------- 气泡 ----------------
 
     /** 硬边气泡：墨线 + 右下实心投影，自己发的是荧光绿 */
-    class BubbleBg(c: Context, private val out: Boolean, radiusDp: Float) : Drawable() {
-        private val radiusPx: Float = Theme.dp(c, radiusDp).toFloat()
-        private val off: Float = Theme.dp(c, 2.4f).toFloat()
+    class BubbleBg(
+        c: Context,
+        private val out: Boolean,
+        val style: BubbleStyle,
+        radiusOverrideDp: Float = 0f
+    ) : Drawable() {
+        private val radiusPx: Float = Theme.dp(
+            c,
+            if (radiusOverrideDp > 0f) radiusOverrideDp * Theme.radiusScale else style.radiusDp()
+        ).toFloat()
+        private val off: Float = Theme.dp(c, style.shadowDp()).toFloat()
+        private val strokePx: Float = Theme.dp(c, style.strokeDp()).toFloat()
+        private val tailA = Theme.dp(c, 24f).toFloat()
+        private val tailB = Theme.dp(c, 12f).toFloat()
+        private val tailC = Theme.dp(c, 7f).toFloat()
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
         private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
         private val path = Path()
+        private val tail = Path()
         private val rect = RectF()
 
         init {
-            fill.color = if (out) Theme.OUT_BG else Theme.IN_BG
+            fill.color = style.fill(out)
             edge.style = Paint.Style.STROKE
-            edge.strokeWidth = maxOf(1, Theme.dp(c, 1.4f)).toFloat()
-            edge.color = if (out) Theme.OUT_LINE else Theme.IN_LINE
-            shadow.color = if (Theme.dark) 0xFFE9EBF0.toInt() else 0xFF101319.toInt()
-            shadow.alpha = if (out) 210 else 150
+            edge.strokeWidth = maxOf(1f, strokePx)
+            edge.color = style.line(out)
+            shadow.color = Theme.SHADOW
+            shadow.style = Paint.Style.FILL
+            glow.style = Paint.Style.STROKE
+            glow.strokeWidth = maxOf(1f, Theme.dp(c, 6f).toFloat())
+            glow.color = Theme.alpha(Theme.ACCENT, 0.22f)
+            if (style == BubbleStyle.MINIMAL) edge.alpha = 0
         }
 
         fun outgoing(): Boolean = out
+
+        fun styleKey(): String = style.key
 
         override fun draw(c: Canvas) {
             rect.set(bounds)
@@ -712,18 +739,44 @@ object Ui {
             rect.inset(inset, inset)
             path.reset()
             path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
-            c.save()
-            c.translate(off, off)
-            c.drawPath(path, shadow)
-            c.restore()
+            if (style.hasTail()) {
+                tail.reset()
+                if (out) {
+                    val x = rect.right - tailA
+                    tail.moveTo(x, rect.bottom - 1f)
+                    tail.lineTo(x + tailB, rect.bottom - 1f)
+                    tail.lineTo(rect.right, rect.bottom + tailC)
+                } else {
+                    val x = rect.left + tailA
+                    tail.moveTo(x, rect.bottom - 1f)
+                    tail.lineTo(x - tailB, rect.bottom - 1f)
+                    tail.lineTo(rect.left, rect.bottom + tailC)
+                }
+                tail.close()
+                path.addPath(tail)
+            }
+
+            if (style == BubbleStyle.NEON) {
+                c.save()
+                c.translate(0f, 0f)
+                c.drawPath(path, glow)
+                c.restore()
+            }
+            if (off > 0.3f) {
+                c.save()
+                c.translate(off, off)
+                c.drawPath(path, shadow)
+                c.restore()
+            }
             c.drawPath(path, fill)
-            c.drawPath(path, edge)
+            if (edge.alpha > 0) c.drawPath(path, edge)
         }
 
         override fun setAlpha(alpha: Int) {
             fill.alpha = alpha
-            edge.alpha = alpha
+            edge.alpha = if (style == BubbleStyle.MINIMAL) 0 else alpha
             shadow.alpha = alpha
+            glow.alpha = (alpha * 0.22f).toInt()
         }
 
         override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
@@ -735,13 +788,14 @@ object Ui {
 
     // ---------------- 轻提示 ----------------
 
-    private var noticeView: View? = null
+    private var noticeView: WeakReference<View>? = null
 
     @JvmStatic
     fun notice(a: Activity?, msg: String) {
         if (a == null || a.isFinishing || a.isDestroyed) return
         val root = a.findViewById<ViewGroup>(android.R.id.content) ?: return
-        if (noticeView != null && noticeView!!.parent === root) root.removeView(noticeView)
+        val old = noticeView?.get()
+        if (old != null && old.parent === root) root.removeView(old)
         val t = text(a, msg, 13f, Theme.BG)
         t.typeface = Theme.BOLD
         t.gravity = Gravity.CENTER
@@ -757,7 +811,7 @@ object Ui {
         lp.leftMargin = dp(a, 24f)
         lp.rightMargin = dp(a, 24f)
         root.addView(t, lp)
-        noticeView = t
+        noticeView = WeakReference(t)
         t.alpha = 0f
         t.translationY = dp(a, 10f).toFloat()
         t.animate().alpha(1f).translationY(0f).setDuration(160).start()

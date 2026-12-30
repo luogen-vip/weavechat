@@ -80,6 +80,45 @@ class ChatPrefs(ctx: Context) {
         return if (allAt > perAt) all else per
     }
 
+    /** 单聊气泡样式；空字符串表示跟随当前界面风格。 */
+    fun bubble(accountId: String, peerId: String): String =
+        sp.getString("bubble:" + key(accountId, peerId), "").orEmpty()
+
+    fun setBubble(accountId: String, peerId: String, styleKey: String) {
+        val k = "bubble:" + key(accountId, peerId)
+        if (styleKey.isBlank()) sp.edit().remove(k).apply()
+        else sp.edit().putString(k, styleKey.trim()).apply()
+    }
+
+    fun clearBubble(accountId: String, peerId: String) {
+        sp.edit().remove("bubble:" + key(accountId, peerId)).apply()
+    }
+
+    /** 全部聊天统一气泡；空字符串表示全部跟随当前界面。 */
+    fun globalBubble(): String = sp.getString("bubble:global", "").orEmpty()
+
+    fun setGlobalBubble(styleKey: String) {
+        if (styleKey.isBlank()) sp.edit().remove("bubble:global").apply()
+        else sp.edit().putString("bubble:global", styleKey.trim()).apply()
+    }
+
+    /** 单聊覆盖优先，其次全部设置，最后跟随界面。 */
+    fun effectiveBubble(accountId: String, peerId: String): String {
+        val per = bubble(accountId, peerId)
+        if (per.isNotEmpty()) return per
+        return globalBubble()
+    }
+
+    /** 全部聊天恢复跟随界面：清掉所有账号的单聊气泡和全局气泡。 */
+    fun clearAllBubbles(accountId: String) {
+        // “全部聊天”跨账号也要一致：清掉所有账号的单聊覆盖和全局覆盖，之后全部跟随界面。
+        val ed = sp.edit()
+        for ((k, _) in sp.all) {
+            if (k.startsWith("bubble:")) ed.remove(k)
+        }
+        ed.apply()
+    }
+
     /** 全部聊天恢复默认：清掉这个账号下所有单聊背景和全局背景。 */
     fun clearAllBackgrounds(accountId: String) {
         val ed = sp.edit()
@@ -158,6 +197,7 @@ class ChatPrefs(ctx: Context) {
         o.put("remark", remark(accountId, peerId))
         o.put("clearedAt", clearedAt(accountId, peerId))
         o.put("background", background(accountId, peerId))
+        o.put("bubble", effectiveBubble(accountId, peerId))
         return o
     }
 }

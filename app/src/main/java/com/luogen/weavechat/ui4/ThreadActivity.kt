@@ -1710,6 +1710,11 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         s.item(Glyph.SEARCH, "查找聊天记录", Theme.INK) { openSearch() }
         s.item(Glyph.IMAGE, "聊天背景", Theme.INK) { backgroundMenu() }
+        s.item(Glyph.CHAT, "聊天气泡", Theme.INK) {
+            Appearance.showBubblePicker(this, core.chatPrefs, account.id, session.peerId, Runnable {
+                adapter.notifyDataSetChanged()
+            })
+        }
         val muted = core.isSessionMuted(account.id, session.peerId)
         s.item(Glyph.BELL, if (muted) "恢复这个会话的通知" else "静音这个会话", Theme.INK) {
             core.setSessionMuted(account.id, session.peerId, !muted)
@@ -3393,6 +3398,7 @@ class ThreadActivity : Activity(), Core.Listener {
         fun bind(m: Msg, pos: Int) {
             // 双保险：只要发送者是自己，就一定画在右侧，绝不因为同步/回显字段错误跑到别人那边
             val out = m.outgoing || account.userId == m.senderId
+            val bubble = Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId)
             val newDay = pos == 0 || !sameDay(adapter.data[pos - 1].ts, m.ts)
             dayRow.visibility = if (newDay) View.VISIBLE else View.GONE
             day.text = if (newDay) dayLabel(m.ts) else ""
@@ -3499,12 +3505,20 @@ class ThreadActivity : Activity(), Core.Listener {
             if (audio) bindInlineAudio(m, this)
             if (file) bindFileCard(m, this)
             val bg = body.background
-            if (bg !is Ui.BubbleBg || bg.outgoing() != out) {
-                body.background = Ui.BubbleBg(this@ThreadActivity, out, 18f)
+            if (bg !is Ui.BubbleBg || bg.outgoing() != out || bg.styleKey() != bubble.key) {
+                body.background = Ui.BubbleBg(this@ThreadActivity, out, bubble)
             }
-            body.setTextColor(if (out) Theme.ON_POP else Theme.INK)
+            body.setPadding(
+                Ui.dp(this@ThreadActivity, bubble.padH()),
+                Ui.dp(this@ThreadActivity, bubble.padV()),
+                Ui.dp(this@ThreadActivity, bubble.padH()),
+                Ui.dp(this@ThreadActivity, bubble.padV())
+            )
             if (showMedia) {
-                image.background = Ui.BubbleBg(this@ThreadActivity, out, 16f)
+                image.background = Ui.BubbleBg(
+                    this@ThreadActivity, out, bubble,
+                    if (bubble == BubbleStyle.STICKER) 16f else 0f
+                )
                 if (img) {
                     val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
                     val cached = ImageCache.get(this@ThreadActivity).peek(url)
@@ -3567,11 +3581,10 @@ class ThreadActivity : Activity(), Core.Listener {
                     // 独立撤回占位，不会被用户自己发的“消息已撤回”文字混淆。
                     body.text = "⌫  这条消息已撤回"
                     body.setTextColor(Theme.SUB)
-                    body.typeface = Ui.REG
+                    body.typeface = Theme.bodyFace
                     body.setOnClickListener(null)
                 } else {
-                    body.setTextColor(Theme.INK)
-                    body.typeface = Ui.REG
+                    body.typeface = Theme.bodyFace
                     body.text = when {
                         video -> "▶  " + (mediaTitle(m).ifEmpty { "视频" }) + "\n点击播放"
                         audio -> "🎙  " + (mediaTitle(m).ifEmpty { "语音消息" }) + "\n点击播放"
@@ -3604,6 +3617,8 @@ class ThreadActivity : Activity(), Core.Listener {
                     true
                 }
             }
+            if (m.state != "redacted") body.setTextColor(bubble.textColor(out))
+            body.setTextSize(bubble.textSp())
             bindExtras(m, out, extraBox)
 
             readRow.removeAllViews()

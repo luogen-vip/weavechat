@@ -26,7 +26,10 @@ import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.ui4.Glyph
 import com.luogen.weavechat.ui4.IconView
 import com.luogen.weavechat.ui4.InboxActivity
+import com.luogen.weavechat.ui4.Appearance
+import com.luogen.weavechat.ui4.BubbleStyle
 import com.luogen.weavechat.ui4.SignInActivity
+import com.luogen.weavechat.ui4.Skin
 import com.luogen.weavechat.ui4.Theme
 import com.luogen.weavechat.ui4.ThreadActivity
 import org.json.JSONObject
@@ -35,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -53,6 +57,13 @@ import java.util.Locale
 @Config(sdk = [34], qualifiers = "w411dp-h915dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Ui4Test {
+
+    @Before
+    fun resetVisual() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.save(app, false)
+    }
 
     private class ContextHolder {
         var acc: Account? = null
@@ -160,6 +171,29 @@ class Ui4Test {
             View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
         )
+        v.layout(0, 0, w, h)
+        var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Theme.BG)
+        v.draw(c)
+        bmp = scaleToWidth(bmp, 1080)
+        val dir = File("build/screenshots")
+        if (!dir.exists()) dir.mkdirs()
+        FileOutputStream(File(dir, name)).use { fos ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+    }
+
+    private fun shootViewFit(v: View, name: String) {
+        idle()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val w = app.resources.displayMetrics.widthPixels
+        val maxH = app.resources.displayMetrics.heightPixels
+        v.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST)
+        )
+        val h = maxOf(1, v.measuredHeight)
         v.layout(0, 0, w, h)
         var bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -846,5 +880,193 @@ class Ui4Test {
         val got = db.byMsgId("extra", m.msgId)
         assertNotNull(got)
         assertEquals("{\"max\":2}", got!!.extra)
+    }
+
+    @Test
+    fun fourSkinsRenderTheWholeInbox() {
+        val h = ContextHolder()
+        seed(h)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        for (s in Skin.values()) {
+            Theme.saveSkin(app, s)
+            Theme.save(app, false)
+            val c = Robolectric.buildActivity(InboxActivity::class.java).setup()
+            shoot(c.get(), "11-inbox-" + s.key + ".png")
+            c.pause().stop().destroy()
+        }
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.save(app, false)
+    }
+
+    @Test
+    fun fourSkinsRenderThreadAndSignIn() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        for (s in Skin.values()) {
+            Theme.saveSkin(app, s)
+            Theme.save(app, false)
+            val i = Intent(app, ThreadActivity::class.java)
+            i.putExtra("account", a.id)
+            i.putExtra("peer", h.session!!.peerId)
+            i.putExtra("name", h.session!!.name)
+            i.putExtra("kind", "group")
+            val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+            shoot(c.get(), "14-thread-" + s.key + ".png")
+            c.pause().stop().destroy()
+        }
+        for (s in Skin.values()) {
+            Theme.saveSkin(app, s)
+            Theme.save(app, false)
+            val si = Intent(app, SignInActivity::class.java)
+            si.putExtra("add", true)
+            val c = Robolectric.buildActivity(SignInActivity::class.java, si).setup()
+            shoot(c.get(), "15-signin-" + s.key + ".png")
+            c.pause().stop().destroy()
+        }
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.save(app, false)
+    }
+
+    @Test
+    fun skinSectionShowsFourRealPreviews() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.save(app, false)
+        val v = Appearance.skinSection(app, Skin.PAPER) {}
+        val wrap = LinearLayout(app)
+        wrap.setBackgroundColor(Theme.BG)
+        wrap.setPadding(Ui4TestDp.of(app, 14), Ui4TestDp.of(app, 14), Ui4TestDp.of(app, 14), Ui4TestDp.of(app, 14))
+        wrap.addView(v)
+        shootViewFit(wrap, "12-skins.png")
+    }
+
+    @Test
+    fun fourSkinsRenderDarkInbox() {
+        val h = ContextHolder()
+        seed(h)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        for (s in Skin.values()) {
+            Theme.saveSkin(app, s)
+            Theme.save(app, true)
+            val c = Robolectric.buildActivity(InboxActivity::class.java).setup()
+            shoot(c.get(), "16-inbox-" + s.key + "-dark.png")
+            c.pause().stop().destroy()
+        }
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.save(app, false)
+    }
+
+    @Test
+    fun skinChoicePersistsAndCardClickChangesTheme() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.save(app, false)
+        var picked: Skin? = null
+        val section = Appearance.skinSection(app, Theme.skin) { s ->
+            picked = s
+            Theme.saveSkin(app, s)
+        }
+        val card = section.findViewWithTag<View>("ink")
+        assertNotNull(card)
+        card!!.performClick()
+        assertEquals(Skin.INK, picked)
+        assertEquals(Skin.INK, Theme.skin)
+        Theme.saveSkin(app, Skin.PAPER)
+        Theme.load(app)
+        assertEquals(Skin.PAPER, Theme.skin)
+    }
+
+    @Test
+    fun bubblePickerShowsRealBubblesAndSwitches() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Theme.save(app, false)
+        val core = Core.get(app)
+        core.chatPrefs.clearAllBubbles(a.id)
+        val i = Intent(app, ThreadActivity::class.java)
+        i.putExtra("account", a.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        Appearance.showBubblePicker(c.get(), core.chatPrefs, a.id, h.session!!.peerId, Runnable {})
+        shoot(c.get(), "13-bubbles.png")
+        assertEquals("", core.chatPrefs.effectiveBubble(a.id, h.session!!.peerId))
+        val round = c.get().window.decorView.findViewWithTag<View>("round")
+        assertNotNull(round)
+        round!!.performClick()
+        idle()
+        assertEquals("round", core.chatPrefs.effectiveBubble(a.id, h.session!!.peerId))
+        val follow = c.get().window.decorView.findViewWithTag<View>("follow")
+        assertNotNull(follow)
+        follow!!.performClick()
+        idle()
+        assertEquals("", core.chatPrefs.effectiveBubble(a.id, h.session!!.peerId))
+        c.pause().stop().destroy()
+    }
+
+    @Test
+    fun sevenBubbleStylesAllRenderInChat() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Theme.save(app, false)
+        val core = Core.get(app)
+        for (b in BubbleStyle.values()) {
+            core.chatPrefs.setBubble(a.id, h.session!!.peerId, b.key)
+            val i = Intent(app, ThreadActivity::class.java)
+            i.putExtra("account", a.id)
+            i.putExtra("peer", h.session!!.peerId)
+            i.putExtra("name", h.session!!.name)
+            i.putExtra("kind", "group")
+            val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+            shoot(c.get(), "14-bubble-" + b.key + ".png")
+            c.pause().stop().destroy()
+        }
+        core.chatPrefs.clearAllBubbles(a.id)
+    }
+
+    @Test
+    fun bubblePreferenceScopesAndDefaults() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = Core.get(app).chatPrefs
+        val acc = "bubble-test"
+        val peer = "@peer:test"
+        prefs.clearAllBubbles(acc)
+        assertEquals("", prefs.effectiveBubble(acc, peer))
+        prefs.setGlobalBubble("round")
+        assertEquals("round", prefs.effectiveBubble(acc, peer))
+        prefs.setBubble(acc, peer, "pill")
+        assertEquals("pill", prefs.effectiveBubble(acc, peer))
+        prefs.clearBubble(acc, peer)
+        assertEquals("round", prefs.effectiveBubble(acc, peer))
+        prefs.clearAllBubbles(acc)
+        assertEquals("", prefs.effectiveBubble(acc, peer))
+    }
+
+    @Test
+    fun fourSkinsHaveDistinctColorsShapeAndFonts() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val seenBg = HashSet<Int>()
+        val seenAccent = HashSet<Int>()
+        val seenRadius = HashSet<Float>()
+        for (s in Skin.values()) {
+            Theme.saveSkin(app, s)
+            Theme.save(app, false)
+            seenBg.add(Theme.BG)
+            seenAccent.add(Theme.ACCENT)
+            seenRadius.add(Theme.radiusScale)
+            assertNotNull(Theme.displayFace)
+        }
+        assertEquals(4, seenBg.size)
+        assertEquals(4, seenAccent.size)
+        assertEquals(4, seenRadius.size)
+    }
+
+    private object Ui4TestDp {
+        fun of(c: android.content.Context, v: Int): Int =
+            Math.round(v * c.resources.displayMetrics.density)
     }
 }

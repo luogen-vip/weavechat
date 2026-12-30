@@ -25,14 +25,35 @@ class Tabs(c: Context) : LinearLayout(c) {
 
     init {
         orientation = HORIZONTAL
-        background = Theme.panel(c, Theme.SURF, Theme.LINE, 20f, 1.6f, 4f)
-        setPadding(Ui.dp(c, 6f), Ui.dp(c, 6f), Ui.dp(c, 6f), Ui.dp(c, 6f))
+        when (Theme.tabStyle) {
+            0 -> {
+                background = Theme.panel(c, Theme.SURF, Theme.LINE, 20f, 1.6f, 4f)
+                setPadding(Ui.dp(c, 6f), Ui.dp(c, 6f), Ui.dp(c, 6f), Ui.dp(c, 6f))
+            }
+            1 -> {
+                background = Theme.panel(c, Theme.SURF, Theme.LINE_SOFT, 26f, 1f, 1.4f)
+                setPadding(Ui.dp(c, 7f), Ui.dp(c, 7f), Ui.dp(c, 7f), Ui.dp(c, 7f))
+            }
+            2 -> {
+                background = Theme.panel(c, Theme.SURF, Theme.SURF, 40f, 1f, 3f)
+                setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
+            }
+            else -> {
+                background = Theme.panel(c, Theme.SURF, Theme.LINE, 2f, 2f, 0f)
+                setPadding(0, 0, 0, 0)
+            }
+        }
         for (i in 0..2) {
             val idx = i
             val cell = LinearLayout(c)
             cell.orientation = VERTICAL
             cell.gravity = Gravity.CENTER
-            cell.setPadding(Ui.dp(c, 6f), Ui.dp(c, 7f), Ui.dp(c, 6f), Ui.dp(c, 6f))
+            cell.setPadding(
+                Ui.dp(c, if (Theme.tabStyle == 3) 8f else 6f),
+                Ui.dp(c, if (Theme.tabStyle == 2) 9f else 7f),
+                Ui.dp(c, if (Theme.tabStyle == 3) 8f else 6f),
+                Ui.dp(c, if (Theme.tabStyle == 2) 9f else 6f)
+            )
 
             val iv = IconView(c)
             iv.glyph(icons[i]).stroke(2f)
@@ -67,14 +88,38 @@ class Tabs(c: Context) : LinearLayout(c) {
         index = i
         for (k in 0..2) {
             val on = k == i
+            val fg: Int
             cells[k]!!.background = if (on) {
-                Theme.panel(context, Theme.INK, Theme.INK, 14f, 1.4f, 0f)
+                when (Theme.tabStyle) {
+                    1 -> {
+                        fg = Theme.ACCENT
+                        Theme.panel(context, Theme.ACCENT_SOFT, Theme.ACCENT, 18f, 1.2f, 0f)
+                    }
+                    2 -> {
+                        fg = Theme.ON_ACCENT
+                        Theme.panel(context, Theme.ACCENT, Theme.ACCENT, 30f, 1f, 0f)
+                    }
+                    3 -> {
+                        fg = Theme.INK
+                        Theme.panel(context, Theme.SURF2, Theme.INK, 0f, 0f, 0f)
+                    }
+                    else -> {
+                        fg = Theme.BG
+                        Theme.panel(context, Theme.INK, Theme.INK, 14f, 1.4f, 0f)
+                    }
+                }
             } else {
+                fg = Theme.SUB
                 null
             }
-            iconViews[k]!!.color(if (on) Theme.BG else Theme.SUB)
-            texts[k]!!.setTextColor(if (on) Theme.BG else Theme.SUB)
-            texts[k]!!.typeface = if (on) Theme.BLACK else Ui.MED
+            iconViews[k]!!.color(fg)
+            texts[k]!!.setTextColor(fg)
+            texts[k]!!.typeface = if (on) {
+                if (Theme.tabStyle == 0) Theme.BLACK else Theme.titleFace
+            } else {
+                Ui.MED
+            }
+            texts[k]!!.letterSpacing = if (Theme.tabStyle == 3) 0.08f else 0f
         }
         if (notify) onPick?.onPick(i)
     }

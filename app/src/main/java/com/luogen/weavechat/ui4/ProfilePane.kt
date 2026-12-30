@@ -43,6 +43,7 @@ class ProfilePane(
     private val nameView: TextView
     private val idView: TextView
     private val protoView: TextView
+    private var bubbleValue: TextView? = null
     private var callToneValue: TextView? = null
     private var videoToneValue: TextView? = null
     private var msgToneValue: TextView? = null
@@ -55,7 +56,7 @@ class ProfilePane(
         clipToPadding = false
 
         page = Ui.col(c)
-        page.setPadding(Ui.dp(c, 18f), Ui.dp(c, 4f), Ui.dp(c, 18f), Ui.dp(c, 96f))
+        page.setPadding(Ui.dp(c, Theme.pagePaddingDp), Ui.dp(c, 4f), Ui.dp(c, Theme.pagePaddingDp), Ui.dp(c, 96f))
         addView(
             page,
             FrameLayout.LayoutParams(
@@ -111,12 +112,30 @@ class ProfilePane(
         actions.addView(copy, a2)
 
         page.addView(Ui.spacer(c, 20f))
+        page.addView(Ui.label(c, "外观"))
+        page.addView(Ui.spacer(c, 8f))
+        val look = Ui.card(c)
+        look.setPadding(Ui.dp(c, 12f), Ui.dp(c, 12f), Ui.dp(c, 12f), Ui.dp(c, 10f))
+        page.addView(look)
+        look.addView(Appearance.skinSection(context, Theme.skin) { picked ->
+            if (picked != Theme.skin) {
+                Theme.saveSkin(context, picked)
+                host.recreateAll()
+            }
+        })
+        bubbleValue = row(look, Glyph.CHAT, "聊天气泡", Appearance.bubbleSummary(core.chatPrefs, account.id, null)) {
+            Appearance.showBubblePicker(context as Activity, core.chatPrefs, account.id, null, Runnable {
+                bubbleValue?.text = Appearance.bubbleSummary(core.chatPrefs, account.id, null)
+            })
+        }
+
+        page.addView(Ui.spacer(c, 20f))
         page.addView(Ui.label(c, "偏好"))
         page.addView(Ui.spacer(c, 8f))
 
         val prefs = Ui.card(c)
         page.addView(prefs)
-        addSwitch(prefs, "深色界面", "纸白与石墨之间切换", Theme.dark, Bool { v ->
+        addSwitch(prefs, "深色界面", "四套界面都支持明暗", Theme.dark, Bool { v ->
             Theme.save(context, v)
             host.recreateAll()
         })

@@ -11,15 +11,133 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
 /**
- * ui4 视觉规范：不靠柔和阴影和大留白，靠硬边框、硬投影、方块头像和一块荧光色。
- * 所有面板都是「贴纸」：白底 + 1.4dp 墨线 + 右下 3dp 实心投影。
+ * 7 种真实气泡样式。不是只换名字：填充、描边、圆角、投影、内边距、文字颜色都不同。
+ */
+enum class BubbleStyle(
+    val key: String,
+    val label: String,
+    val tagline: String
+) {
+    STICKER("sticker", "贴纸", "硬边 + 实心投影"),
+    ROUND("round", "圆润", "柔边、大圆角"),
+    TAIL("tail", "小尾巴", "带一个指向角"),
+    MINIMAL("minimal", "极简", "无边框、无投影"),
+    EDITORIAL("editorial", "报刊", "直角 + 粗墨线"),
+    PILL("pill", "胶囊", "整条全圆角"),
+    NEON("neon", "霓虹", "亮色描边发光");
+
+    fun radiusDp(): Float = when (this) {
+        STICKER -> 18f
+        ROUND -> 26f
+        TAIL -> 20f
+        MINIMAL -> 14f
+        EDITORIAL -> 4f
+        PILL -> 44f
+        NEON -> 20f
+    }
+
+    fun strokeDp(): Float = when (this) {
+        STICKER -> 1.4f
+        ROUND -> 1.0f
+        TAIL -> 1.2f
+        MINIMAL -> 0f
+        EDITORIAL -> 2.1f
+        PILL -> 1.0f
+        NEON -> 2.2f
+    }
+
+    fun shadowDp(): Float = when (this) {
+        STICKER -> 2.4f
+        ROUND -> 1.1f
+        TAIL -> 1.5f
+        MINIMAL -> 0f
+        EDITORIAL -> 3.2f
+        PILL -> 0.7f
+        NEON -> 0f
+    }
+
+    fun padH(): Float = when (this) {
+        PILL -> 16f
+        EDITORIAL -> 12f
+        else -> 13f
+    }
+
+    fun padV(): Float = when (this) {
+        PILL -> 7f
+        EDITORIAL -> 9f
+        else -> 10f
+    }
+
+    fun textSp(): Float = when (this) {
+        EDITORIAL, PILL -> 14f
+        else -> 14.5f
+    }
+
+    fun fill(out: Boolean): Int = when (this) {
+        STICKER -> if (out) Theme.OUT_BG else Theme.IN_BG
+        ROUND -> if (out) Theme.ACCENT else Theme.SURF
+        TAIL -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        MINIMAL -> if (out) Theme.ACCENT_SOFT else Theme.SURF2
+        EDITORIAL -> if (out) Theme.INK else Theme.SURF
+        PILL -> if (out) Theme.ACCENT else Theme.SURF
+        NEON -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+    }
+
+    fun line(out: Boolean): Int = when (this) {
+        STICKER -> if (out) Theme.OUT_LINE else Theme.IN_LINE
+        ROUND -> if (out) Theme.ACCENT else Theme.LINE_SOFT
+        TAIL -> if (out) Theme.ACCENT else Theme.LINE
+        MINIMAL -> Color.TRANSPARENT
+        EDITORIAL -> Theme.INK
+        PILL -> if (out) Theme.ACCENT else Theme.LINE
+        NEON -> Theme.ACCENT
+    }
+
+    fun textColor(out: Boolean): Int = when (this) {
+        STICKER -> if (out) Theme.ON_POP else Theme.INK
+        ROUND -> if (out) Theme.ON_ACCENT else Theme.INK
+        TAIL -> Theme.INK
+        MINIMAL -> Theme.INK
+        EDITORIAL -> if (out) Theme.BG else Theme.INK
+        PILL -> if (out) Theme.ON_ACCENT else Theme.INK
+        NEON -> if (out) Theme.ACCENT else Theme.INK
+    }
+
+    fun hasTail(): Boolean = this == TAIL
+}
+
+/** 四套完整界面风格：调色、圆角、投影、字体、导航、头像形状和默认气泡都会变。 */
+enum class Skin(
+    val key: String,
+    val label: String,
+    val tagline: String,
+    val defaultBubble: BubbleStyle
+) {
+    PAPER("paper", "纸白", "硬边贴纸 · 荧光绿", BubbleStyle.STICKER),
+    MINT("mint", "青瓷", "柔边圆角 · 青绿", BubbleStyle.ROUND),
+    SUNSET("sunset", "落日", "大圆角 · 珊瑚橙", BubbleStyle.PILL),
+    INK("ink", "墨刊", "直角报刊 · 衬线字", BubbleStyle.EDITORIAL);
+
+    companion object {
+        fun of(key: String?): Skin {
+            val k = key?.trim().orEmpty()
+            values().forEach { if (it.key == k) return it }
+            return PAPER
+        }
+    }
+}
+
+/**
+ * ui4 视觉规范。四套皮肤共用同一套自绘控件，但通过调色板、圆角倍率、投影、
+ * 字体、头像形状、导航样式和默认气泡产生真正的界面差异。
  */
 object Theme {
-    @JvmField
-    var dark: Boolean = false
+    @JvmField var dark: Boolean = false
+    @JvmField var skin: Skin = Skin.PAPER
 
     /** 画布 / 面板 / 次级面板 */
     @JvmField var BG: Int = 0
+    @JvmField var BG2: Int = 0
     @JvmField var SURF: Int = 0
     @JvmField var SURF2: Int = 0
 
@@ -36,7 +154,7 @@ object Theme {
     @JvmField var ACCENT_SOFT: Int = 0
     @JvmField var ON_ACCENT: Int = 0
 
-    /** 荧光副色，只给「自己的消息」和强调小块 */
+    /** 荧光副色，只给“自己的消息”和强调小块 */
     @JvmField var POP: Int = 0
     @JvmField var ON_POP: Int = 0
 
@@ -50,9 +168,32 @@ object Theme {
     @JvmField var IN_BG: Int = 0
     @JvmField var IN_LINE: Int = 0
 
-    @JvmField val BLACK: Typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
-    @JvmField val BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    /** 投影颜色 */
+    @JvmField var SHADOW: Int = 0
+
+    /** 四套皮肤的形态参数 */
+    @JvmField var radiusScale: Float = 1f
+    @JvmField var shadowScale: Float = 1f
+    @JvmField var borderScale: Float = 1f
+    @JvmField var avatarRound: Float = 0.28f
+    @JvmField var markRadius: Float = 0.28f
+    @JvmField var tabStyle: Int = 0
+    @JvmField var headerAvatarDp: Float = 36f
+    @JvmField var headerTitleSp: Float = 16f
+    @JvmField var pagePaddingDp: Float = 18f
+
+    @JvmField var bodyFace: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    @JvmField var titleFace: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    @JvmField var displayFace: Typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
+    @JvmField var labelFace: Typeface = Typeface.MONOSPACE
+    @JvmField var monoFace: Typeface = Typeface.MONOSPACE
+
+    @JvmField var BLACK: Typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
+    @JvmField var BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     @JvmField val MONO: Typeface = Typeface.MONOSPACE
+
+    private const val PREFS = "weavechat"
+    private const val KEY_SKIN = "ui_skin"
 
     init {
         refresh()
@@ -60,60 +201,216 @@ object Theme {
 
     @JvmStatic
     fun refresh() {
-        if (dark) {
-            BG = 0xFF0A0B0E.toInt()
-            SURF = 0xFF15171C.toInt()
-            SURF2 = 0xFF1E2128.toInt()
-            LINE = 0xFFE9EBF0.toInt()
-            LINE_SOFT = 0xFF2C3038.toInt()
-            INK = 0xFFF3F4F7.toInt()
-            SUB = 0xFF9AA1AE.toInt()
-            ACCENT = 0xFF6C86FF.toInt()
-            ACCENT_SOFT = 0xFF202A4D.toInt()
-            ON_ACCENT = 0xFF08090C.toInt()
-            POP = 0xFFD8F24E.toInt()
-            ON_POP = 0xFF0B0C0F.toInt()
-            DANGER = 0xFFFF7A66.toInt()
-            DANGER_SOFT = 0xFF3A1B16.toInt()
-            OUT_BG = 0xFFD8F24E.toInt()
-            OUT_LINE = 0xFF0B0C0F.toInt()
-            IN_BG = 0xFF15171C.toInt()
-            IN_LINE = 0xFFE9EBF0.toInt()
-        } else {
-            BG = 0xFFE9ECF1.toInt()
-            SURF = 0xFFFFFFFF.toInt()
-            SURF2 = 0xFFDDE2E9.toInt()
-            LINE = 0xFF101319.toInt()
-            LINE_SOFT = 0xFFC9D0DA.toInt()
-            INK = 0xFF0D1015.toInt()
-            SUB = 0xFF5B6472.toInt()
-            ACCENT = 0xFF2F52FF.toInt()
-            ACCENT_SOFT = 0xFFDCE2FF.toInt()
-            ON_ACCENT = 0xFFFFFFFF.toInt()
-            POP = 0xFFD9F25A.toInt()
-            ON_POP = 0xFF0B0C0F.toInt()
-            DANGER = 0xFFD93A20.toInt()
-            DANGER_SOFT = 0xFFFBE2DD.toInt()
-            OUT_BG = 0xFFD9F25A.toInt()
-            OUT_LINE = 0xFF0D1015.toInt()
-            IN_BG = 0xFFFFFFFF.toInt()
-            IN_LINE = 0xFF0D1015.toInt()
+        when (skin) {
+            Skin.PAPER -> if (dark) paperDark() else paperLight()
+            Skin.MINT -> if (dark) mintDark() else mintLight()
+            Skin.SUNSET -> if (dark) sunsetDark() else sunsetLight()
+            Skin.INK -> if (dark) inkDark() else inkLight()
         }
+        when (skin) {
+            Skin.PAPER -> {
+                radiusScale = 1f; shadowScale = 1f; borderScale = 1f
+                avatarRound = 0.28f; markRadius = 0.28f; tabStyle = 0
+                headerAvatarDp = 36f; headerTitleSp = 16f; pagePaddingDp = 18f
+                bodyFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                titleFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                displayFace = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                labelFace = Typeface.MONOSPACE
+                monoFace = Typeface.MONOSPACE
+                BLACK = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            Skin.MINT -> {
+                radiusScale = 1.5f; shadowScale = 0.42f; borderScale = 0.82f
+                avatarRound = 0.36f; markRadius = 0.36f; tabStyle = 1
+                headerAvatarDp = 38f; headerTitleSp = 17f; pagePaddingDp = 18f
+                bodyFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                titleFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                displayFace = Typeface.create("serif", Typeface.NORMAL)
+                labelFace = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                monoFace = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                BLACK = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            Skin.SUNSET -> {
+                radiusScale = 2.3f; shadowScale = 0.22f; borderScale = 0.95f
+                avatarRound = 0.5f; markRadius = 0.5f; tabStyle = 2
+                headerAvatarDp = 40f; headerTitleSp = 17f; pagePaddingDp = 16f
+                bodyFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                titleFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                displayFace = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                labelFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                monoFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                BLACK = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            Skin.INK -> {
+                radiusScale = 0.18f; shadowScale = 1.25f; borderScale = 1.35f
+                avatarRound = 0.04f; markRadius = 0.06f; tabStyle = 3
+                headerAvatarDp = 34f; headerTitleSp = 18f; pagePaddingDp = 20f
+                bodyFace = Typeface.create("serif", Typeface.NORMAL)
+                titleFace = Typeface.create("serif", Typeface.BOLD)
+                displayFace = Typeface.create("serif", Typeface.BOLD)
+                labelFace = Typeface.MONOSPACE
+                monoFace = Typeface.MONOSPACE
+                BLACK = Typeface.create("serif", Typeface.BOLD)
+                BOLD = Typeface.create("serif", Typeface.BOLD)
+            }
+        }
+    }
+
+    private fun paperLight() {
+        BG = 0xFFE9ECF1.toInt(); BG2 = 0xFFE9ECF1.toInt()
+        SURF = 0xFFFFFFFF.toInt(); SURF2 = 0xFFDDE2E9.toInt()
+        LINE = 0xFF101319.toInt(); LINE_SOFT = 0xFFC9D0DA.toInt()
+        INK = 0xFF0D1015.toInt(); SUB = 0xFF5B6472.toInt()
+        ACCENT = 0xFF2F52FF.toInt(); ACCENT_SOFT = 0xFFDCE2FF.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFFD9F25A.toInt(); ON_POP = 0xFF0B0C0F.toInt()
+        DANGER = 0xFFD93A20.toInt(); DANGER_SOFT = 0xFFFBE2DD.toInt()
+        OUT_BG = 0xFFD9F25A.toInt(); OUT_LINE = 0xFF0D1015.toInt()
+        IN_BG = 0xFFFFFFFF.toInt(); IN_LINE = 0xFF0D1015.toInt()
+        SHADOW = 0xFF101319.toInt()
+    }
+
+    private fun paperDark() {
+        BG = 0xFF0A0B0E.toInt(); BG2 = 0xFF0A0B0E.toInt()
+        SURF = 0xFF15171C.toInt(); SURF2 = 0xFF1E2128.toInt()
+        LINE = 0xFFE9EBF0.toInt(); LINE_SOFT = 0xFF2C3038.toInt()
+        INK = 0xFFF3F4F7.toInt(); SUB = 0xFF9AA1AE.toInt()
+        ACCENT = 0xFF6C86FF.toInt(); ACCENT_SOFT = 0xFF202A4D.toInt(); ON_ACCENT = 0xFF08090C.toInt()
+        POP = 0xFFD8F24E.toInt(); ON_POP = 0xFF0B0C0F.toInt()
+        DANGER = 0xFFFF7A66.toInt(); DANGER_SOFT = 0xFF3A1B16.toInt()
+        OUT_BG = 0xFFD8F24E.toInt(); OUT_LINE = 0xFF0B0C0F.toInt()
+        IN_BG = 0xFF15171C.toInt(); IN_LINE = 0xFFE9EBF0.toInt()
+        SHADOW = 0xFFE9EBF0.toInt()
+    }
+
+    private fun mintLight() {
+        BG = 0xFFE7F0EA.toInt(); BG2 = 0xFFD9EADF.toInt()
+        SURF = 0xFFFBFFFC.toInt(); SURF2 = 0xFFD4E5DB.toInt()
+        LINE = 0xFF123B2C.toInt(); LINE_SOFT = 0xFFBFD6CA.toInt()
+        INK = 0xFF10281F.toInt(); SUB = 0xFF4F6E60.toInt()
+        ACCENT = 0xFF0E8F6B.toInt(); ACCENT_SOFT = 0xFFD2F0E3.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFFBFE86A.toInt(); ON_POP = 0xFF10281F.toInt()
+        DANGER = 0xFFB3372A.toInt(); DANGER_SOFT = 0xFFF5DED8.toInt()
+        OUT_BG = 0xFFBFE86A.toInt(); OUT_LINE = 0xFF123B2C.toInt()
+        IN_BG = 0xFFFBFFFC.toInt(); IN_LINE = 0xFFC3D9CE.toInt()
+        SHADOW = 0xFF2C5A48.toInt()
+    }
+
+    private fun mintDark() {
+        BG = 0xFF08120E.toInt(); BG2 = 0xFF0B1A13.toInt()
+        SURF = 0xFF0D1B15.toInt(); SURF2 = 0xFF14271E.toInt()
+        LINE = 0xFFD7E9DF.toInt(); LINE_SOFT = 0xFF24372D.toInt()
+        INK = 0xFFEAF4EE.toInt(); SUB = 0xFF94AFA1.toInt()
+        ACCENT = 0xFF4AD3A4.toInt(); ACCENT_SOFT = 0xFF113B2C.toInt(); ON_ACCENT = 0xFF06100B.toInt()
+        POP = 0xFFD6F26B.toInt(); ON_POP = 0xFF06100B.toInt()
+        DANGER = 0xFFFF7A66.toInt(); DANGER_SOFT = 0xFF3A1B16.toInt()
+        OUT_BG = 0xFFD6F26B.toInt(); OUT_LINE = 0xFF06100B.toInt()
+        IN_BG = 0xFF0D1B15.toInt(); IN_LINE = 0xFFD7E9DF.toInt()
+        SHADOW = 0xFFB7E4D0.toInt()
+    }
+
+    private fun sunsetLight() {
+        BG = 0xFFF6EAE1.toInt(); BG2 = 0xFFF9DFD0.toInt()
+        SURF = 0xFFFFFAF6.toInt(); SURF2 = 0xFFEED8CB.toInt()
+        LINE = 0xFF3D2118.toInt(); LINE_SOFT = 0xFFDCC1B2.toInt()
+        INK = 0xFF2C1710.toInt(); SUB = 0xFF7A584A.toInt()
+        ACCENT = 0xFFDB4F2A.toInt(); ACCENT_SOFT = 0xFFFFD9C9.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFFFFC24B.toInt(); ON_POP = 0xFF2B130B.toInt()
+        DANGER = 0xFFB3261E.toInt(); DANGER_SOFT = 0xFFF6DAD5.toInt()
+        OUT_BG = 0xFFFFC24B.toInt(); OUT_LINE = 0xFF3D2118.toInt()
+        IN_BG = 0xFFFFFAF6.toInt(); IN_LINE = 0xFFDCC1B2.toInt()
+        SHADOW = 0xFF4A2418.toInt()
+    }
+
+    private fun sunsetDark() {
+        BG = 0xFF1A0F0A.toInt(); BG2 = 0xFF24140C.toInt()
+        SURF = 0xFF26160F.toInt(); SURF2 = 0xFF332016.toInt()
+        LINE = 0xFFFFD9C9.toInt(); LINE_SOFT = 0xFF4A2D20.toInt()
+        INK = 0xFFFFEEE4.toInt(); SUB = 0xFFC49A85.toInt()
+        ACCENT = 0xFFFF8157.toInt(); ACCENT_SOFT = 0xFF442318.toInt(); ON_ACCENT = 0xFF1A0F0A.toInt()
+        POP = 0xFFFFC24B.toInt(); ON_POP = 0xFF2B130B.toInt()
+        DANGER = 0xFFFF7A66.toInt(); DANGER_SOFT = 0xFF3A1B16.toInt()
+        OUT_BG = 0xFFFFC24B.toInt(); OUT_LINE = 0xFF1A0F0A.toInt()
+        IN_BG = 0xFF26160F.toInt(); IN_LINE = 0xFFFFD9C9.toInt()
+        SHADOW = 0xFF7A4030.toInt()
+    }
+
+    private fun inkLight() {
+        BG = 0xFFF1EEE6.toInt(); BG2 = 0xFFE9E4D8.toInt()
+        SURF = 0xFFFFFDF6.toInt(); SURF2 = 0xFFE5E0D4.toInt()
+        LINE = 0xFF121212.toInt(); LINE_SOFT = 0xFFC9C2B4.toInt()
+        INK = 0xFF101010.toInt(); SUB = 0xFF676157.toInt()
+        ACCENT = 0xFFB83A2A.toInt(); ACCENT_SOFT = 0xFFF1D8D2.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFF121212.toInt(); ON_POP = 0xFFF7F3E9.toInt()
+        DANGER = 0xFFB3261E.toInt(); DANGER_SOFT = 0xFFF3DDD8.toInt()
+        OUT_BG = 0xFF121212.toInt(); OUT_LINE = 0xFF121212.toInt()
+        IN_BG = 0xFFFFFDF6.toInt(); IN_LINE = 0xFF121212.toInt()
+        SHADOW = 0xFF121212.toInt()
+    }
+
+    private fun inkDark() {
+        BG = 0xFF0A0A0A.toInt(); BG2 = 0xFF121212.toInt()
+        SURF = 0xFF151515.toInt(); SURF2 = 0xFF202020.toInt()
+        LINE = 0xFFF2EEE3.toInt(); LINE_SOFT = 0xFF33302A.toInt()
+        INK = 0xFFF5F1E8.toInt(); SUB = 0xFFA8A196.toInt()
+        ACCENT = 0xFFE26A56.toInt(); ACCENT_SOFT = 0xFF3A1E19.toInt(); ON_ACCENT = 0xFF0A0A0A.toInt()
+        POP = 0xFFF5F1E8.toInt(); ON_POP = 0xFF0A0A0A.toInt()
+        DANGER = 0xFFFF7A66.toInt(); DANGER_SOFT = 0xFF3A1B16.toInt()
+        OUT_BG = 0xFFF5F1E8.toInt(); OUT_LINE = 0xFF0A0A0A.toInt()
+        IN_BG = 0xFF151515.toInt(); IN_LINE = 0xFF33302A.toInt()
+        SHADOW = 0xFFF5F1E8.toInt()
     }
 
     @JvmStatic
     fun load(c: Context) {
-        dark = "dark" == c.getSharedPreferences("weavechat", Context.MODE_PRIVATE)
-            .getString("theme", "light")
+        val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        dark = "dark" == sp.getString("theme", "light")
+        skin = Skin.of(sp.getString(KEY_SKIN, Skin.PAPER.key))
         refresh()
     }
 
     @JvmStatic
     fun save(c: Context, isDark: Boolean) {
         dark = isDark
-        c.getSharedPreferences("weavechat", Context.MODE_PRIVATE).edit()
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("theme", if (isDark) "dark" else "light").apply()
         refresh()
+    }
+
+    @JvmStatic
+    fun saveSkin(c: Context, s: Skin) {
+        skin = s
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SKIN, s.key).apply()
+        refresh()
+    }
+
+    /** 用某套皮肤实际构建视图，构建完恢复当前皮肤；预览里看到的就是真实控件。 */
+    inline fun <T> withSkin(s: Skin, block: () -> T): T {
+        val oldSkin = skin
+        val oldDark = dark
+        skin = s
+        refresh()
+        return try {
+            block()
+        } finally {
+            skin = oldSkin
+            dark = oldDark
+            refresh()
+        }
+    }
+
+    @JvmStatic
+    fun defaultBubble(): BubbleStyle = skin.defaultBubble
+
+    @JvmStatic
+    fun bubbleFor(key: String?): BubbleStyle {
+        val k = key?.trim().orEmpty()
+        if (k.isEmpty()) return defaultBubble()
+        for (b in BubbleStyle.values()) if (b.key == k) return b
+        return defaultBubble()
     }
 
     @JvmStatic
@@ -130,7 +427,7 @@ object Theme {
     fun round(color: Int, c: Context, radiusDp: Float): GradientDrawable {
         val d = GradientDrawable()
         d.setColor(color)
-        d.cornerRadius = dp(c, radiusDp).toFloat()
+        d.cornerRadius = dp(c, radiusDp * radiusScale).toFloat()
         return d
     }
 
@@ -138,26 +435,33 @@ object Theme {
     @JvmStatic
     fun stroke(fill: Int, c: Context, radiusDp: Float, line: Int, widthDp: Float): GradientDrawable {
         val d = round(fill, c, radiusDp)
-        d.setStroke(maxOf(1, dp(c, widthDp)), line)
+        d.setStroke(maxOf(1, dp(c, widthDp * borderScale)), line)
         return d
     }
 
-    /** 贴纸面板：底色 + 墨线 + 右下实心投影 */
+    /** 面板：底色 + 边框 + 投影；四套皮肤的圆角/边框/投影倍率在这里统一生效 */
     @JvmStatic
     fun panel(c: Context, fill: Int, line: Int, radiusDp: Float, strokeDp: Float, offsetDp: Float): Drawable {
-        return HardBg(c, fill, line, radiusDp, strokeDp, offsetDp)
+        return HardBg(
+            c, fill, line,
+            radiusDp * radiusScale,
+            strokeDp * borderScale,
+            offsetDp * shadowScale,
+            SHADOW
+        )
     }
 
-    /** 页面底色 */
+    /** 页面底色：四套皮肤有各自的轻微渐变，不是简单换一张纯色 */
     @JvmStatic
-    fun canvas(): Drawable = ColorDrawable(BG)
+    fun canvas(): Drawable {
+        if (BG == BG2) return ColorDrawable(BG)
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(BG, BG2))
+    }
 
     /** 统一窗口外观：透明状态栏 + 深色图标 + 底色铺满 */
     @JvmStatic
     fun window(a: android.app.Activity) {
         val w = a.window
-        // 启动/返回时先用画布底色铺满，别露出系统默认黑底；同时关掉窗口动画，
-        // 返回不再“黑一下再出来”。
         w.setBackgroundDrawable(ColorDrawable(BG))
         w.setWindowAnimations(0)
         w.statusBarColor = Color.TRANSPARENT
@@ -186,7 +490,8 @@ object Theme {
         lineColor: Int,
         radiusDp: Float,
         strokeDp: Float,
-        offsetDp: Float
+        offsetDp: Float,
+        shadowColor: Int = Theme.SHADOW
     ) : Drawable() {
         private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -194,33 +499,38 @@ object Theme {
         private val r = RectF()
         private val radius: Float
         private val offset: Float
+        private val strokePx: Float
 
         init {
             radius = dp(c, radiusDp).toFloat()
             offset = dp(c, offsetDp).toFloat()
-            shadow.color = if (Theme.dark) 0xFFE9EBF0.toInt() else 0xFF101319.toInt()
+            strokePx = maxOf(1f, dp(c, strokeDp).toFloat())
+            shadow.color = shadowColor
             shadow.style = Paint.Style.FILL
             fill.color = fillColor
             fill.style = Paint.Style.FILL
             edge.color = lineColor
             edge.style = Paint.Style.STROKE
-            edge.strokeWidth = maxOf(1f, dp(c, strokeDp).toFloat())
+            edge.strokeWidth = strokePx
+            if (strokeDp <= 0.01f) edge.alpha = 0
         }
 
         override fun draw(canvas: Canvas) {
-            val pad = edge.strokeWidth / 2f
+            val pad = strokePx / 2f
             r.set(
                 pad,
                 pad,
                 bounds.width() - pad - offset,
                 bounds.height() - pad - offset
             )
-            canvas.drawRoundRect(
-                r.left + offset, r.top + offset, r.right + offset, r.bottom + offset,
-                radius, radius, shadow
-            )
+            if (offset > 0.3f && shadow.alpha > 0) {
+                canvas.drawRoundRect(
+                    r.left + offset, r.top + offset, r.right + offset, r.bottom + offset,
+                    radius, radius, shadow
+                )
+            }
             canvas.drawRoundRect(r, radius, radius, fill)
-            canvas.drawRoundRect(r, radius, radius, edge)
+            if (edge.alpha > 0) canvas.drawRoundRect(r, radius, radius, edge)
         }
 
         override fun setAlpha(a: Int) {

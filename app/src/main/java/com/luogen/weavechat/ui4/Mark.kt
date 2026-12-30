@@ -13,6 +13,9 @@ class Mark(c: Context) : View(c) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private val accent = Theme.ACCENT
+    private val onAccent = Theme.ON_ACCENT
+    private val radiusFactor = Theme.markRadius
 
     init {
         line.style = Paint.Style.STROKE
@@ -23,11 +26,11 @@ class Mark(c: Context) : View(c) {
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val r = w * 0.28f
-        fill.color = Theme.ACCENT
+        val r = w * radiusFactor
+        fill.color = accent
         c.drawRoundRect(RectF(0f, 0f, w, h), r, r, fill)
 
-        line.color = Theme.ON_ACCENT
+        line.color = onAccent
         line.strokeWidth = maxOf(2f, w * 0.055f)
         val pad = w * 0.24f
         val step = (w - pad * 2) / 3f

@@ -128,7 +128,7 @@ class Sheet private constructor(private val act: Activity) {
 
     fun title(t: String): Sheet {
         val v = Ui.text(act, t, 20f, Theme.INK)
-        v.typeface = Theme.BLACK
+        v.typeface = Theme.titleFace
         v.letterSpacing = -0.02f
         v.setPadding(Ui.dp(act, 18f), Ui.dp(act, 4f), Ui.dp(act, 18f), Ui.dp(act, 12f))
         body.addView(v)

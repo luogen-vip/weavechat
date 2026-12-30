@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WeaveChat" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#E9ECF1</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <!-- API 29+ 才支持强制深色；关掉，避免系统把自绘界面二次反色 -->
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:colorAccent">#2F52FF</item>
+    </style>
+</resources>

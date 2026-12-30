@@ -69,10 +69,12 @@ class SignInActivity : Activity() {
 
         // 角落大号编号水印
         val wm = TextView(this)
-        wm.text = "01"
+        wm.text = when (Theme.skin) {
+            Skin.PAPER -> "01"; Skin.MINT -> "02"; Skin.SUNSET -> "03"; Skin.INK -> "04"
+        }
         wm.setTextSize(132f)
-        wm.typeface = Theme.BLACK
-        wm.setTextColor(Theme.alpha(Theme.INK, 0.05f))
+        wm.typeface = Theme.displayFace
+        wm.setTextColor(Theme.alpha(Theme.INK, if (Theme.skin == Skin.INK) 0.075f else 0.05f))
         wm.includeFontPadding = false
         val wlp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -95,7 +97,10 @@ class SignInActivity : Activity() {
         )
 
         val page = Ui.col(this)
-        page.setPadding(Ui.dp(this, 24f), Ui.dp(this, 14f), Ui.dp(this, 24f), Ui.dp(this, 32f))
+        page.setPadding(
+            Ui.dp(this, maxOf(20f, Theme.pagePaddingDp + 2f)), Ui.dp(this, 14f),
+            Ui.dp(this, maxOf(20f, Theme.pagePaddingDp + 2f)), Ui.dp(this, 32f)
+        )
         sc.addView(
             page,
             FrameLayout.LayoutParams(
@@ -107,11 +112,21 @@ class SignInActivity : Activity() {
         // 品牌
         val brand = Ui.row(this)
         val mk = Mark(this)
-        brand.addView(mk, LinearLayout.LayoutParams(Ui.dp(this, 42f), Ui.dp(this, 42f)))
+        val mklp = LinearLayout.LayoutParams(
+            Ui.dp(this, if (Theme.skin == Skin.SUNSET) 50f else if (Theme.skin == Skin.MINT) 46f else 42f),
+            Ui.dp(this, if (Theme.skin == Skin.SUNSET) 50f else if (Theme.skin == Skin.MINT) 46f else 42f)
+        )
+        brand.addView(mk, mklp)
         val bt = Ui.col(this)
         val blp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         blp.leftMargin = Ui.dp(this, 12f)
         brand.addView(bt, blp)
+        if (Theme.skin == Skin.SUNSET) {
+            brand.gravity = Gravity.CENTER
+            blp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+            blp.weight = 0f
+            bt.gravity = Gravity.CENTER_HORIZONTAL
+        }
         val wordmark = Ui.title(this, "织语", 20f, Theme.INK)
         wordmark.typeface = Theme.BLACK
         wordmark.letterSpacing = 0.12f
@@ -121,15 +136,34 @@ class SignInActivity : Activity() {
         tag.setPadding(0, Ui.dp(this, 4f), 0, 0)
         bt.addView(tag)
         page.addView(brand)
+        if (Theme.skin == Skin.INK) {
+            page.addView(Ui.spacer(this, 10f))
+            val rule = View(this)
+            rule.setBackgroundColor(Theme.INK)
+            page.addView(rule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3f)))
+        }
 
-        page.addView(Ui.spacer(this, 30f))
+        page.addView(Ui.spacer(this, if (Theme.skin == Skin.SUNSET) 24f else 30f))
 
         val kicker = Ui.row(this)
         kicker.gravity = Gravity.CENTER_VERTICAL
-        val k = Ui.mono(this, "01", 10f, Theme.BG)
+        val kText = when (Theme.skin) {
+            Skin.PAPER -> Theme.BG
+            Skin.MINT -> Theme.ACCENT
+            Skin.SUNSET -> Theme.ON_ACCENT
+            Skin.INK -> Theme.INK
+        }
+        val k = Ui.mono(this, when (Theme.skin) {
+            Skin.PAPER -> "01"; Skin.MINT -> "02"; Skin.SUNSET -> "03"; Skin.INK -> "04"
+        }, 10f, kText)
         k.typeface = Theme.BLACK
         k.gravity = Gravity.CENTER
-        k.background = Theme.panel(this, Theme.INK, Theme.INK, 5f, 1.2f, 0f)
+        k.background = when (Theme.skin) {
+            Skin.MINT -> Theme.panel(this, Theme.ACCENT_SOFT, Theme.ACCENT, 5f, 1.2f, 0f)
+            Skin.SUNSET -> Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 5f, 1.2f, 0f)
+            Skin.INK -> Theme.panel(this, Theme.SURF2, Theme.INK, 0f, 1.4f, 0f)
+            else -> Theme.panel(this, Theme.INK, Theme.INK, 5f, 1.2f, 0f)
+        }
         k.setPadding(Ui.dp(this, 6f), Ui.dp(this, 2f), Ui.dp(this, 6f), Ui.dp(this, 3f))
         kicker.addView(k)
         val kt = Ui.mono(this, "连接账号", 10f, Theme.SUB)
@@ -140,15 +174,18 @@ class SignInActivity : Activity() {
         )
         klp.leftMargin = Ui.dp(this, 8f)
         kicker.addView(kt, klp)
+        if (Theme.skin == Skin.SUNSET) kicker.gravity = Gravity.CENTER
         page.addView(kicker)
         page.addView(Ui.spacer(this, 10f))
 
         val h = Ui.display(this, "登录")
         h.setTextSize(36f)
+        if (Theme.skin == Skin.SUNSET) h.gravity = Gravity.CENTER
         page.addView(h)
         val sub = Ui.text(this, "一个客户端，两种开放协议。账号仍然留在你自己的服务器上。", 13f, Theme.SUB)
         sub.setLineSpacing(Ui.dp(this, 3f).toFloat(), 1f)
         sub.setPadding(0, Ui.dp(this, 8f), 0, 0)
+        if (Theme.skin == Skin.SUNSET) sub.gravity = Gravity.CENTER
         page.addView(sub)
 
         page.addView(Ui.spacer(this, 24f))
