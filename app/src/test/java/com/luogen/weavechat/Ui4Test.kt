@@ -9,6 +9,8 @@ import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -614,6 +616,80 @@ class Ui4Test {
         val m = fill("m.text", JSONObject().put("body", "收到").put("m.relates_to", rel), "罗根")
         assertEquals("收到", m.body)
         assertEquals("\$x", m.replyTo)
+    }
+
+    @Test
+    fun loadingOlderMessagesKeepsVisibleMessageInPlace() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val core = Core.get(ApplicationProvider.getApplicationContext())
+        val peer = h.session!!.peerId
+        val now = System.currentTimeMillis()
+        // 先在数据库里放足够多的消息，保证首屏只显示最近 80 条。
+        for (i in 0 until 120) {
+            add(core, a.id, peer, "@ming:matrix.org", "小明", "历史消息 $i", now - 100_000L - i * 1000L, false)
+        }
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", a.id)
+        i.putExtra("peer", peer)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val act = c.get()
+        idle()
+        val list = findRecycler(act.window.decorView as ViewGroup) ?: error("没有找到消息列表")
+        val lm = list.layoutManager as LinearLayoutManager
+        list.scrollToPosition(10)
+        idle()
+        val before = lm.findFirstVisibleItemPosition()
+        assertTrue("列表没有完成布局", before >= 0)
+        val beforeKey = (list.adapter as RecyclerView.Adapter<*>).itemCount
+
+        // 模拟服务器补回 20 条更早的消息，再按真实 reload 路径刷新。
+        for (i in 0 until 20) {
+            add(core, a.id, peer, "@anna:matrix.org", "Anna", "更早 $i", now - 1_000_000L - i * 1000L, false)
+        }
+        val f = ThreadActivity::class.java.getDeclaredField("localLimit")
+        f.isAccessible = true
+        f.setInt(act, 200)
+        val m = ThreadActivity::class.java.getDeclaredMethod("reload", Boolean::class.javaPrimitiveType)
+        m.isAccessible = true
+        m.invoke(act, false)
+        idle()
+        val after = lm.findFirstVisibleItemPosition()
+        assertTrue("加载更早消息后列表回到了顶部：before=$before after=$after", after >= before + 10)
+        assertTrue(
+            "更早的消息没有全部进入列表",
+            (list.adapter as RecyclerView.Adapter<*>).itemCount >= beforeKey + 20
+        )
+        c.pause().stop().destroy()
+    }
+
+    private fun findRecycler(v: ViewGroup): RecyclerView? {
+        for (i in 0 until v.childCount) {
+            val c = v.getChildAt(i)
+            if (c is RecyclerView) return c
+            if (c is ViewGroup) {
+                val r = findRecycler(c)
+                if (r != null) return r
+            }
+        }
+        return null
+    }
+
+    @Test
+    fun accountStoreReturnsCachedDecryptedAccounts() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val store = AccountStore(ApplicationProvider.getApplicationContext())
+        val first = store.get(a.id)
+        val second = store.get(a.id)
+        assertNotNull(first)
+        assertTrue("账号每次读取都重新解密，点击会越来越慢", first === second)
+        first!!.displayName = "改过的名字"
+        store.save(first)
+        assertEquals("改过的名字", store.get(a.id)?.displayName)
     }
 
     @Test

@@ -9,26 +9,45 @@ class AccountStore(ctx: Context) {
     private val sp: SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    fun accounts(): MutableList<Account> = synchronized(LOCK) {
+    /**
+     * 解密后的账号只读一次、常驻内存。
+     *
+     * 以前每次 accounts() 都要把所有账号的 token / 密码 / 刷新凭证 / 加密口令逐个送进系统密钥库解密。
+     * 打开收件箱、进入会话、切回前台、每条新消息都会触发，主线程上的解密还要和同步线程的加密排队，
+     * 表现就是“点一下要等一两秒，甚至黑一下”。
+     */
+    private var cache: MutableList<Account>? = null
+
+    private fun loadLocked(): MutableList<Account> {
+        cache?.let { return it }
         val list = ArrayList<Account>()
         val raw = sp.getString(K_ACCOUNTS, "[]")
         try {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
-                list.add(Account.fromJson(arr.getJSONObject(i)))
+                // 一条账号数据坏了，不能把其余账号一起丢掉。
+                try {
+                    val a = Account.fromJson(arr.getJSONObject(i))
+                    if (a.id.isNotEmpty()) list.add(a)
+                } catch (_: Exception) {
+                }
             }
         } catch (_: Exception) {
         }
-        list
+        cache = list
+        return list
     }
 
-    fun get(id: String): Account? {
-        for (a in accounts()) if (a.id == id) return a
-        return null
+    fun accounts(): MutableList<Account> = synchronized(LOCK) {
+        ArrayList(loadLocked())
+    }
+
+    fun get(id: String): Account? = synchronized(LOCK) {
+        loadLocked().firstOrNull { it.id == id }
     }
 
     fun save(acc: Account) = synchronized(LOCK) {
-        val list = accounts()
+        val list = loadLocked()
         var replaced = false
         for (i in list.indices) {
             val old = list[i]
@@ -51,7 +70,7 @@ class AccountStore(ctx: Context) {
     }
 
     fun remove(id: String) = synchronized(LOCK) {
-        val list = accounts()
+        val list = loadLocked()
         list.removeAll { it.id == id }
         write(list)
         if (id == currentId()) setCurrent(if (list.isEmpty()) "" else list[0].id)

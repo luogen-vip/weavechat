@@ -30,6 +30,8 @@ class ImageCache private constructor(ctx: Context) {
     private val pool = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
     private val pending = ConcurrentHashMap<String, MutableList<Cb>>()
+    /** 最近解码失败的地址：失败不要每次滑动都重新下载，否则列表会被拖卡。 */
+    private val failed = ConcurrentHashMap<String, Long>()
 
     init {
         val max = (Runtime.getRuntime().maxMemory() / 8).toInt()
@@ -50,6 +52,11 @@ class ImageCache private constructor(ctx: Context) {
             cb.onBitmap(hit)
             return
         }
+        val fAt = failed[url]
+        if (fAt != null && System.currentTimeMillis() - fAt < 30_000L) {
+            cb.onBitmap(null)
+            return
+        }
         val existing = pending[url]
         if (existing != null) {
             existing.add(cb)
@@ -65,7 +72,12 @@ class ImageCache private constructor(ctx: Context) {
                 // OutOfMemoryError 不是 Exception；不接住会让整个图片线程池直接挂掉。
             }
             val result = bmp
-            if (result != null) cache.put(url, result)
+            if (result != null) {
+                cache.put(url, result)
+                failed.remove(url)
+            } else {
+                failed[url] = System.currentTimeMillis()
+            }
             main.post {
                 val waiters = pending.remove(url)
                 if (waiters != null) for (c in waiters) c.onBitmap(result)
@@ -75,28 +87,26 @@ class ImageCache private constructor(ctx: Context) {
 
     @Throws(Exception::class)
     private fun decode(accountId: String, url: String): Bitmap? {
+        // 只打开一次、只读一次：以前先读一遍算尺寸，再打开读一遍解码，网络图片要下两次。
+        val bytes = open(accountId, url)?.use { it.readBytes() } ?: return null
+        if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options()
         bounds.inJustDecodeBounds = true
-        open(accountId, url)?.use { input ->
-            BitmapFactory.decodeStream(input, null, bounds)
-        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        // 先算采样率再解码，别把整张原图读进内存再缩——大图会直接 OOM。
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_EDGE) sample *= 2
         val o = BitmapFactory.Options()
         o.inSampleSize = sample
         o.inPreferredConfig = Bitmap.Config.ARGB_8888
-        var bmp = open(accountId, url)?.use { input ->
-            BitmapFactory.decodeStream(input, null, o)
-        } ?: return null
-        if (maxOf(bmp.width, bmp.height) > 2048) {
-            val scale = 2048f / maxOf(bmp.width, bmp.height)
+        var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o) ?: return null
+        val edge = maxOf(bmp.width, bmp.height)
+        if (edge > MAX_EDGE) {
+            val scale = MAX_EDGE.toFloat() / edge
             val small = Bitmap.createScaledBitmap(
                 bmp,
-                Math.round(bmp.width * scale),
-                Math.round(bmp.height * scale),
+                maxOf(1, Math.round(bmp.width * scale)),
+                maxOf(1, Math.round(bmp.height * scale)),
                 true
             )
             if (small !== bmp) bmp.recycle()
@@ -114,6 +124,9 @@ class ImageCache private constructor(ctx: Context) {
     }
 
     companion object {
+        /** 聊天/头像里能显示的最大边长；再大的图先缩小再解码，避免几十兆的位图把界面拖死。 */
+        private const val MAX_EDGE = 1280
+
         @Volatile
         private var instance: ImageCache? = null
 
@@ -126,6 +139,18 @@ class ImageCache private constructor(ctx: Context) {
                 instance = i
             }
             return i
+        }
+
+        private val croppedCache = LruCache<String, Bitmap>(128)
+
+        /** 会话列表头像裁剪结果按“地址+尺寸”缓存，不要每次刷新列表都重新裁一张。 */
+        @JvmStatic
+        fun cropped(key: String?, src: Bitmap, w: Int, radius: Float): Bitmap? {
+            val k = "$key|$w"
+            croppedCache.get(k)?.let { return it }
+            val out = centerCrop(src, w, w, radius) ?: return null
+            croppedCache.put(k, out)
+            return out
         }
 
         @JvmStatic

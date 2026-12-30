@@ -2,6 +2,7 @@ package com.luogen.weavechat.ui4
 
 import android.Manifest
 import android.app.Activity
+import android.os.MessageQueue
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -99,8 +100,17 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         val start = if (b != null) b.getInt("tab", 0) else intent.getIntExtra(EXTRA_TAB, 0)
         if (start != 0) switchTab(start)
         Perf.mark("收件箱创建", android.os.SystemClock.uptimeMillis() - t0)
-        // 首屏画完后再预建另外两页，等用户点页签时不用在主线程现建
-        root.postDelayed({ prebuildPanes() }, 1200)
+        // 等主线程彻底空闲（首屏画完、没有待处理的点击和消息刷新）再预建另外两页。
+        // 以前固定 1.2 秒后在主线程现建两页，正好撞上用户刚开始点的时候，表现为无故卡一下。
+        Looper.myQueue().addIdleHandler(object : MessageQueue.IdleHandler {
+            private var done = false
+            override fun queueIdle(): Boolean {
+                if (done || isFinishing) return false
+                done = true
+                prebuildPanes()
+                return false
+            }
+        })
     }
 
     private fun prebuildPanes() {
@@ -470,12 +480,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             if (!TextUtils.isEmpty(s.avatar)) {
                 val hit = ImageCache.get(this@InboxActivity).peek(s.avatar)
                 if (hit != null) {
-                    av.bitmap(ImageCache.centerCrop(hit, px, px, rad))
+                    av.bitmap(ImageCache.cropped(s.avatar, hit, px, rad))
                 } else {
                     av.bitmap(null)
                     ImageCache.get(this@InboxActivity).load(account.id, s.avatar) { bmp ->
                         if (bmp == null || key != av.tag) return@load
-                        av.bitmap(ImageCache.centerCrop(bmp, px, px, rad))
+                        av.bitmap(ImageCache.cropped(s.avatar, bmp, px, rad))
                     }
                 }
             } else {

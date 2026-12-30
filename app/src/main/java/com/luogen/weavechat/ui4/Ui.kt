@@ -46,6 +46,11 @@ object Ui {
     @JvmStatic
     fun dp(c: Context, v: Float): Int = Theme.dp(c, v)
 
+    /** 裸域名正则只编译一次；以前每显示一条消息都要重新编译。 */
+    private val BARE_DOMAIN: Pattern = Pattern.compile(
+        "(?i)(?<![\\w@])((?:[a-z0-9-]+\\.)+(?:com|org|net|io|cn|me|dev|app|xyz|co|tv|info|chat|social|moe|top|site|online|link)(?:/[^\\s，。；、）)]*)?)"
+    )
+
     /** 把任意 http/https/裸域名变成高亮链接，点击走内置 WebActivity，而不是跳出 App。 */
     @JvmStatic
     fun linkify(tv: TextView, ctx: Context) {
@@ -53,10 +58,7 @@ object Ui {
         if (cs !is Spannable) return
         val sp = cs
         // 先兜住不带 http:// 的裸域名；Android 自带 WEB_URLS 只认协议或 www.
-        val bare = Pattern.compile(
-            "(?i)(?<![\\w@])((?:[a-z0-9-]+\\.)+(?:com|org|net|io|cn|me|dev|app|xyz|co|tv|info|chat|social|moe|top|site|online|link)(?:/[^\\s，。；、）)]*)?)"
-        )
-        Linkify.addLinks(sp, bare, "https://")
+        Linkify.addLinks(sp, BARE_DOMAIN, "https://")
         Linkify.addLinks(sp, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
         val spans = sp.getSpans(0, sp.length, URLSpan::class.java)
         for (span in spans) {
@@ -69,19 +71,23 @@ object Ui {
             sp.removeSpan(span)
             sp.setSpan(object : ClickableSpan() {
                 override fun onClick(widget: View) {
+                    // 显示时去掉了句末标点，点击也必须用去掉标点后的地址。
+                    var u = url
+                    val punct = ".,;:!?)]}，。；：！？、"
+                    while (u.length > 1 && punct.indexOf(u.last()) >= 0) u = u.dropLast(1)
                     try {
-                        if (url.startsWith("mailto:", ignoreCase = true)) {
-                            val i = Intent(Intent.ACTION_SENDTO, Uri.parse(url))
+                        if (u.startsWith("mailto:", ignoreCase = true)) {
+                            val i = Intent(Intent.ACTION_SENDTO, Uri.parse(u))
                             ctx.startActivity(i)
                         } else {
                             val i = Intent(ctx, WebActivity::class.java)
-                            i.putExtra("url", url)
+                            i.putExtra("url", u)
                             ctx.startActivity(i)
                         }
                     } catch (_: Exception) {
                         try {
                             val i = Intent(ctx, WebActivity::class.java)
-                            i.putExtra("url", url)
+                            i.putExtra("url", u)
                             ctx.startActivity(i)
                         } catch (_: Exception) {
                         }

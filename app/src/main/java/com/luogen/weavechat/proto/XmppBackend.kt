@@ -1,6 +1,7 @@
 package com.luogen.weavechat.proto
 
 import android.content.Context
+import com.luogen.weavechat.App
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.Msg
@@ -149,6 +150,12 @@ class XmppBackend(
     }
 
     private fun connectLoop(gen: Int) {
+        // 等应用启动时在后台做的 Smack 初始化结束（最多 3 秒），不在主线程上等。
+        try {
+            App.smackReady.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            return
+        }
         var backoff = 1
         while (wantConnected && gen == generation) {
             var c: AbstractXMPPConnection? = null

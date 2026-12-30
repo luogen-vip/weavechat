@@ -80,6 +80,11 @@ class ThreadActivity : Activity(), Core.Listener {
     private var restoringDraft = false
     /** 上滑加载更早消息前列表有多少条，用来判断是否真的加载到了。 */
     private var historyRequestCount = 0
+    /** 已经确认没有更早的消息，不再因为停在顶部而反复请求。 */
+    private var historyDone = false
+    /** 每次刷新列表的代号：异步定位只认最后一次，避免旧回调把列表拉回去。 */
+    private var reloadGen = 0
+    private var historyStartedAt = 0L
     private var lastConnState = -1
     private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val refreshRunnable = Runnable {
@@ -318,19 +323,18 @@ class ThreadActivity : Activity(), Core.Listener {
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(r: RecyclerView, dx: Int, dy: Int) {
                 jump.visibility = if (atBottom()) View.GONE else View.VISIBLE
-                if (lm.findFirstVisibleItemPosition() <= 1 && adapter.itemCount > 6 && !loadingMore) {
+                // 只有用户真的在往上翻、而且还没到头时才加载更早的消息。
+                // 以前每次列表变化都会触发，停在顶部会反复请求，并把查询量一路加大。
+                if (dy < 0 && lm.findFirstVisibleItemPosition() <= 1 &&
+                    adapter.itemCount > 6 && !loadingMore && !historyDone
+                ) {
                     loadingMore = true
                     historyRequestCount = adapter.itemCount
-                    if (localLimit < 2000) localLimit = minOf(2000, localLimit + 80)
+                    if (localLimit < 2000) localLimit = minOf(2000, localLimit + 60)
+                    moreTip?.text = "正在加载更早的消息…"
                     moreTip?.visibility = View.VISIBLE
-                    backend.loadMoreHistory(session, 80)
-                    // 只做超时兜底；真正加载到了会在 reload() 里立刻收起提示。
-                    list.postDelayed({
-                        if (loadingMore) {
-                            loadingMore = false
-                            moreTip?.visibility = View.GONE
-                        }
-                    }, 8000)
+                    backend.loadMoreHistory(session, 60)
+                    startHistoryWatch()
                 }
             }
         })
@@ -610,6 +614,41 @@ class ThreadActivity : Activity(), Core.Listener {
         return lm.findLastVisibleItemPosition() >= adapter.itemCount - 1
     }
 
+    /** 加载提示至少在“真的拿到消息”或 25 秒无结果时才消失，不能先消失再让用户干等。 */
+    private val historyWatch = object : Runnable {
+        override fun run() {
+            if (!loadingMore || isFinishing) return
+            if (adapter.itemCount > historyRequestCount) {
+                finishHistoryLoad()
+                reload(false)
+                return
+            }
+            val waited = android.os.SystemClock.uptimeMillis() - historyStartedAt
+            if (waited >= 25_000L) {
+                finishHistoryLoad()
+                historyDone = true
+                moreTip?.text = "没有更早的消息了"
+                moreTip?.visibility = View.VISIBLE
+                list.postDelayed({ moreTip?.visibility = View.GONE }, 1500)
+                return
+            }
+            if (waited > 8000L) moreTip?.text = "还在加载更早的消息…"
+            list.postDelayed(this, 400L)
+        }
+    }
+
+    private fun startHistoryWatch() {
+        list.removeCallbacks(historyWatch)
+        historyStartedAt = android.os.SystemClock.uptimeMillis()
+        list.postDelayed(historyWatch, 300L)
+    }
+
+    private fun finishHistoryLoad() {
+        loadingMore = false
+        list.removeCallbacks(historyWatch)
+        moreTip?.visibility = View.GONE
+    }
+
     private fun reload(toBottom: Boolean) {
         val t0 = android.os.SystemClock.uptimeMillis()
         val lm = list.layoutManager as? LinearLayoutManager
@@ -626,15 +665,26 @@ class ThreadActivity : Activity(), Core.Listener {
         readers.putAll(core.db.readersForPeer(account.id, session.peerId))
         val all = core.db.messages(account.id, session.peerId, localLimit)
         adapter.set(all)
-        if (toBottom && all.isNotEmpty()) {
-            list.scrollToPosition(all.size - 1)
-        } else if (anchorKey != null) {
-            val idx = all.indexOfFirst { keyOf(it) == anchorKey }
-            if (idx >= 0) lm?.scrollToPositionWithOffset(idx, offset)
+        reloadGen++
+        val gen = reloadGen
+        val anchorIdx = if (anchorKey == null) -1 else all.indexOfFirst { keyOf(it) == anchorKey }
+        fun pin() {
+            if (toBottom) {
+                if (all.isNotEmpty()) list.scrollToPosition(all.size - 1)
+            } else if (anchorIdx >= 0) {
+                lm?.scrollToPositionWithOffset(anchorIdx, offset)
+            }
         }
-        if (loadingMore && all.size > historyRequestCount) {
-            loadingMore = false
-            moreTip?.visibility = View.GONE
+        pin()
+        if (!toBottom) {
+            // stackFromEnd 的列表在 notifyDataSetChanged 后可能先按“底部”排一次版，
+            // 立刻调 scrollToPositionWithOffset 有时会被这次排版覆盖，表现为加载后直接跳到最顶。
+            // 等这一帧排完再按同一条消息钉一次；只认最后一次 reload，旧回调不能把列表拉回去。
+            list.post { if (gen == reloadGen && !isFinishing) pin() }
+        }
+        // 只有“原来第一条消息上面真的多了消息”才算加载成功；底部来新消息不能让加载提示消失。
+        if (loadingMore && all.size > historyRequestCount && (anchorKey == null || anchorIdx > 0)) {
+            finishHistoryLoad()
         }
         Perf.mark("消息刷新", android.os.SystemClock.uptimeMillis() - t0)
     }
@@ -785,7 +835,9 @@ class ThreadActivity : Activity(), Core.Listener {
             c.note("会删除这个会话在这台手机上的全部消息记录，服务器和对方那边的消息不受影响。删除后不能恢复。")
             c.danger(Glyph.TRASH, "全部清掉") {
                 core.db.deleteMessages(account.id, session.peerId)
-                reload(false)
+                historyDone = false
+                localLimit = 80
+                reload(true)
                 Ui.notice(this, "本机记录已清空")
             }
             c.cancelRow().show()
@@ -1619,6 +1671,7 @@ class ThreadActivity : Activity(), Core.Listener {
             if (state == Core.ST_ONLINE && was != Core.ST_ONLINE && ::session.isInitialized) {
                 // 断网时打开聊天页，恢复网络后原来只在连接回调里换标题，
                 // 历史消息不会重新拉；这里补一次，断网期间的消息才能出现。
+                historyDone = false
                 backend.loadHistory(session, 40)
                 reload(false)
             }

@@ -46,7 +46,7 @@ class Core private constructor(private val app: Context) {
     var openPeer: String? = null      // 当前正在看的会话（用于免打扰判断）
     var openAccount: String? = null   // 当前打开会话所属账号，避免另一个账号的同名会话被误判为“正在看”
 
-    private var lastNotifyTs = 0L
+    private val lastNotify = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun addListener(l: Listener) {
         if (!listeners.contains(l)) listeners.add(l)
@@ -92,6 +92,7 @@ class Core private constructor(private val app: Context) {
             }
         }
         states.remove(a.id)
+        lastNotify.keys.removeAll { it.startsWith(a.id + "|") }
     }
 
     /** 退出最后一个账号后停掉常驻服务，别让通知栏一直挂着“保持连接”。 */
@@ -274,8 +275,10 @@ class Core private constructor(private val app: Context) {
     private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {
         if (!accounts.notifyEnabled()) return
         val now = System.currentTimeMillis()
-        if (now - lastNotifyTs < 700) return   // 防轰炸
-        lastNotifyTs = now
+        // 同一个会话 0.7 秒内只弹一条，不同会话之间不互相吞掉。
+        val key = accountId + "|" + s.peerId
+        if (now - (lastNotify[key] ?: 0L) < 700) return
+        lastNotify[key] = now
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val ch = NotificationChannel("msg", "新消息", NotificationManager.IMPORTANCE_HIGH)
         ch.setShowBadge(true)

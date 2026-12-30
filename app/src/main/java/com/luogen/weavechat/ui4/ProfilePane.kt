@@ -177,8 +177,8 @@ class ProfilePane(
             core.requestIgnoreBattery()
             Ui.notice(context as Activity, "已打开系统设置，请选择「允许」")
         }
-        row(about, Glyph.LOCK, "版本", "2.1.5 · ui4") {
-            val d = Sheet.of(context as Activity).title("织语 2.1.5")
+        row(about, Glyph.LOCK, "版本", com.luogen.weavechat.BuildConfig.VERSION_NAME) {
+            val d = Sheet.of(context as Activity).title("织语 " + com.luogen.weavechat.BuildConfig.VERSION_NAME)
             d.note(
                 "Matrix 端到端加密走官方 Rust 加密核心（Olm/Megolm），XMPP 走 TLS。\n" +
                     "2.1.4 修掉 Matrix 同步里每个在线状态事件都全表扫会话、逐条写库、反复刷新的问题；去掉全部图标的软件层；" +
