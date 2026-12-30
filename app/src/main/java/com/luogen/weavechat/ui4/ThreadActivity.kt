@@ -1628,13 +1628,11 @@ class ThreadActivity : Activity(), Core.Listener {
     override fun onTyping(accountId: String, peerId: String, isTyping: Boolean) {
         if (!::account.isInitialized || account.id != accountId) return
         if (!::session.isInitialized || session.peerId != peerId) return
+        // 群聊只认“具体到人”的输入状态；不知道是谁时宁可不显示，也不要笼统写“有人正在输入”。
+        if (session.isGroup()) return
         runOnUiThread {
             if (isFinishing) return@runOnUiThread
-            typing.text = if (isTyping) {
-                if (session.isGroup()) "有人正在输入…" else "对方正在输入…"
-            } else {
-                ""
-            }
+            typing.text = if (isTyping) "对方正在输入…" else ""
             typing.removeCallbacks(hideTyping)
             if (isTyping) typing.postDelayed(hideTyping, 6000)
         }
