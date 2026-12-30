@@ -271,6 +271,10 @@ class MeshEngine(
 
     fun setCameraEnabled(on: Boolean) {
         videoTrack?.setEnabled(on)
+        if (on && capturer == null) {
+            main.post { listener.onFailed("", "摄像头启动失败：没有可用的摄像头") }
+            return
+        }
         try {
             if (on) {
                 capturer?.startCapture(640, 480, 24)
@@ -278,7 +282,8 @@ class MeshEngine(
             } else {
                 capturer?.stopCapture()
             }
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            main.post { listener.onInfo("摄像头打开失败：" + (t.message ?: "设备被占用")) }
         }
     }
 

@@ -285,7 +285,13 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
                 }
             }
             override fun onFailed(peerId: String, reason: String) {
-                runOnUiThread { if (peerId.isEmpty()) state?.text = reason }
+                runOnUiThread {
+                    if (peerId.isEmpty()) {
+                        state?.text = reason
+                        localRenderer?.visibility = View.GONE
+                        avatars["local"]?.visibility = View.VISIBLE
+                    }
+                }
             }
         })
         engine = e
