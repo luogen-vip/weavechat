@@ -957,12 +957,44 @@ class ThreadActivity : Activity(), Core.Listener {
             }
             val n = max.value().toIntOrNull() ?: 1
             s.dismiss()
+            // 先插一条本地投票卡片，网络慢或服务器回显慢时也不会点完“发布”什么都没有。
+            val local = Msg()
+            local.accountId = account.id
+            local.peerId = session.peerId
+            local.body = question
+            local.kind = "poll"
+            local.ts = System.currentTimeMillis()
+            local.outgoing = true
+            local.state = "sending"
+            local.senderId = account.userId
+            local.senderName = if (account.displayName.isEmpty()) account.shortName() else account.displayName
+            local.localId = "P" + local.ts + "_" + (Math.random() * 10000).toInt()
+            val ex = JSONObject()
+            ex.put("question", question)
+            ex.put("disclosed", disclosed.value())
+            ex.put("max", n.coerceIn(1, opts.size))
+            ex.put("closed", false)
+            ex.put("votes", JSONObject())
+            val oa = JSONArray()
+            for ((i, t) in opts.withIndex()) {
+                val o = JSONObject()
+                o.put("id", "opt" + (i + 1))
+                o.put("text", t)
+                oa.put(o)
+            }
+            ex.put("options", oa)
+            local.extra = ex.toString()
+            core.db.insert(local)
+            core.db.touchSession(account.id, session.peerId, "[投票] " + question, local.ts, false)
+            reload(false)
             backend.sendPoll(session, question, opts, n.coerceIn(1, opts.size), disclosed.value(), object : ChatBackend.Callback<String> {
                 override fun onOk(value: String) {
+                    core.db.updateState(account.id, local.localId, value, "ok")
                     runOnUiThread { Ui.notice(this@ThreadActivity, "投票已发出"); reload(false) }
                 }
                 override fun onErr(message: String) {
-                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                    core.db.markFailed(account.id, local.localId)
+                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)); reload(false) }
                 }
             })
         })
