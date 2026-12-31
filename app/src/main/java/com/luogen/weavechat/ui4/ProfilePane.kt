@@ -59,6 +59,7 @@ class ProfilePane(
         isFillViewport = true
         isVerticalScrollBarEnabled = false
         clipToPadding = false
+        core.ensureNotificationChannels()
 
         page = Ui.col(c)
         page.setPadding(Ui.dp(c, Theme.pagePaddingDp), Ui.dp(c, 4f), Ui.dp(c, Theme.pagePaddingDp), Ui.dp(c, 96f))
@@ -232,6 +233,11 @@ class ProfilePane(
                 if (b is MatrixBackend) {
                     val d = Sheet.of(context as Activity).title("加密诊断")
                     d.note(b.cryptoDiagnostics())
+                    d.item(Glyph.TRASH, "重建本机加密库", Theme.DANGER) {
+                        d.dismiss()
+                        val done = b.resetCryptoNow()
+                        Ui.notice(context as Activity, if (done) "加密库已重建，正在重新同步房间密钥" else "重建失败，请稍后再试")
+                    }
                     d.cancelRow().show()
                 }
             }
@@ -242,6 +248,11 @@ class ProfilePane(
             }
             row(about, Glyph.LOCK, "设备验证", "接收其他客户端的验证申请") {
                 val i = Intent(context, VerifyActivity::class.java)
+                i.putExtra("account", account.id)
+                context.startActivity(i)
+            }
+            row(about, Glyph.USERS, "设备管理", "所有登录设备、改名、验证、删除") {
+                val i = Intent(context, DeviceActivity::class.java)
                 i.putExtra("account", account.id)
                 context.startActivity(i)
             }
@@ -601,6 +612,49 @@ class ProfilePane(
             context.startActivity(i)
         }
         box.addView(add)
+        row(box, Glyph.INBOX, "导出聊天记录", "会话与全部消息导出成一个 JSON，可保存或发给别的设备") {
+            DataTransfer.export(context as Activity, core, account)
+        }
+        row(box, Glyph.PLUS, "导入聊天记录", "从 WeaveChat 导出的 JSON 合并回来，重复消息不会重复插入") {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+            }
+            (context as Activity).startActivityForResult(i, 2011)
+        }
+        row(box, Glyph.TRASH, "删除本机账号与数据", "删除这台手机上的登录状态和全部聊天记录；服务器账号不动") {
+            Sheet.of(context as Activity).title("删除本机账号与全部数据？")
+                .note("会退出这个账号并清空它的会话和消息。服务器上的账号、消息和其他设备不受影响；要注销服务器账号请用上面的网页管理。")
+                .danger(Glyph.TRASH, "删除本机数据") {
+                    core.db.deleteAccount(account.id)
+                    core.logout(account)
+                    core.accounts.remove(account.id)
+                    core.syncLinkService()
+                    host.onLoggedOut()
+                }.cancelRow().show()
+        }
+        row(box, Glyph.IMAGE, "全部媒体", "跨会话集中看图片、视频、音频和文件") {
+            val i = Intent(context, MediaActivity::class.java)
+            i.putExtra("account", account.id)
+            context.startActivity(i)
+        }
+        row(box, Glyph.INFO, "账号网页管理", "在浏览器里改资料、密码、设备与注销账号") {
+            val b = core.ensureBackend(account)
+            val url = if (b is MatrixBackend) b.accountManagementUrl()
+                else "https://" + account.host()
+            val i = Intent(context, WebActivity::class.java)
+            i.putExtra("url", url)
+            i.putExtra("title", "账号管理")
+            context.startActivity(i)
+        }
+    }
+
+    fun onImportPicked(uri: android.net.Uri?) {
+        if (uri == null) return
+        DataTransfer.import(context as Activity, core, account, uri) { ns, nm ->
+            Ui.notice(context as Activity, "导入了 $ns 个会话、$nm 条消息")
+            host.onSwitched(account)
+        }
     }
 
     private fun confirmLogout(a: Account) {

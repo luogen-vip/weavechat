@@ -72,12 +72,22 @@ class DiscoverPane(
 
         val title = Ui.display(c, "发现")
         page.addView(title)
-        val sub = Ui.text(c, "按 ID 找人，或者搜一个公开房间直接进去看看。", 13f, Theme.SUB)
+        val sub = Ui.text(
+            c,
+            if (account.isXmpp()) "按 ID 找人私聊，或者按群地址加入 XMPP 群。XMPP 群（MUC）和私聊是两套东西。"
+            else "按 ID 找人，或者搜一个公开房间。Matrix 的多人房间就是群聊，两人房间就是私聊。",
+            13f, Theme.SUB
+        )
         sub.setPadding(0, Ui.dp(c, 8f), 0, 0)
         page.addView(sub)
 
         if (core.ensureBackend(account).supportsRoomCreation()) {
-            val create = Ui.pill(c, "创建公开群 / 房间", false, Runnable { createRoomDialog() })
+            val create = Ui.pill(
+                c,
+                if (account.isXmpp()) "创建 XMPP 群" else "创建 Matrix 房间",
+                false,
+                Runnable { createRoomDialog() }
+            )
             val clp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Ui.dp(c, 34f)
@@ -86,7 +96,14 @@ class DiscoverPane(
             page.addView(create, clp)
         }
 
-        page.addView(Ui.spacer(c, 20f))
+        if (account.isMatrix()) {
+            val hot = Ui.pill(c, "热门房间推荐", false, Runnable { loadHotRooms() })
+            val hlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(c, 34f))
+            hlp.topMargin = Ui.dp(c, 8f)
+            page.addView(hot, hlp)
+        }
+
+        page.addView(Ui.spacer(c, 14f))
 
         seg = Ui.Seg(c, "找人", "找房间")
         page.addView(
@@ -166,8 +183,13 @@ class DiscoverPane(
 
     private fun createRoomDialog() {
         val ctx = context
-        val s = Sheet.of(ctx as android.app.Activity).title(if (account.isXmpp()) "创建 XMPP 群" else "创建公开群 / 房间")
-        s.note(if (account.isXmpp()) "XMPP 群会按下面的规则创建；密码房只有知道密码的人能进。" else "Matrix 房间会按下面的加入规则创建；加密房间创建后自动启用端到端加密。")
+        val s = Sheet.of(ctx as android.app.Activity).title(if (account.isXmpp()) "创建 XMPP 群（MUC）" else "创建 Matrix 房间")
+        s.note(
+            if (account.isXmpp())
+                "XMPP 的群是服务器上的 MUC 房间，必须有群地址；和联系人私聊是两种东西。密码房只有知道密码的人能进。"
+            else
+                "Matrix 里没有单独的“群”类型：多人房间就是群聊，两人房间就是私聊。下面创建的是多人房间，按加入规则公开或邀请；加密房间创建后自动启用端到端加密。"
+        )
         val name = Ui.field(ctx, "群名称", "例如：周末技术闲聊")
         s.custom(name.box)
         val topic = Ui.field(ctx, "简介（可不填）", "这个群聊什么")
@@ -380,6 +402,42 @@ class DiscoverPane(
         card.addView(foot)
     }
 
+    /** Matrix 服务器的公开房间目录，空关键词就是该服务器当前推荐/热门的一批。 */
+    private fun loadHotRooms() {
+        if (searching) return
+        searching = true
+        val seq = ++searchSeq
+        mode = 1
+        seg.select(1)
+        input.hint = "房间名、别名或地址"
+        status.text = "正在从服务器取热门房间…"
+        results.removeAllViews()
+        val b = try {
+            core.ensureBackend(account)
+        } catch (e: RuntimeException) {
+            searching = false
+            status.text = "还没连上：" + (e.message ?: "服务器没有响应")
+            return
+        }
+        b.searchPublicRooms("", object : ChatBackend.Callback<List<RoomInfo>> {
+            override fun onOk(value: List<RoomInfo>) {
+                post {
+                    if (seq != searchSeq) return@post
+                    renderRooms(value, "")
+                    if (value.isNotEmpty()) status.text = "服务器推荐的热门房间 · 再点一次可刷新"
+                }
+            }
+
+            override fun onErr(message: String) {
+                post {
+                    if (seq != searchSeq) return@post
+                    searching = false
+                    status.text = "热门房间取不到：" + Err.friendly(message)
+                }
+            }
+        })
+    }
+
     private fun doSearch() {
         if (searching) return
         val q = input.text.toString().trim()
@@ -465,11 +523,13 @@ class DiscoverPane(
             addRow(
                 u.avatar, seed(u.id), name,
                 u.id + (if (self) " · 这是你自己" else if (u.friend) " · 已加好友" else ""),
-                if (self) "这是你" else "私聊", false
-            ) {
-                if (self) (context as? android.app.Activity)?.let { Ui.notice(it, "这是你自己的账号，不用和自己私聊。") }
-                else host.pickedUser(u.id, u.name)
-            }
+                if (self) "这是你" else "私聊", false,
+                { profileSheet(u.id, if (u.name.isEmpty()) u.id else u.name, false) },
+                {
+                    if (self) (context as? android.app.Activity)?.let { Ui.notice(it, "这是你自己的账号，不用和自己私聊。") }
+                    else host.pickedUser(u.id, u.name)
+                }
+            )
         }
     }
 
@@ -525,9 +585,8 @@ class DiscoverPane(
             val sub = (if (r.topic.isEmpty()) r.id else r.topic) +
                 (if (r.members > 0) " · " + r.members + " 人" else "")
             val rn = if (r.name.isEmpty()) r.id else r.name
-            addRow(r.avatar, seed(r.id), rn, sub, if (r.joined) "进入" else "加入", r.joined) {
-                join(r)
-            }
+            addRow(r.avatar, seed(r.id), rn, sub, if (r.joined) "进入" else "加入", r.joined,
+                { profileSheet(r.id, rn, true) }, { join(r) })
         }
     }
 
@@ -658,9 +717,35 @@ class DiscoverPane(
         return true
     }
 
+    /** 点头像先看资料，而不是直接开聊。 */
+    private fun profileSheet(id: String, name: String, room: Boolean) {
+        val act = context as? android.app.Activity ?: return
+        val sh = Sheet.of(act).title(name)
+        sh.note((if (room) "房间地址：\n" else "账号 ID：\n") + id)
+        if (!room) {
+            sh.item(Glyph.CHAT, "发消息", Theme.ACCENT) {
+                sh.dismiss()
+                host.pickedUser(id, name)
+            }
+        } else {
+            val r = lastRooms.firstOrNull { it.id == id }
+            sh.item(Glyph.CHAT, if (r?.joined == true) "进入这个房间" else "加入这个房间", Theme.ACCENT) {
+                sh.dismiss()
+                if (r != null) join(r) else addJoin(id, name, "按地址加入")
+            }
+        }
+        sh.item(Glyph.COPY, if (room) "复制房间地址" else "复制账号 ID", Theme.INK) {
+            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("id", id))
+            Ui.notice(act, "已复制")
+        }
+        sh.note(if (room) "房间资料来自服务器公开目录；加入后才创建本地会话。" else "公开资料有限，只有服务器愿意公开的名字和头像。")
+        sh.cancelRow().show()
+    }
+
     private fun addRow(
         avatar: String?, seed: String, title: String, sub: String,
-        action: String, filled: Boolean, run: Runnable
+        action: String, filled: Boolean, onAvatar: Runnable? = null, run: Runnable
     ) {
         val row = Ui.row(context)
         row.setPadding(
@@ -678,6 +763,7 @@ class DiscoverPane(
             }
         }
         row.addView(av, LinearLayout.LayoutParams(Ui.dp(context, 44f), Ui.dp(context, 44f)))
+        if (onAvatar != null) Ui.tap(av) { onAvatar.run() }
         val mid = Ui.col(context)
         val mlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         mlp.leftMargin = Ui.dp(context, 12f)

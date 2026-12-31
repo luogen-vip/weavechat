@@ -435,6 +435,27 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         writableDatabase.delete("messages", "account_id=? AND id=?", arrayOf(accountId, id.toString()))
     }
 
+    /** 导出用：这个账号全部消息，按时间正序。 */
+    /** 删除本机这个账号的全部聊天数据（服务器数据不动）。 */
+    fun deleteAccount(accountId: String) {
+        writableDatabase.execSQL("DELETE FROM messages WHERE account_id=?", arrayOf(accountId))
+        writableDatabase.execSQL("DELETE FROM sessions WHERE account_id=?", arrayOf(accountId))
+    }
+
+    fun allMessages(accountId: String, limit: Int = 200000): MutableList<Msg> {
+        val out = ArrayList<Msg>()
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE account_id=? ORDER BY ts ASC LIMIT ?",
+            arrayOf(accountId, limit.toString())
+        )
+        try {
+            while (c.moveToNext()) out.add(readMsg(c))
+        } finally {
+            c.close()
+        }
+        return out
+    }
+
     fun messages(accountId: String, peerId: String, limit: Int): MutableList<Msg> {
         val out = ArrayList<Msg>()
         val c = readableDatabase.rawQuery(

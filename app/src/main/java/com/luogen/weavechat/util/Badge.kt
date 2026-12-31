@@ -4,7 +4,9 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 
 /**
  * 桌面未读数字角标。
@@ -29,6 +31,7 @@ object Badge {
                     Build.BRAND.contains("Redmi", true) -> xiaomi(ctx, pkg, cls, n)
                 Build.MANUFACTURER.contains("Huawei", true) ||
                     Build.BRAND.contains("Huawei", true) ||
+                    Build.MANUFACTURER.contains("Honor", true) ||
                     Build.BRAND.contains("Honor", true) -> huawei(ctx, pkg, cls, n)
                 Build.MANUFACTURER.contains("Samsung", true) -> samsung(ctx, pkg, cls, n)
                 Build.MANUFACTURER.contains("Sony", true) -> sony(ctx, pkg, cls, n)
@@ -111,15 +114,36 @@ object Badge {
     }
 
     private fun huawei(ctx: Context, pkg: String, cls: String, n: Int) {
+        val honor = Build.MANUFACTURER.contains("Honor", true) || Build.BRAND.contains("Honor", true)
+        // 荣耀/华为桌面不认普通广播，必须走桌面的 badge ContentProvider。
+        // 只发广播时系统设置里可能永远不出现“桌面图标角标”，数字也不会变。
+        badgeProvider(ctx, if (honor) "com.hihonor.android.launcher.settings" else "com.huawei.android.launcher.settings", pkg, cls, n)
         val i = Intent("com.huawei.launcher.action.UPDATE_BADGE")
-        i.setPackage(if (Build.MANUFACTURER.contains("Honor", true) || Build.BRAND.contains("Honor", true))
-            "com.hihonor.android.launcher" else "com.huawei.android.launcher")
+        i.setPackage(if (honor) "com.hihonor.android.launcher" else "com.huawei.android.launcher")
         i.putExtra("package", pkg)
         i.putExtra("class", cls)
         i.putExtra("badge_count", n)
         i.putExtra("badge_count_package_name", pkg)
         i.putExtra("badge_count_class_name", cls)
         ctx.sendBroadcast(i)
+    }
+
+    /** 荣耀 MagicOS / 华为 EMUI 的桌面角标入口。 */
+    private fun badgeProvider(ctx: Context, authority: String, pkg: String, cls: String, n: Int) {
+        try {
+            val b = Bundle()
+            b.putString("package", pkg)
+            b.putString("class", cls)
+            b.putInt("badgenumber", n)
+            b.putInt("badge_count", n)
+            ctx.contentResolver.call(
+                Uri.parse("content://$authority/badge/"),
+                "change_badge",
+                null,
+                b
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun samsung(ctx: Context, pkg: String, cls: String, n: Int) =

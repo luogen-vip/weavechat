@@ -55,6 +55,14 @@ class ChatPrefs(ctx: Context) {
         sp.edit().putLong("clear:" + key(accountId, peerId), ts).apply()
     }
 
+    /** XMPP 会话加密偏好：auto（对方支持就加密）/ on（必须加密）/ off（明文）。 */
+    fun encryptMode(accountId: String, peerId: String): String =
+        sp.getString("enc:" + key(accountId, peerId), "auto") ?: "auto"
+
+    fun setEncryptMode(accountId: String, peerId: String, mode: String) {
+        sp.edit().putString("enc:" + key(accountId, peerId), mode).apply()
+    }
+
     fun background(accountId: String, peerId: String): String =
         sp.getString("bg:" + key(accountId, peerId), "").orEmpty()
 

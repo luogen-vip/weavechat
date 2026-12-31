@@ -655,11 +655,19 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 }
             }
             av.online("online" == s.presence)
-            av.dot(!s.isGroup() && s.unread > 0)
+            // 头像的小圆点专门表示在线，不再用 dot() 兼作未读：
+            // 旧代码最后调用 dot(unread>0)，没未读时会把刚画上的绿点又覆盖掉，
+            // 所以列表里永远看不到在线。未读有右侧数字角标，不需要再抢这个点。
             val remark = core.chatPrefs.remark(account.id, s.peerId)
             val realName = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val stateText = if (s.isGroup()) "" else when (s.presence) {
+                "away" -> " · 离开"
+                "busy" -> " · 忙碌"
+                else -> ""
+            }
+            val custom = if (s.isGroup() || s.status.isBlank() || "offline" == s.presence) "" else " · " + s.status
             name.text = (if (core.chatPrefs.pinned(account.id, s.peerId)) "★ " else "") +
-                (if (remark.isNotEmpty()) remark else realName)
+                (if (remark.isNotEmpty()) remark else realName) + stateText + custom
             name.typeface = if (s.unread > 0) Theme.BLACK else Theme.BOLD
             val hitText = if (filter.isNotEmpty()) searchSnippets[s.peerId] else null
             preview.text = if (hitText.isNullOrEmpty()) s.lastText else "命中：" + hitText
@@ -1168,6 +1176,10 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         super.onActivityResult(req, res, data)
         if (req == 2010) {
             if (res == RESULT_OK) discover?.onRoomAvatarPicked(data?.data)
+            return
+        }
+        if (req == 2011) {
+            profile?.onImportPicked(data?.data)
             return
         }
         if (req == 2001 && res == RESULT_OK && data != null && profile != null) {

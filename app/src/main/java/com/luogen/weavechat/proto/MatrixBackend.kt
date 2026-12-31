@@ -58,6 +58,9 @@ class MatrixBackend(
     private var crypto: MatrixCrypto? = null
     @Volatile
     private var cryptoError: String = ""
+    /** 同一个进程只自动重建一次加密库，避免坏数据每次都把库删掉重来。 */
+    @Volatile
+    private var cryptoResetTried: Boolean = false
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -231,8 +234,24 @@ class MatrixBackend(
                 try {
                     ensureCrypto()
                     crypto?.receiveSync(json)
+                    // 成功一次就清掉旧错误；否则提示条会永远停在历史上的一次失败。
+                    cryptoError = ""
                 } catch (ce: Exception) {
-                    cryptoError = ce.message ?: ce.toString()
+                    val text = ce.message ?: ce.toString()
+                    // 本地加密库 schema 损坏时，构造函数往往能过，第一次 receiveSync 才炸。
+                    // 表现就是所有加密消息都缺房间密钥。这里只对这种明确的坏库错误重建一次，
+                    // 重建后立刻把同一批 sync 再喂一遍，房间密钥不会丢。
+                    if (!cryptoResetTried && looksLikeBrokenStore(text) && resetCryptoStore()) {
+                        cryptoResetTried = true
+                        try {
+                            crypto?.receiveSync(json)
+                            cryptoError = ""
+                        } catch (again: Exception) {
+                            cryptoError = again.message ?: again.toString()
+                        }
+                    } else {
+                        cryptoError = text
+                    }
                 }
                 val nb = json.optString("next_batch", "")
                 val initialSync = since.isEmpty()
@@ -372,6 +391,45 @@ class MatrixBackend(
                 }
             }
             core.refreshSessions()
+        }
+        maybeRefreshPresence()
+    }
+
+    @Volatile
+    private var lastPresencePull: Long = 0L
+
+    /**
+     * Matrix 的 sync 只在用户状态变化时带 presence；刚登录/长期在线时可能一直收不到。
+     * 首页要显示在线/离开/忙碌，就每 45 秒主动查一次单聊对方的 /presence 状态。
+     */
+    private fun maybeRefreshPresence() {
+        val now = System.currentTimeMillis()
+        if (now - lastPresencePull < 45_000L) return
+        lastPresencePull = now
+        val dms = core.db.sessions(acc.id).filter { !it.isGroup() }.take(40)
+        if (dms.isEmpty()) return
+        io.execute {
+            var changed = false
+            for (s in dms) {
+                val uid = s.address()
+                if (!uid.startsWith("@")) continue
+                try {
+                    val r = raw("GET", "/_matrix/client/v3/presence/" + enc(uid) + "/status", null)
+                    val p = when (r.optString("presence")) {
+                        "online" -> "online"
+                        "unavailable" -> "away"
+                        else -> "offline"
+                    }
+                    val st = r.optString("status_msg")
+                    val old = s.presence
+                    val oldStatus = s.status
+                    core.onPresence(acc.id, s.peerId, uid, p, st, false)
+                    if (old != p || oldStatus != st) changed = true
+                } catch (_: Exception) {
+                    // 服务器不允许查某个人的状态时，保留上一次已知状态，不把在线误判成离线。
+                }
+            }
+            if (changed) core.refreshSessions()
         }
     }
 
@@ -1011,6 +1069,30 @@ class MatrixBackend(
         return s != null && s.extra.contains("e2ee")
     }
 
+    /** 未加密房间可以由管理员开启；Matrix 一旦开启就不能再关闭。 */
+    fun enableRoomEncryption(roomId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("algorithm", "m.megolm.v1.aes-sha2")
+                raw(
+                    "PUT",
+                    "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/m.room.encryption/",
+                    b
+                )
+                encryptedRooms.add(roomId)
+                val s = core.db.session(acc.id, roomId)
+                if (s != null) {
+                    if (!s.extra.contains("e2ee")) s.extra = (s.extra + ",e2ee").trim(',')
+                    core.db.upsertSession(s)
+                }
+                core.refreshSessions()
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
     override fun sendText(s: Session, text: String, local: Msg) {
         io.execute {
             try {
@@ -1623,6 +1705,71 @@ class MatrixBackend(
 
     fun hasCrypto(): Boolean = crypto != null
 
+    /** 所有登录设备（含其他客户端）。服务器需要有效的 access token。 */
+    fun devices(cb: ChatBackend.Callback<JSONArray>) {
+        io.execute {
+            try {
+                val r = raw("GET", "/_matrix/client/v3/devices", null)
+                cb.onOk(r.optJSONArray("devices") ?: JSONArray())
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    fun renameDevice(deviceId: String, displayName: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("display_name", displayName.trim())
+                raw("PUT", "/_matrix/client/v3/devices/" + enc(deviceId), b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    /**
+     * 删除另一台设备。Matrix 对删除设备要求 UIA；没有密码的 SSO 账号服务器会拒绝，
+     * 这里把服务器的原始原因交回界面，不伪装成功。
+     */
+    fun deleteDevice(deviceId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val b = JSONObject().put("auth", JSONObject().put("type", "m.login.dummy"))
+                raw("DELETE", "/_matrix/client/v3/devices/" + enc(deviceId), b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    fun requestDeviceVerification(userId: String, deviceId: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val c = crypto ?: throw IOException("加密核心还没加载")
+                val flow = c.requestVerification(userId, deviceId)
+                cb.onOk(flow)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    /** 账号网页管理入口：Element 的设置页，能改密码、看设备、注销账号。 */
+    fun accountManagementUrl(): String {
+        val host = acc.host()
+        if (!acc.isMatrix()) return "https://$host"
+        // Matrix 账号管理在网页客户端里，homeserver 域名本身通常只是营销页。
+        // 已知公共部署用各自网页客户端；其他服务器按 https://host/#/settings 尽力而为。
+        return when {
+            host.endsWith("mozilla.org", true) -> "https://chat.mozilla.org/#/settings"
+            host == "matrix.org" -> "https://app.element.io/#/settings"
+            else -> "https://$host/#/settings"
+        }
+    }
+
     fun verificationRequests(): List<Array<String>> = crypto?.verificationRequests() ?: ArrayList()
 
     fun acceptVerification(flowId: String): List<Int> = crypto?.acceptVerification(flowId) ?: ArrayList()
@@ -1813,8 +1960,9 @@ class MatrixBackend(
                 val id = idOrAlias.trim()
                 val path: String
                 if (id.startsWith("#") || id.startsWith("!")) {
-                    val alias = id.replace("#", "%23")
-                    path = "/_matrix/client/v3/join/" + alias
+                    val alias = enc(id)
+                    val domain = id.substringAfter(':', "").substringBefore(':').ifEmpty { acc.host() }
+                    path = "/_matrix/client/v3/join/" + alias + "?server_name=" + enc(domain)
                 } else if (id.contains(":") && !id.startsWith("@")) {
                     path = "/_matrix/client/v3/join/" + enc("#" + id)
                 } else {
@@ -1948,7 +2096,11 @@ class MatrixBackend(
 
     override fun acceptInvite(roomId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
-            val joinPath = "/_matrix/client/v3/rooms/" + enc(roomId) + "/join"
+            // 邀请里的房间 ID 有时只有本地部分/域名解析不到；/join/{roomIdOrAlias}
+            // 允许带 server_name，比 /rooms/{id}/join 更容易救回跨服务器房间。
+            val domain = roomId.substringAfter(':', "").substringBefore(':').ifEmpty { acc.host() }
+            val joinPath = "/_matrix/client/v3/join/" + enc(roomId) +
+                "?server_name=" + enc(domain)
             var joinError: Exception? = null
             try {
                 // 直接 join 成功：立刻落库并让界面消失，不依赖下一次 sync。
@@ -1983,7 +2135,7 @@ class MatrixBackend(
                     if (joinText.contains("403") || joinText.contains("不允许") || joinText.contains("forbidden")) {
                         "服务器不允许直接加入，申请也被拒绝：$knockText"
                     } else {
-                        "加入失败：$joinText；申请加入也失败：$knockText"
+                        "$joinText；申请加入也失败：$knockText"
                     }
                 )
             }
@@ -2625,9 +2777,41 @@ class MatrixBackend(
     }
 
     /** 加密机按账号初始化一次；device_id 必须是当前 access token 绑定的那个。 */
+    /** 给“加密诊断”里的手动重建按钮用。 */
+    fun resetCryptoNow(): Boolean {
+        cryptoResetTried = true
+        return resetCryptoStore()
+    }
+
+    private fun looksLikeBrokenStore(text: String): Boolean {
+        val s = text.lowercase()
+        return s.contains("invalid type") || s.contains("expected a sequence") ||
+            s.contains("expected a map") || s.contains("bad json") || s.contains("serialization")
+    }
+
+    /** 关闭并备份损坏的本地加密库，再用同一设备 ID 建一套新的。真机上的“invalid type”靠这里恢复。 */
+    @Synchronized
+    private fun resetCryptoStore(): Boolean {
+        return try {
+            crypto?.close()
+            crypto = null
+            val dir = MatrixCrypto.storeDir(core, acc)
+            if (dir.exists()) {
+                val backup = java.io.File(dir.parentFile, dir.name + "-reset-" + System.currentTimeMillis())
+                dir.renameTo(backup)
+            }
+            cryptoError = ""
+            ensureCrypto()
+            core.toast("本机加密库已重建，正在重新同步房间密钥")
+            true
+        } catch (e: Exception) {
+            cryptoError = "重建加密库失败：" + (e.message ?: e.toString())
+            false
+        }
+    }
+
     private fun ensureCrypto() {
         if (crypto != null) return
-        // 不能只信本地存的 deviceId：老版本、OAuth 迁移或服务器换绑后，
         // 本地可能留着一个和当前 token 不一致的旧 ID。密钥上传到错误设备上，
         // 表现就是“加密已开启、但所有消息都缺房间密钥”。这里每次都向服务器核对。
         try {

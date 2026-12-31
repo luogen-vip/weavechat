@@ -36,6 +36,9 @@ object Err {
         if (low.contains("conflict") || low.contains("already")) {
             return "这个名字已经被占用了，换一个"
         }
+        if (low.contains("no known servers") || low.contains("m_unknown") && low.contains("server")) {
+            return "服务器解析不到这个房间所在的服务器。房间可能已被删除、服务器不可达，或邀请里的房间地址不完整；不是本机网络问题"
+        }
         if (low.contains("remote server not found")) {
             return "对方服务器没有响应，可能这个 ID 不存在"
         }

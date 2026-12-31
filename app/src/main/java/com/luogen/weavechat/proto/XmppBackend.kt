@@ -761,16 +761,32 @@ class XmppBackend(
                     muc.sendMessage(m)
                 } else {
                     val chat = chatFor(s.peerId)
-                    // 对方支持 OMEMO 就加密发；不支持时退回普通消息，绝不让消息卡死。
-                    if (!sendWithOmemo(chat, s.peerId, send, local)) {
+                    val mode = core.chatPrefs.encryptMode(acc.id, s.peerId)
+                    if (mode == "off") {
+                        // 用户明确选了不加密：直接发明文，也不能再偷偷走 OMEMO。
                         val m = Message()
                         m.type = Message.Type.chat
                         m.body = send
                         m.stanzaId = local.localId
                         DeliveryReceiptManager.addDeliveryReceiptRequest(m)
                         chat.sendMessage(m)
-                        core.db.updateState(acc.id, local.localId, local.localId, "ok")
-                        core.dispatchMessages(acc.id, s.peerId)
+                    } else {
+                        val ok = sendWithOmemo(chat, s.peerId, send, local)
+                        if (!ok && mode == "on") {
+                            // “必须加密”时对方没有 OMEMO 设备不能降级成明文，否则用户以为加密了。
+                            core.db.markFailed(acc.id, local.localId)
+                            core.dispatchMessages(acc.id, s.peerId)
+                            core.toast("对方没有可用的 OMEMO 设备，这条没有发送。可在会话菜单改成不加密")
+                            return@execute
+                        }
+                        if (!ok) {
+                            val m = Message()
+                            m.type = Message.Type.chat
+                            m.body = send
+                            m.stanzaId = local.localId
+                            DeliveryReceiptManager.addDeliveryReceiptRequest(m)
+                            chat.sendMessage(m)
+                        }
                     }
                 }
                 core.db.updateState(acc.id, local.localId, local.localId, "ok")

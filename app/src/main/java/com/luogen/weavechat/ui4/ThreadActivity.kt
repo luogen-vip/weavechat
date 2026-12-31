@@ -702,6 +702,17 @@ class ThreadActivity : Activity(), Core.Listener {
         val caption = Ui.title(this, "表情 · 符号 · 贴纸", 13f, Theme.INK)
         caption.typeface = Theme.BOLD
         head.addView(caption, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val imp = Ui.text(this, "导入贴纸", 11f, Theme.ACCENT)
+        imp.setPadding(Ui.dp(this, 8f), Ui.dp(this, 5f), Ui.dp(this, 8f), Ui.dp(this, 5f))
+        imp.setOnClickListener {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/png", "image/jpeg", "image/webp", "image/gif", "image/*"))
+            }
+            startActivityForResult(i, REQ_CUSTOM_STICKER)
+        }
+        head.addView(imp)
         val close = Ui.text(this, "收起", 11f, Theme.SUB)
         close.setPadding(Ui.dp(this, 8f), Ui.dp(this, 5f), Ui.dp(this, 4f), Ui.dp(this, 5f))
         close.setOnClickListener { toggleEmojiPanel(false) }
@@ -797,11 +808,14 @@ class ThreadActivity : Activity(), Core.Listener {
         grid.removeAllViews()
         val items: List<EmojiEntry> = when {
             query.trim().isNotEmpty() -> {
-                (StickerCatalog.search(query) + EmojiCatalog.search(query))
+                (StickerCatalog.search(query) + EmojiCatalog.search(query) +
+                    CustomStickers.entries(this).filter { it.name.contains(query.trim(), true) })
                     .distinctBy { it.asset.ifEmpty { it.glyph + it.name } }
             }
-            emojiTab == EmojiCatalog.STICKER_STATIC -> StickerCatalog.list(false)
-            emojiTab == EmojiCatalog.STICKER_ANIMATED -> StickerCatalog.list(true)
+            emojiTab == EmojiCatalog.STICKER_STATIC ->
+                StickerCatalog.list(false) + CustomStickers.entries(this).filter { !it.animated }
+            emojiTab == EmojiCatalog.STICKER_ANIMATED ->
+                StickerCatalog.list(true) + CustomStickers.entries(this).filter { it.animated }
             else -> EmojiCatalog.tab(emojiTab)
         }
         if (items.isEmpty()) {
@@ -887,16 +901,35 @@ class ThreadActivity : Activity(), Core.Listener {
                             cell.addView(dot, dlp)
                         }
                     }
+                    if (item.asset.startsWith("custom:")) {
+                        cell.setOnLongClickListener {
+                            val c = Sheet.of(this@ThreadActivity).title("删除这张自定义贴纸？")
+                            c.note("只删除你导入的这张，内置贴纸不受影响。")
+                            c.danger(Glyph.TRASH, "删除") {
+                                c.dismiss()
+                                CustomStickers.delete(this@ThreadActivity, item.asset)
+                                renderEmojiGrid(grid, query)
+                                Ui.notice(this@ThreadActivity, "已删除")
+                            }
+                            c.cancelRow().show()
+                            true
+                        }
+                    }
                     Ui.tap(cell) {
                         if (item.asset.isNotEmpty()) {
                             val f = StickerAssets.copy(this, item.asset)
                             if (f == null) {
                                 Ui.notice(this, "这张贴纸读取失败，请重试")
                             } else {
+                                val mime = when {
+                                    item.asset.endsWith(".webp", true) -> "image/webp"
+                                    item.asset.endsWith(".gif", true) -> "image/gif"
+                                    item.asset.endsWith(".jpg", true) || item.asset.endsWith(".jpeg", true) -> "image/jpeg"
+                                    else -> "image/png"
+                                }
                                 core.sendStickerImage(
                                     account, session, Uri.fromFile(f),
-                                    if (item.animated) "image/webp" else "image/png",
-                                    item.asset, item.animated
+                                    mime, item.asset, item.animated
                                 )
                             }
                         } else if (item.sticker) {
@@ -1299,7 +1332,7 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         avatarInto(avatar, session.name, session.avatar)
         avatar.group(session.isGroup()).online("online" == session.presence)
-        avatar.dot(!session.isGroup() && "online" == session.presence)
+        // 在线点由 online() 画；dot() 在离线时会把它覆盖成灰点。
         avatar.setOnClickListener {
             if (session.isGroup()) showMembers() else showInfo()
         }
@@ -2246,6 +2279,23 @@ class ThreadActivity : Activity(), Core.Listener {
             })
             return
         }
+        if (req == REQ_CUSTOM_STICKER) {
+            val uri = data?.data ?: return
+            Thread {
+                val r = CustomStickers.import(this, uri, contentResolver.getType(uri))
+                runOnUiThread {
+                    if (r.isSuccess) {
+                        emojiTab = EmojiCatalog.STICKER_STATIC
+                        emojiTabRow?.let { renderEmojiTabs(it) }
+                        emojiGrid?.let { renderEmojiGrid(it, "") }
+                        Ui.notice(this, "已导入，可在静态贴纸页看到；长按可删除")
+                    } else {
+                        Ui.notice(this, r.exceptionOrNull()?.message ?: "导入失败")
+                    }
+                }
+            }.start()
+            return
+        }
         if (req != REQ_IMAGE) return
         Thread {
             try {
@@ -2274,6 +2324,11 @@ class ThreadActivity : Activity(), Core.Listener {
         val s = Sheet.of(this).title(if (TextUtils.isEmpty(session.name)) session.peerId else session.name)
             .note((if (session.isGroup()) "群聊" else "私聊") + " · " + peerAddress)
         s.item(Glyph.USERS, "会话资料", Theme.INK) { showInfo() }
+        s.item(
+            Glyph.LOCK,
+            "加密设置 · " + (if (backend.isEncrypted(session.peerId)) "已加密" else "未加密"),
+            Theme.INK
+        ) { encryptionMenu() }
         val pinned = core.chatPrefs.pinned(account.id, session.peerId)
         s.item(Glyph.STAR, if (pinned) "取消置顶" else "置顶聊天", Theme.INK) {
             core.chatPrefs.setPinned(account.id, session.peerId, !pinned)
@@ -2319,29 +2374,100 @@ class ThreadActivity : Activity(), Core.Listener {
             }
             c.cancelRow().show()
         }
-        if (session.isGroup()) {
-            s.danger(Glyph.EXIT, "退出这个群") {
-                val c = Sheet.of(this).title("退出这个群")
-                c.note("退出后会从会话列表移除，服务器上的群和聊天记录不会被删除。")
-                c.danger(Glyph.EXIT, "确定退出") {
-                    backend.leaveRoom(session.peerId, object : ChatBackend.Callback<String> {
-                        override fun onOk(value: String) {
-                            runOnUiThread {
-                                core.db.deleteSession(account.id, session.peerId)
-                                Ui.notice(this@ThreadActivity, "已退出这个群")
-                                finish()
-                            }
-                        }
-
-                        override fun onErr(message: String) {
-                            runOnUiThread { Ui.notice(this@ThreadActivity, "退出失败：" + Err.friendly(message)) }
-                        }
-                    })
+        val leaveTitle = if (session.isGroup()) "退出这个群" else "退出这个聊天"
+        s.danger(Glyph.EXIT, leaveTitle) {
+            val c = Sheet.of(this).title(leaveTitle)
+            c.note(
+                if (account.isMatrix())
+                    "会从会话列表移除，并让这个账号离开对应的 Matrix 房间；服务器上的历史消息不会被删。"
+                else if (session.isGroup())
+                    "会退出这个 XMPP 群，并从会话列表移除；服务器上的群不会被删除。"
+                else
+                    "只会从这台手机的会话列表移除；XMPP 没有“退出单聊”的服务器概念，对方仍可给你发消息。"
+            )
+            c.danger(Glyph.EXIT, "确定退出") {
+                if (!account.isMatrix() && !session.isGroup()) {
+                    core.db.deleteSession(account.id, session.peerId)
+                    Ui.notice(this@ThreadActivity, "已从本机移除这个聊天")
+                    finish()
+                    return@danger
                 }
-                c.cancelRow().show()
+                backend.leaveRoom(session.peerId, object : ChatBackend.Callback<String> {
+                    override fun onOk(value: String) {
+                        runOnUiThread {
+                            core.db.deleteSession(account.id, session.peerId)
+                            Ui.notice(this@ThreadActivity, if (session.isGroup()) "已退出这个群" else "已退出这个聊天")
+                            finish()
+                        }
+                    }
+
+                    override fun onErr(message: String) {
+                        runOnUiThread {
+                            Ui.notice(this@ThreadActivity, "退出失败：" + Err.friendly(message) +
+                                "。可以先用「清掉本机记录」把本机会话移除")
+                        }
+                    }
+                })
             }
+            c.cancelRow().show()
         }
         s.cancelRow().show()
+    }
+
+    /** Matrix 的加密是房间级，不能单方面“关掉”；XMPP 才能按会话选自动/必须/明文。 */
+    private fun refreshEncryptionBanner() {
+        if (::session.isInitialized) updateHeader()
+    }
+
+    private fun encryptionMenu() {
+        val enc = backend.isEncrypted(session.peerId)
+        val sh = Sheet.of(this).title("加密设置")
+        if (account.isMatrix()) {
+            sh.note(
+                if (enc) "这个房间已经端到端加密。Matrix 协议不支持把已加密房间改回明文；" +
+                    "要明文聊天，请新建一个不加密的房间。"
+                else "这个房间目前是明文。开启后新消息会端到端加密，历史消息不变；Matrix 开启后不能关闭。"
+            )
+            if (!enc) {
+                sh.item(Glyph.LOCK, "开启端到端加密", Theme.ACCENT) {
+                    sh.dismiss()
+                    val b = backend
+                    if (b is MatrixBackend) {
+                        b.enableRoomEncryption(session.peerId, object : ChatBackend.Callback<String> {
+                            override fun onOk(value: String) {
+                                runOnUiThread { Ui.notice(this@ThreadActivity, "已开启加密"); refreshEncryptionBanner() }
+                            }
+
+                            override fun onErr(message: String) {
+                                runOnUiThread { Ui.notice(this@ThreadActivity, "开启失败：" + Err.friendly(message)) }
+                            }
+                        })
+                    }
+                }
+            }
+        } else {
+            val seg = Ui.Seg(this, "自动", "必须加密", "不加密")
+            seg.select(
+                when (core.chatPrefs.encryptMode(account.id, session.peerId)) {
+                    "on" -> 1
+                    "off" -> 2
+                    else -> 0
+                }
+            )
+            seg.onPick = Runnable {
+                val mode = when (seg.index()) { 1 -> "on"; 2 -> "off"; else -> "auto" }
+                core.chatPrefs.setEncryptMode(account.id, session.peerId, mode)
+                Ui.notice(this, when (mode) {
+                    "on" -> "以后这条会话必须加密；对方不支持就不发"
+                    "off" -> "以后这条会话发明文"
+                    else -> "对方支持 OMEMO 就加密，不支持自动发明文"
+                })
+                refreshEncryptionBanner()
+            }
+            sh.custom(seg)
+            sh.note("OMEMO 只对单聊生效；群聊是否加密由群本身决定。")
+        }
+        sh.cancelRow().show()
     }
 
     private fun showInfo() {
@@ -4961,8 +5087,8 @@ class ThreadActivity : Activity(), Core.Listener {
             if (showMedia) {
                 // 先用元数据里的宽高（Matrix 会带 info.w/h）占位，没有就按消息类型给一个合理比例。
                 // 这样图片还在下载时气泡已经有稳定大小，不会聊了半天突然冒出一张图把列表顶开。
-                if (img && !isSticker && !isBubbleImage) {
-                    val ph = imagePlaceholder(ex)
+                if (img && !isSticker) {
+                    val ph = imagePlaceholder(ex, isBubbleImage)
                     val ilp2 = image.layoutParams as FrameLayout.LayoutParams
                     ilp2.width = ph.first
                     ilp2.height = ph.second
@@ -5011,7 +5137,7 @@ class ThreadActivity : Activity(), Core.Listener {
                         val bmp = BitmapFactory.decodeFile(m.localPath)
                         if (bmp != null) {
                             image.setImageBitmap(bmp)
-                            fitImage(image, bmp)
+                            fitImage(image, bmp, isBubbleImage)
                             if (isSticker) fitSticker(image, m)
                         } else {
                             image.setImageBitmap(null)
@@ -5027,7 +5153,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     val first = ImageCache.get(this@ThreadActivity).peek(url)
                     if (first != null) {
                         image.setImageBitmap(first)
-                        fitImage(image, first)
+                        fitImage(image, first, isBubbleImage)
                         if (isSticker) fitSticker(image, m)
                     } else {
                         image.setImageDrawable(null)
@@ -5046,7 +5172,7 @@ class ThreadActivity : Activity(), Core.Listener {
                             ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
                                 if (bmp != null && image.tag == msgKey) {
                                     image.setImageBitmap(bmp)
-                                    fitImage(image, bmp)
+                                    fitImage(image, bmp, isBubbleImage)
                                     if (isSticker) fitSticker(image, m)
                                 }
                             }
@@ -5057,7 +5183,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     val cached = ImageCache.get(this@ThreadActivity).peek(url)
                     if (cached != null) {
                         image.setImageBitmap(cached)
-                        fitImage(image, cached)
+                        fitImage(image, cached, isBubbleImage)
                         if (isSticker) fitSticker(image, m)
                     } else {
                         image.setImageBitmap(null)
@@ -5065,7 +5191,7 @@ class ThreadActivity : Activity(), Core.Listener {
                             // RecyclerView 复用后，晚到的图片不能盖到别的消息上。
                             if (bmp != null && image.tag == msgKey) {
                                 image.setImageBitmap(bmp)
-                                fitImage(image, bmp)
+                                fitImage(image, bmp, isBubbleImage)
                                 if (isSticker) fitSticker(image, m)
                             }
                         }
@@ -5078,7 +5204,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                 runOnUiThread {
                                     if (bmp != null) {
                                         image.setImageBitmap(bmp)
-                                        fitImage(image, bmp)
+                                        fitImage(image, bmp, isBubbleImage)
                                         if (isSticker) fitSticker(image, m)
                                     } else {
                                         mediaBox.visibility = View.GONE
@@ -5093,7 +5219,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                 runOnUiThread {
                                     if (bmp != null) {
                                         image.setImageBitmap(bmp)
-                                        fitImage(image, bmp)
+                                        fitImage(image, bmp, isBubbleImage)
                                         if (isSticker) fitSticker(image, m)
                                     } else {
                                         mediaBox.visibility = View.GONE
@@ -5336,10 +5462,11 @@ class ThreadActivity : Activity(), Core.Listener {
         iv.layoutParams = lp
     }
 
-    private fun fitImage(iv: ImageView, bmp: Bitmap) {
+    private fun fitImage(iv: ImageView, bmp: Bitmap, bubble: Boolean = false) {
         // adjustViewBounds + FIT_CENTER 会按图片真实宽高比显示；这里只负责别超过气泡宽度。
-        val maxW = (resources.displayMetrics.widthPixels * 0.48f).toInt()
-        val maxH = Ui.dp(this, 190f)
+        val maxW = if (bubble) resources.displayMetrics.widthPixels - Ui.dp(this, 72f)
+            else (resources.displayMetrics.widthPixels * 0.48f).toInt()
+        val maxH = if (bubble) Ui.dp(this, 360f) else Ui.dp(this, 190f)
         var w = bmp.width
         var h = bmp.height
         if (w > maxW) {
@@ -5350,6 +5477,12 @@ class ThreadActivity : Activity(), Core.Listener {
             w = (w.toFloat() * maxH / h).toInt()
             h = maxH
         }
+        // 气泡图片要跟普通文字气泡同一量级；太短的一句话不能缩成一个小方块。
+        if (bubble && w < Ui.dp(this, 132f)) {
+            val scale = Ui.dp(this, 132f).toFloat() / w
+            w = Ui.dp(this, 132f)
+            h = (h * scale).toInt().coerceAtMost(maxH)
+        }
         val lp = iv.layoutParams
         lp.width = w.coerceAtLeast(1)
         lp.height = h.coerceAtLeast(1)
@@ -5357,9 +5490,10 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     /** 图片下载前的稳定占位尺寸；有 info.w/h 就用真实比例，没有就用 4:3。 */
-    private fun imagePlaceholder(ex: JSONObject?): Pair<Int, Int> {
-        val maxW = (resources.displayMetrics.widthPixels * 0.48f).toInt()
-        val maxH = Ui.dp(this, 190f)
+    private fun imagePlaceholder(ex: JSONObject?, bubble: Boolean = false): Pair<Int, Int> {
+        val maxW = if (bubble) resources.displayMetrics.widthPixels - Ui.dp(this, 72f)
+            else (resources.displayMetrics.widthPixels * 0.48f).toInt()
+        val maxH = if (bubble) Ui.dp(this, 360f) else Ui.dp(this, 190f)
         var w = ex?.optInt("w", 0) ?: 0
         var h = ex?.optInt("h", 0) ?: 0
         if (w <= 0 || h <= 0) {
@@ -5375,7 +5509,10 @@ class ThreadActivity : Activity(), Core.Listener {
                 h = maxH
             }
         }
-        return Pair(w.coerceAtLeast(Ui.dp(this, 96f)), h.coerceAtLeast(Ui.dp(this, 72f)))
+        return Pair(
+            w.coerceAtLeast(Ui.dp(this, if (bubble) 132f else 96f)),
+            h.coerceAtLeast(Ui.dp(this, if (bubble) 96f else 72f))
+        )
     }
 
     private fun extraOf(m: Msg): JSONObject? {
@@ -6688,6 +6825,7 @@ class ThreadActivity : Activity(), Core.Listener {
         private const val REQ_MIC = 3006
         private const val REQ_ROOM_AVATAR = 3007
         private const val REQ_BG = 3008
+        private const val REQ_CUSTOM_STICKER = 3009
 
         private fun sameDay(a: Long, b: Long): Boolean {
             val ca = Calendar.getInstance()

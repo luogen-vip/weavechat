@@ -45,6 +45,11 @@ object StickerAssets {
     fun thumb(ctx: Context, asset: String, edgePx: Int = 150): Bitmap? {
         val key = asset + "@" + edgePx
         thumbs.get(key)?.let { return it }
+        if (asset.startsWith("custom:")) {
+            val bmp = decodeFile(File(asset.removePrefix("custom:")), edgePx)
+            if (bmp != null) thumbs.put(key, bmp)
+            return bmp
+        }
         val bmp = try {
             if (Build.VERSION.SDK_INT >= 28) {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.assets, asset)) { decoder, info, _ ->
@@ -71,7 +76,25 @@ object StickerAssets {
         if (bmp != null) thumbs.put(key, bmp)
         return bmp
     }
+    private fun decodeFile(f: File, edgePx: Int): Bitmap? {
+        if (!f.exists() || f.length() <= 0) return null
+        return try {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, o)
+            var sample = 1
+            while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= edgePx) sample *= 2
+            val real = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(f.absolutePath, real)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun copy(ctx: Context, asset: String): File? {
+        if (asset.startsWith("custom:")) {
+            val f = File(asset.removePrefix("custom:"))
+            return if (f.exists() && f.length() > 0) f else null
+        }
         return try {
             val name = asset.substringAfterLast('/')
             val dir = File(ctx.cacheDir, "stickers")

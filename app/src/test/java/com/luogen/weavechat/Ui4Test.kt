@@ -599,7 +599,7 @@ class Ui4Test {
         a.openTab(1)
         idle()
         val content = a.findViewById<ViewGroup>(android.R.id.content)
-        assertTrue("发现页应该能点创建群", clickText(content, "创建公开群 / 房间"))
+        assertTrue("发现页应该能点创建群", clickText(content, "创建 Matrix 房间"))
         idle()
         shoot(a, "22-create-group-sheet.png")
         val create = findText(content, "创建")

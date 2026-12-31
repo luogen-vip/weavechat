@@ -62,8 +62,11 @@ class Core private constructor(private val app: Context) {
         (accountId + "|" + peerId).hashCode()
 
     init {
-        // 系统通知设置里的“桌面图标角标”开关依赖一个带 setShowBadge(true) 的消息渠道。
-        // 如果只等第一条消息才创建，用户进设置时可能只看到“气泡通知”，看不到角标入口。
+        ensureNotificationChannels()
+    }
+
+    /** 每次进“我”页也补建一次渠道：升级后系统设置里才会出现“桌面图标角标”。 */
+    fun ensureNotificationChannels() {
         try {
             val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
             if (nm != null && android.os.Build.VERSION.SDK_INT >= 26) {
@@ -811,8 +814,33 @@ class Core private constructor(private val app: Context) {
             .putBoolean("mute:$accountId|$peerId", muted).apply()
     }
 
-    private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {
-        if (isSessionMuted(accountId, s.peerId)) return
+    /** 别的客户端发来设备验证时，不能只躺在「设备验证」页里；要像消息一样弹通知。 */
+    fun notifyVerification(accountId: String, flowId: String, userId: String, deviceId: String) {
+        if (!accounts.notifyEnabled()) return
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureNotificationChannels()
+        val i = Intent(app, com.luogen.weavechat.ui4.VerifyActivity::class.java)
+        i.putExtra("account", accountId)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(
+            app, ("verify:" + flowId).hashCode(), i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val b = Notification.Builder(app, "msg")
+            .setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
+            .setContentTitle("设备验证请求")
+            .setContentText((if (userId.isEmpty()) "另一台设备" else userId) +
+                (if (deviceId.isEmpty()) "" else " · " + deviceId) + " 想验证这台设备")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+        try {
+            nm.notify(("verify:" + flowId).hashCode(), b.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {        if (isSessionMuted(accountId, s.peerId)) return
         if (!accounts.notifyEnabled()) return
         // 多账号时，用户可能只想让“当前正在用的账号”弹通知。
         // 关掉关联后，其他账号的消息照常同步入库，只是不弹通知，避免混淆。

@@ -56,6 +56,7 @@ internal class MatrixCrypto private constructor(
     private var warnedKeyUpload: Boolean = false
     private val vreqs = LinkedHashMap<String, VerificationRequest>()
     private val sasMap = LinkedHashMap<String, Sas>()
+    private val verifiedNotice = HashSet<String>()
 
     @Synchronized
     @Throws(Exception::class)
@@ -82,6 +83,7 @@ internal class MatrixCrypto private constructor(
         val next = sync.optString("next_batch", "")
 
         val res = machine.receiveSyncChanges(toDevice, lists, counts, fallback, next, decryptSettings)
+        lastError = ""
         if (res.roomKeyInfos != null) {
             for (info in res.roomKeyInfos) {
                 if (info.roomId == null) continue
@@ -92,6 +94,15 @@ internal class MatrixCrypto private constructor(
                 if (s != null) backend.loadHistory(s, 100)
                 core.dispatchMessages(acc.id, rid)
             }
+        }
+        try {
+            for (r in verificationRequests()) {
+                val id = r[0]
+                if (verifiedNotice.add(id)) {
+                    core.notifyVerification(acc.id, id, r[1], r[2])
+                }
+            }
+        } catch (_: Exception) {
         }
         pump()
     }
@@ -151,6 +162,11 @@ internal class MatrixCrypto private constructor(
         } catch (_: Exception) {
             "设备 " + acc.deviceId
         }
+    }
+
+    /** 释放 Rust 加密核心；重建本地 store 前必须先调用，否则文件仍被打开。 */
+    fun close() {
+        try { machine.close() } catch (_: Exception) {}
     }
 
     /** 只返回密钥请求错误；解密失败不算“密钥上传失败”，避免提示条永远红着。 */
@@ -295,6 +311,19 @@ internal class MatrixCrypto private constructor(
         lastError = ""
         if (type == RequestType.KEYS_UPLOAD) warnedKeyUpload = false
         return true
+    }
+
+    /** 主动向另一台设备发起验证；返回 flowId，调用方把请求发出去。 */
+    @Synchronized
+    @Throws(Exception::class)
+    fun requestVerification(userId: String, deviceId: String): String {
+        val res = machine.requestVerificationWithDevice(userId, deviceId, listOf("m.sas.v1"))
+            ?: throw IllegalStateException("对方设备不支持验证")
+        val req = res.verification
+        val id = req.flowId()
+        vreqs[id] = req
+        sendOutgoing(res.request)
+        return id
     }
 
     // ---------------- 设备验证（SAS） ----------------
@@ -467,27 +496,49 @@ internal class MatrixCrypto private constructor(
             }
             // 目录带上真实 deviceId：设备身份换了就换一套全新加密库，
             // 避免旧 deviceId 的密钥、会话和账户状态互相污染。
-            val dir = File(
-                core.context().filesDir,
-                "crypto/" + safe(acc.userId) + "-" + acc.id + "-" + safe(acc.deviceId)
-            )
+            val dir = storeDir(core, acc)
             if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建加密存储目录")
-            val m = try {
-                OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
-            } catch (first: Exception) {
-                // 老版本/旧加密库留下的 store 可能和当前 Rust 核心 schema 不兼容，
-                // 表现是启动即报 “invalid type: map, expected a sequence”，
-                // 之后所有加密消息都缺房间密钥。损坏的 store 无法继续用，
-                // 保留一份备份后重建；有效的新 store 会重新上传设备密钥并收房间密钥。
-                val msg = first.message.orEmpty()
-                android.util.Log.e("WeaveCrypto", "加密库加载失败，将重建：" + msg, first)
+            val probe = DecryptionSettings(TrustRequirement.UNTRUSTED)
+            fun open(): OlmMachine = OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
+            fun probeStore(m: OlmMachine) {
+                // 构造函数不一定会立刻反序列化账户/会话；损坏的 store 往往要到
+                // 第一次 receiveSyncChanges 才报 “invalid type: map, expected a sequence”。
+                // 这里用一次空 sync 做启动自检，坏库在启动时就重建，而不是等用户发消息才失败。
+                m.receiveSyncChanges(
+                    "[]", DeviceLists(ArrayList(), ArrayList()),
+                    HashMap<String, Int>(), ArrayList(), "", probe
+                )
+            }
+            fun looksBroken(e: Throwable): Boolean {
+                val s = (e.message ?: e.toString()).lowercase()
+                return s.contains("invalid type") || s.contains("expected a sequence") ||
+                    s.contains("expected a map") || s.contains("bad json") || s.contains("serialization")
+            }
+            fun rebuildDir(why: String) {
+                android.util.Log.e("WeaveCrypto", "加密库不可用，重建：" + why)
                 val backup = File(dir.parentFile, dir.name + "-broken-" + System.currentTimeMillis())
                 try {
                     if (dir.exists()) dir.renameTo(backup)
                 } catch (_: Exception) {
                 }
-                if (!dir.exists() && !dir.mkdirs()) throw IOException("无法重建加密存储目录", first)
-                OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
+                if (!dir.exists() && !dir.mkdirs()) throw IOException("无法重建加密存储目录")
+            }
+            fun rebuild(old: OlmMachine?, why: String): OlmMachine {
+                try { old?.close() } catch (_: Exception) {}
+                rebuildDir(why)
+                return open()
+            }
+            var m = try {
+                open()
+            } catch (first: Exception) {
+                rebuild(null, first.message.orEmpty())
+            }
+            try {
+                probeStore(m)
+            } catch (e: Exception) {
+                if (!looksBroken(e)) throw e
+                m = rebuild(m, e.message.orEmpty())
+                probeStore(m)
             }
             val c = MatrixCrypto(backend, acc, core, m)
             c.pump()
@@ -496,6 +547,13 @@ internal class MatrixCrypto private constructor(
 
         private fun safe(s: String?): String =
             s?.replace(Regex("[^A-Za-z0-9._-]"), "_") ?: "account"
+
+        /** 这台账号+设备对应的加密库目录。重建/重置时也要用同一条路径。 */
+        @JvmStatic
+        fun storeDir(core: Core, acc: Account): File = File(
+            core.context().filesDir,
+            "crypto/" + safe(acc.userId) + "-" + acc.id + "-" + safe(acc.deviceId)
+        )
 
         private fun strList(a: JSONArray?): MutableList<String> {
             val out = ArrayList<String>()
