@@ -1062,6 +1062,38 @@ object EmojiCatalog {
 🤾|手球|handball
 🤼|摔跤|wrestlers
 """
+    ) + pack(
+        FOOD, """
+🧊|冰块|ice cube
+"""
+    ) + pack(
+        OBJECT, """
+🪠|皮搋子|plunger
+🪤|捕鼠夹|mousetrap
+🪦|墓碑|headstone
+🪧|牌子|placard
+🫀|心脏|anatomical heart
+🫁|肺|lungs
+🦺|反光背心|safety vest
+🪩|迪斯科球|disco ball
+"""
+    ) + pack(
+        GESTURE, """
+🫂|拥抱|hug
+"""
+    ) + pack(
+        NATURE, """
+🪐|行星|planet
+"""
+    ) + pack(
+        ANIMAL, """
+🦮|导盲犬|guide dog
+"""
+    ) + pack(
+        TRAVEL, """
+🛻|皮卡|pickup truck
+🛴|滑板车|kick scooter
+"""
     )
 
     fun tab(t: Int): List<EmojiEntry> = all.filter { it.tab == t }
