@@ -228,6 +228,11 @@ class DiscoverPane(
                 val av = Ui.Avatar(ctx)
                 row.addView(av, LinearLayout.LayoutParams(Ui.dp(ctx, 30f), Ui.dp(ctx, 30f)))
                 av.set(if (c.name.isEmpty()) c.peerId.take(1) else c.name.take(1))
+                if (c.avatar.isNotEmpty()) {
+                    val hit = ImageCache.get(ctx).peek(c.avatar)
+                    if (hit != null) av.bitmap(hit)
+                    else ImageCache.get(ctx).load(account.id, c.avatar) { bmp -> if (bmp != null) av.bitmap(bmp) }
+                }
                 val t = Ui.text(ctx, if (c.name.isEmpty()) c.peerId else c.name, 13f, Theme.INK)
                 t.maxLines = 1
                 t.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
