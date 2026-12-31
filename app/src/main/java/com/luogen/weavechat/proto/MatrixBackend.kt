@@ -74,6 +74,14 @@ class MatrixBackend(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
+    /** 加入/申请房间不能等 45 秒：点按钮后必须尽快给结果。 */
+    private val quickHttp = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
 
     @Volatile
     private var running = false
@@ -591,6 +599,12 @@ class MatrixBackend(
         val ex = JSONObject()
         val html = c.optString("formatted_body")
         if (html.isNotEmpty()) ex.put("html", html)
+        val bubbleMeta = c.optJSONObject("org.weavechat.bubble")
+        if (bubbleMeta != null) {
+            ex.put("bubbleImage", true)
+            ex.put("bubbleKey", bubbleMeta.optString("key"))
+            ex.put("text", bubbleMeta.optString("text", body))
+        }
         val stickerMeta = c.optJSONObject("org.weavechat.sticker")
         if (stickerMeta != null) {
             ex.put("sticker", true)
@@ -1393,6 +1407,13 @@ class MatrixBackend(
                     st.put("mime", mime)
                     body.put("org.weavechat.sticker", st)
                 }
+                if (ex.optBoolean("bubbleImage", false)) {
+                    // 气泡图片已经在图片本体里画好气泡和尾巴，接收端只按“裸图”显示。
+                    val bb = JSONObject()
+                    bb.put("key", ex.optString("bubbleKey"))
+                    bb.put("text", ex.optString("text", local.body))
+                    body.put("org.weavechat.bubble", bb)
+                }
                 val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
                 if (isEncryptedRoom(s.peerId)) {
                     // 加密房间：附件本体也用 AES-CTR 加密后再上传，密钥随事件一起被 Megolm 加密
@@ -1920,30 +1941,63 @@ class MatrixBackend(
 
     override fun acceptInvite(roomId: String, cb: ChatBackend.Callback<String>) {
         io.execute {
+            val joinPath = "/_matrix/client/v3/rooms/" + enc(roomId) + "/join"
+            var joinError: Exception? = null
             try {
-                raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/join", JSONObject())
-                var s = core.db.session(acc.id, roomId)
-                if (s == null) s = core.ensureSession(acc.id, roomId, displayName(roomId), "group")
+                // 直接 join 成功：立刻落库并让界面消失，不依赖下一次 sync。
+                val r = quick("POST", joinPath, JSONObject())
+                val realId = r.optString("room_id").ifEmpty { roomId }
+                var s = core.db.session(acc.id, realId) ?: core.db.session(acc.id, roomId)
+                if (s == null) s = core.ensureSession(acc.id, realId, displayName(realId), "group")
                 s.joined = true
                 core.db.upsertSession(s)
                 core.refreshSessions()
-                cb.onOk(roomId)
+                cb.onOk(realId)
+                return@execute
             } catch (e: Exception) {
-                // 有些房间是 knock（需要管理员批准）。join 失败后再尝试申请，
-                // 成功后先建一个未加入的会话，等管理员批准后同步会自动补进来。
-                try {
-                    raw("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/knock", JSONObject())
-                    var s = core.db.session(acc.id, roomId)
-                    if (s == null) s = core.ensureSession(acc.id, roomId, displayName(roomId), "group")
-                    s.joined = false
-                    core.db.upsertSession(s)
-                    core.refreshSessions()
-                    cb.onOk(roomId)
-                } catch (_: Exception) {
-                    cb.onErr(msg(e))
-                }
+                joinError = e
+            }
+            // join 失败不一定是“不能进”：申请制房间会返回 403，需要再试 knock。
+            // 只有 knock 也失败才把 join 的原始错误交给界面，错误文案才不会误导。
+            try {
+                quick("POST", "/_matrix/client/v3/rooms/" + enc(roomId) + "/knock", JSONObject())
+                var s = core.db.session(acc.id, roomId)
+                if (s == null) s = core.ensureSession(acc.id, roomId, displayName(roomId), "group")
+                // knock 只是提交申请，不能把 joined 设成 true，否则会假装已经进群。
+                s.joined = false
+                core.db.upsertSession(s)
+                core.refreshSessions()
+                cb.onOk("knock:" + roomId)
+            } catch (knockError: Exception) {
+                val je = joinError
+                val joinText = je?.message.orEmpty()
+                val knockText = knockError.message.orEmpty()
+                cb.onErr(
+                    if (joinText.contains("403") || joinText.contains("不允许") || joinText.contains("forbidden")) {
+                        "服务器不允许直接加入，申请也被拒绝：$knockText"
+                    } else {
+                        "加入失败：$joinText；申请加入也失败：$knockText"
+                    }
+                )
             }
         }
+    }
+
+    /** 加入房间专用：最多等 15 秒，超时明确报错，不会让按钮看起来“没反应”。 */
+    private fun quick(method: String, pathAndQuery: String, body: JSONObject?): JSONObject {
+        val url = (baseUrl() + pathAndQuery).toHttpUrlOrNull() ?: throw IOException("服务器地址无效")
+        val rb = Request.Builder().url(url).header("Authorization", "Bearer " + token())
+        val reqBody = body?.toString()?.toRequestBody(JSON)
+        when (method) {
+            "GET" -> rb.get()
+            "PUT" -> rb.put(reqBody ?: "{}".toRequestBody(JSON))
+            "POST" -> rb.post(reqBody ?: "{}".toRequestBody(JSON))
+            else -> rb.method(method, reqBody)
+        }
+        val resp = quickHttp.newCall(rb.build()).execute()
+        val text = resp.body?.string() ?: ""
+        if (!resp.isSuccessful) throw IOException(errText(resp.code, text))
+        return if (text.isEmpty()) JSONObject() else JSONObject(text)
     }
 
     override fun myPower(peerId: String): Int {

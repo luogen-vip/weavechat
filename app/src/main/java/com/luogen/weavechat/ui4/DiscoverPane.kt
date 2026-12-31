@@ -461,12 +461,14 @@ class DiscoverPane(
         for (u in list) {
             if (Addr.of(u.id) == Addr.XMPP && !Addr.validXmppJid(u.id)) continue
             val name = if (u.name.isEmpty()) u.id else u.name
+            val self = u.id.trim().equals(account.userId.trim(), ignoreCase = true)
             addRow(
                 u.avatar, seed(u.id), name,
-                u.id + (if (u.friend) " · 已加好友" else ""),
-                "私聊", false
+                u.id + (if (self) " · 这是你自己" else if (u.friend) " · 已加好友" else ""),
+                if (self) "这是你" else "私聊", false
             ) {
-                host.pickedUser(u.id, u.name)
+                if (self) (context as? android.app.Activity)?.let { Ui.notice(it, "这是你自己的账号，不用和自己私聊。") }
+                else host.pickedUser(u.id, u.name)
             }
         }
     }
@@ -477,8 +479,10 @@ class DiscoverPane(
             note(bad)
             return
         }
-        addRow("", seed(id), id, "没有公开资料，按这个 ID 直接建会话", "私聊", true) {
-            host.pickedUser(id, id)
+        val self = id.trim().equals(account.userId.trim(), ignoreCase = true)
+        addRow("", seed(id), id, if (self) "这是你自己的账号" else "没有公开资料，按这个 ID 直接建会话", if (self) "这是你" else "私聊", true) {
+            if (self) (context as? android.app.Activity)?.let { Ui.notice(it, "这是你自己的账号，不用和自己私聊。") }
+            else host.pickedUser(id, id)
         }
     }
 

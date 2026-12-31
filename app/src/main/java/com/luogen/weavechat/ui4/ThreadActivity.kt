@@ -50,6 +50,7 @@ import com.luogen.weavechat.core.UserInfo
 import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
+import com.luogen.weavechat.util.BubbleImage
 import com.luogen.weavechat.util.Err
 import com.luogen.weavechat.util.Fmt
 import com.luogen.weavechat.util.ImageCache
@@ -116,6 +117,13 @@ class ThreadActivity : Activity(), Core.Listener {
     private val memberStatus = HashMap<String, Array<String>>()
     private var presenceFetchedAt = 0L
     private var highlightKey: String? = null
+    /** 气泡图片模式：只影响下一条文字消息，不替换原有文字气泡设置。 */
+    private var bubbleImageMode = false
+    private var pendingBubble: BubbleStyle? = null
+    private var bubblePreviewRow: LinearLayout? = null
+    private var bubblePreviewText: TextView? = null
+    private var bubbleStyleBtn: TextView? = null
+    private var bubbleModeIcon: LinearLayout? = null
     private var memberFooter: TextView? = null
     private var memberQuery: EditText? = null
     private var memberPending: MutableList<UserInfo> = ArrayList()
@@ -405,19 +413,35 @@ class ThreadActivity : Activity(), Core.Listener {
             )
             val t = Ui.text(this, "这是别人拉你进的群，加入后才能收发消息", 12f, Theme.INK)
             invite.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val j = Ui.pill(this, "加入", true) {
+            val j = Ui.pill(this, "加入", true, null)
+            j.setOnClickListener {
+                // 点下去必须立刻有反馈：网络慢时按钮变“正在加入…”，不会再像没反应。
+                j.text = "正在加入…"
+                j.isEnabled = false
+                Ui.notice(this, "正在加入这个房间…")
                 backend.acceptInvite(session.peerId, object : ChatBackend.Callback<String> {
                     override fun onOk(value: String) {
                         runOnUiThread {
-                            session.joined = true
-                            invite.visibility = View.GONE
-                            Ui.notice(this@ThreadActivity, "已加入这个群")
-                            reload(true)
+                            j.text = "加入"
+                            j.isEnabled = true
+                            if (value.startsWith("knock:")) {
+                                // 申请制房间：keep the button disabled，避免连点重复提交。
+                                j.text = "已申请"
+                                j.isEnabled = false
+                                Ui.notice(this@ThreadActivity, "已提交加入申请，等管理员批准")
+                            } else {
+                                session.joined = true
+                                invite.visibility = View.GONE
+                                Ui.notice(this@ThreadActivity, "已加入这个群")
+                                reload(true)
+                            }
                         }
                     }
 
                     override fun onErr(message: String) {
                         runOnUiThread {
+                            j.text = "加入"
+                            j.isEnabled = true
                             Ui.notice(this@ThreadActivity, "加入失败：" + Err.friendly(message))
                         }
                     }
@@ -925,6 +949,10 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun buildComposer(): View {
+        val outer = Ui.col(this)
+        val preview = buildBubblePreviewRow()
+        bubblePreviewRow = preview
+        outer.addView(preview)
         val bar = Ui.row(this)
         bar.setPadding(
             Ui.dp(this, 8f), Ui.dp(this, 8f),
@@ -951,6 +979,11 @@ class ThreadActivity : Activity(), Core.Listener {
         addIcon(Glyph.IMAGE) { pickImage() }
         addIcon(Glyph.PLUS) { openAttachSheet() }
         addIcon(Glyph.MIC) { startVoiceRecord() }
+        val mode = Ui.iconButton(this, Glyph.CHAT, Theme.SUB) { toggleBubbleImageMode() }
+        mode.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 28f), Ui.dp(this, 46f))
+        mode.tag = "bubble-mode"
+        bubbleModeIcon = mode
+        field.addView(mode)
 
         input = EditText(this)
         input.hint = null
@@ -1008,6 +1041,7 @@ class ThreadActivity : Activity(), Core.Listener {
             override fun afterTextChanged(e: Editable?) {
                 val text = e?.toString().orEmpty()
                 hint.visibility = if (text.isEmpty() && !input.hasFocus()) View.VISIBLE else View.GONE
+                if (bubbleImageMode) refreshBubblePreview()
                 if (text.endsWith("@") && !suppressMention && session.isGroup()) {
                     showMentionPicker()
                 }
@@ -1036,7 +1070,123 @@ class ThreadActivity : Activity(), Core.Listener {
                 false
             }
         }
-        return bar
+        outer.addView(bar)
+        refreshBubblePreview()
+        return outer
+    }
+
+    private fun buildBubblePreviewRow(): LinearLayout {
+        val row = Ui.row(this)
+        row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 5f), Ui.dp(this, 14f), 0)
+        row.visibility = View.GONE
+        // 让预览气泡靠右，和真正发出去的气泡方向一致。
+        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val tv = TextView(this)
+        tv.maxWidth = (resources.displayMetrics.widthPixels * 0.62f).toInt()
+        tv.includeFontPadding = false
+        tv.setLineSpacing(Ui.dp(this, 2.5f).toFloat(), 1f)
+        bubblePreviewText = tv
+        row.addView(tv, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        val style = Ui.pill(this, "样式", false, Runnable { pickNextBubbleStyle() })
+        val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
+        slp.leftMargin = Ui.dp(this, 8f)
+        row.addView(style, slp)
+        bubbleStyleBtn = style
+        return row
+    }
+
+    private fun previewStyle(): BubbleStyle =
+        pendingBubble ?: Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId)
+
+    private fun refreshBubblePreview() {
+        val row = bubblePreviewRow ?: return
+        val tv = bubblePreviewText ?: return
+        val mode = bubbleImageMode
+        bubbleModeIcon?.getChildAt(0)?.let {
+            if (it is IconView) it.color(if (mode) Theme.ACCENT else Theme.SUB)
+        }
+        if (!mode) {
+            row.visibility = View.GONE
+            return
+        }
+        val text = input.text.toString()
+        val style = previewStyle()
+        tv.background = Ui.BubbleBg(this, true, style)
+        tv.setPadding(
+            Ui.dp(this, style.padH()), Ui.dp(this, style.padV()),
+            Ui.dp(this, style.padH()), Ui.dp(this, style.padV())
+        )
+        tv.setTextColor(style.textColor(true))
+        tv.setTextSize(style.textSp())
+        tv.text = if (text.isEmpty()) "在下面输入文字，这里会实时预览" else text
+        tv.alpha = if (text.isEmpty()) 0.62f else 1f
+        bubbleStyleBtn?.text = "样式：" + BubbleImage.label(style)
+        row.visibility = View.VISIBLE
+    }
+
+    private fun toggleBubbleImageMode() {
+        val s = Sheet.of(this).title("发送方式")
+        s.note("普通文字气泡保持原样；气泡图片会把当前气泡和文字画成一张真正的图片发出去，对方用什么客户端都能看到同样的气泡。每一句都可以单独换样式。")
+        s.item(Glyph.CHAT, "普通文字气泡" + if (!bubbleImageMode) "（当前）" else "", Theme.INK) {
+            bubbleImageMode = false
+            refreshBubblePreview()
+            Ui.notice(this, "已切回普通文字气泡")
+        }
+        s.item(Glyph.IMAGE, "气泡图片" + if (bubbleImageMode) "（当前）" else "", Theme.ACCENT) {
+            bubbleImageMode = true
+            refreshBubblePreview()
+            Ui.notice(this, "气泡图片已开启；先输入文字预览，再发送")
+        }
+        s.item(Glyph.CHAT, "选择下一条气泡样式", Theme.INK) { pickNextBubbleStyle() }
+        if (bubbleImageMode) {
+            s.item(Glyph.CLOSE, "关闭气泡图片，保留样式", Theme.SUB) {
+                bubbleImageMode = false
+                refreshBubblePreview()
+            }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun pickNextBubbleStyle() {
+        val s = Sheet.of(this).title("下一条用哪种气泡")
+        s.note("只作用于下一条消息，不会改这个聊天的默认气泡；发完自动回到当前聊天的样式。")
+        s.item(Glyph.CHAT, "跟随当前聊天 · " + Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId).label, Theme.INK) {
+            pendingBubble = null
+            refreshBubblePreview()
+        }
+        for (b in BubbleStyle.values()) {
+            s.item(Glyph.CHAT, b.label + " · " + b.tagline, Theme.INK) {
+                pendingBubble = b
+                if (!bubbleImageMode) bubbleImageMode = true
+                refreshBubblePreview()
+                Ui.notice(this, "下一条用「" + b.label + "」气泡图片")
+            }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun sendBubbleImage(text: String) {
+        val style = previewStyle()
+        val maxW = (resources.displayMetrics.widthPixels - Ui.dp(this, 96f)).coerceAtLeast(Ui.dp(this, 180f))
+        val bmp = BubbleImage.render(this, text, style, true, maxW)
+        if (bmp == null) {
+            Ui.notice(this, "这条文字没法画成气泡图片")
+            return
+        }
+        val f = BubbleImage.savePng(this, bmp, style.key)
+        bmp.recycle()
+        if (f == null) {
+            Ui.notice(this, "气泡图片写入失败，请再试一次")
+            return
+        }
+        core.sendBubbleImage(account, session, Uri.fromFile(f), style.key, text)
+        input.setText("")
+        pendingBubble = null
+        refreshBubblePreview()
+        reload(true)
     }
 
     private fun showMentionPicker() {
@@ -1296,6 +1446,15 @@ class ThreadActivity : Activity(), Core.Listener {
         if (t.isEmpty()) return
         backend.sendTyping(session.peerId, false)
         lastTyping = 0
+        if (bubbleImageMode) {
+            if (replyTarget != null) {
+                Ui.notice(this, "气泡图片暂不支持回复引用，这条先按普通文字发出")
+            } else {
+                sendBubbleImage(t)
+                markRead()
+                return
+            }
+        }
         input.setText("")
         val target = replyTarget
         if (target != null) {
@@ -3378,22 +3537,38 @@ class ThreadActivity : Activity(), Core.Listener {
         note.setPadding(0, Ui.dp(this, 4f), 0, Ui.dp(this, 8f))
         card.addView(note)
         val row = Ui.row(this)
-        val yes = Ui.primary(this, "接受 / 申请加入", Runnable {
+        val yes = Ui.primary(this, "接受 / 申请加入", null)
+        yes.setOnClickListener {
+            yes.text = "正在加入…"
+            yes.isEnabled = false
+            Ui.notice(this, "正在加入这个房间…")
             backend.acceptInvite(session.peerId, object : ChatBackend.Callback<String> {
                 override fun onOk(value: String) {
                     val fresh = core.db.session(account.id, session.peerId)
-                    session.joined = fresh?.joined ?: false
+                    val knocked = value.startsWith("knock:")
+                    session.joined = if (knocked) false else (fresh?.joined ?: true)
                     runOnUiThread {
-                        if (session.joined) card.visibility = View.GONE
-                        Ui.notice(this@ThreadActivity, if (session.joined) "已加入房间" else "已提交加入申请")
+                        yes.text = if (knocked) "已申请，等批准" else "接受 / 申请加入"
+                        yes.isEnabled = true
+                        if (session.joined) {
+                            card.visibility = View.GONE
+                            Ui.notice(this@ThreadActivity, "已加入房间")
+                        } else {
+                            note.text = "申请已提交，管理员批准后会自动进群。"
+                            Ui.notice(this@ThreadActivity, "已提交加入申请，等管理员批准")
+                        }
                         reload(true)
                     }
                 }
                 override fun onErr(message: String) {
-                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                    runOnUiThread {
+                        yes.text = "接受 / 申请加入"
+                        yes.isEnabled = true
+                        Ui.notice(this@ThreadActivity, Err.friendly(message))
+                    }
                 }
             })
-        })
+        }
         row.addView(yes, LinearLayout.LayoutParams(0, Ui.dp(this, 40f), 1f))
         val no = Ui.pill(this, "拒绝", false, Runnable {
             backend.leaveRoom(session.peerId, object : ChatBackend.Callback<String> {
@@ -3474,6 +3649,22 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         if (session.isGroup() && account.isMatrix() && backend.myPower(session.peerId) >= 50) {
             s.item(Glyph.STAR, "固定 / 取消固定到群", Theme.INK) { togglePin(m) }
+        }
+        val stickerExtra = try { extraOf(m) } catch (_: Exception) { null }
+        if (m.kind == "image" && stickerExtra?.optBoolean("sticker", false) == true) {
+            val current = stickerExtra.optString("stickerSize")
+            fun setSize(v: String, label: String) {
+                val ex = JSONObject(stickerExtra.toString())
+                ex.put("stickerSize", v)
+                if (m.msgId.isNotEmpty()) core.db.updateExtra(account.id, m.msgId, ex.toString())
+                else core.db.updateExtraById(account.id, m.id, ex.toString())
+                reload(false)
+                Ui.notice(this, "贴纸已换成" + label)
+            }
+            val mark = { v: String -> if (current == v) " ✓" else "" }
+            s.item(Glyph.IMAGE, "小贴纸" + mark("small"), Theme.INK) { setSize("small", "小号") }
+            s.item(Glyph.IMAGE, "中贴纸" + mark("medium"), Theme.INK) { setSize("medium", "中号") }
+            s.item(Glyph.IMAGE, "大贴纸" + mark("large"), Theme.INK) { setSize("large", "大号") }
         }
         if (m.kind == "image" || m.kind == "video" || m.kind == "audio" || m.kind == "file") {
             s.item(Glyph.IMAGE, "保存到手机", Theme.INK) { saveMedia(m) }
@@ -4557,6 +4748,8 @@ class ThreadActivity : Activity(), Core.Listener {
             val msgKey = keyOf(m)
             val ex = extraOf(m)
             val isSticker = ex?.optBoolean("sticker", false) == true
+            // 气泡图片本身已经画好气泡、投影和尾巴，不能再套一层聊天外框。
+            val isBubbleImage = ex?.optBoolean("bubbleImage", false) == true
             val videoThumb = if (video) ex?.optString("thumb").orEmpty() else ""
             val localVideo = video && !TextUtils.isEmpty(m.localPath) && File(m.localPath).exists()
             val showMedia = img || (video && (videoThumb.isNotEmpty() || localVideo))
@@ -4599,16 +4792,12 @@ class ThreadActivity : Activity(), Core.Listener {
                 )
             }
             if (showMedia) {
-                image.background = if (isSticker) null else Ui.BubbleBg(
+                image.background = if (isSticker || isBubbleImage) null else Ui.BubbleBg(
                     this@ThreadActivity, out, bubble,
                     if (bubble == BubbleStyle.STICKER) 16f else 0f
                 )
-                image.setPadding(
-                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f),
-                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f),
-                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f),
-                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f)
-                )
+                val mediaPad = if (isSticker || isBubbleImage) 0 else Ui.dp(this@ThreadActivity, 3f)
+                image.setPadding(mediaPad, mediaPad, mediaPad, mediaPad)
                 if (img && ex?.optBoolean("animated", false) == true &&
                     !TextUtils.isEmpty(m.localPath) && m.localPath.endsWith(".webp") &&
                     Build.VERSION.SDK_INT >= 28
@@ -4624,7 +4813,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                 d.start()
                             }
                             image.setImageDrawable(d)
-                            if (isSticker) fitSticker(image)
+                            if (isSticker) fitSticker(image, m)
                             shown = true
                         }
                     } catch (_: Exception) {
@@ -4635,7 +4824,7 @@ class ThreadActivity : Activity(), Core.Listener {
                         if (bmp != null) {
                             image.setImageBitmap(bmp)
                             fitImage(image, bmp)
-                            if (isSticker) fitSticker(image)
+                            if (isSticker) fitSticker(image, m)
                         } else {
                             image.setImageBitmap(null)
                         }
@@ -4646,7 +4835,15 @@ class ThreadActivity : Activity(), Core.Listener {
                     // 别人发来的动态贴纸：ImageCache 的普通 load() 只有第一帧，
                     // 这里取原始 WebP 解码成 AnimatedImageDrawable，收到后也继续动。
                     val url = m.mediaUrl
-                    image.setImageDrawable(null)
+                    // 先用已经缓存的第一帧顶住；动画解码是异步的，不能先清空留白。
+                    val first = ImageCache.get(this@ThreadActivity).peek(url)
+                    if (first != null) {
+                        image.setImageBitmap(first)
+                        fitImage(image, first)
+                        if (isSticker) fitSticker(image, m)
+                    } else {
+                        image.setImageDrawable(null)
+                    }
                     ImageCache.get(this@ThreadActivity).animatedDrawable(account.id, url) { d ->
                         if (image.tag != msgKey) return@animatedDrawable
                         if (d != null) {
@@ -4655,14 +4852,14 @@ class ThreadActivity : Activity(), Core.Listener {
                                 d.start()
                             }
                             image.setImageDrawable(d)
-                            if (isSticker) fitSticker(image)
+                            if (isSticker) fitSticker(image, m)
                         } else {
                             // 解码失败时退回首帧，至少不是空白。
                             ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
                                 if (bmp != null && image.tag == msgKey) {
                                     image.setImageBitmap(bmp)
                                     fitImage(image, bmp)
-                                    if (isSticker) fitSticker(image)
+                                    if (isSticker) fitSticker(image, m)
                                 }
                             }
                         }
@@ -4673,7 +4870,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     if (cached != null) {
                         image.setImageBitmap(cached)
                         fitImage(image, cached)
-                        if (isSticker) fitSticker(image)
+                        if (isSticker) fitSticker(image, m)
                     } else {
                         image.setImageBitmap(null)
                         ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
@@ -4681,7 +4878,7 @@ class ThreadActivity : Activity(), Core.Listener {
                             if (bmp != null && image.tag == msgKey) {
                                 image.setImageBitmap(bmp)
                                 fitImage(image, bmp)
-                                if (isSticker) fitSticker(image)
+                                if (isSticker) fitSticker(image, m)
                             }
                         }
                     }
@@ -4694,7 +4891,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                     if (bmp != null) {
                                         image.setImageBitmap(bmp)
                                         fitImage(image, bmp)
-                                        if (isSticker) fitSticker(image)
+                                        if (isSticker) fitSticker(image, m)
                                     } else {
                                         mediaBox.visibility = View.GONE
                                         body.visibility = View.VISIBLE
@@ -4709,7 +4906,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                     if (bmp != null) {
                                         image.setImageBitmap(bmp)
                                         fitImage(image, bmp)
-                                        if (isSticker) fitSticker(image)
+                                        if (isSticker) fitSticker(image, m)
                                     } else {
                                         mediaBox.visibility = View.GONE
                                         body.visibility = View.VISIBLE
@@ -4918,8 +5115,13 @@ class ThreadActivity : Activity(), Core.Listener {
         startActivity(i)
     }
 
-    private fun fitSticker(iv: ImageView) {
-        val side = Ui.dp(this, 152f)
+    private fun fitSticker(iv: ImageView, m: Msg) {
+        val size = try { extraOf(m)?.optString("stickerSize") ?: "" } catch (_: Exception) { "" }
+        val side = when (size) {
+            "small" -> Ui.dp(this, 108f)
+            "large" -> Ui.dp(this, 208f)
+            else -> Ui.dp(this, 152f)
+        }
         iv.maxWidth = side
         iv.maxHeight = side
         val lp = iv.layoutParams

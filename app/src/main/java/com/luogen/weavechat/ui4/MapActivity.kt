@@ -20,6 +20,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -64,6 +66,7 @@ class MapActivity : Activity() {
     private lateinit var searchEdit: EditText
     private lateinit var results: LinearLayout
     private lateinit var searchScroll: ScrollView
+    private lateinit var loading: TextView
 
     private var ready = false
     private var selectedLat = Double.NaN
@@ -78,8 +81,69 @@ class MapActivity : Activity() {
     private var lastQueryAt = 0L
     private var searchGen = 0
     private val main = Handler(Looper.getMainLooper())
-    private val searchPool = Executors.newSingleThreadExecutor()
-    private val http = OkHttpClient()
+    // 搜索是可取消语义（用 searchGen 丢弃旧结果），不能排成单队列让第二次搜索等第一次超时。
+    private val searchPool = Executors.newFixedThreadPool(2)
+    // 搜索最多等 6 秒；公共地理编码站被限流时不能一直停在“正在搜索…”。
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+    private val searchCache = HashMap<String, JSONArray>()
+    private val searchPrefs by lazy { getSharedPreferences("map-search", MODE_PRIVATE) }
+    private val commonPlaces = mapOf(
+        "北京" to doubleArrayOf(39.9042, 116.4074),
+        "上海" to doubleArrayOf(31.2304, 121.4737),
+        "广州" to doubleArrayOf(23.1291, 113.2644),
+        "深圳" to doubleArrayOf(22.5431, 114.0579),
+        "杭州" to doubleArrayOf(30.2741, 120.1551),
+        "成都" to doubleArrayOf(30.5728, 104.0668),
+        "重庆" to doubleArrayOf(29.5630, 106.5516),
+        "武汉" to doubleArrayOf(30.5928, 114.3055),
+        "西安" to doubleArrayOf(34.3416, 108.9398),
+        "昆明" to doubleArrayOf(25.0389, 102.7183),
+        "保山" to doubleArrayOf(25.1120, 99.1610),
+        "香港" to doubleArrayOf(22.3193, 114.1694),
+        "台北" to doubleArrayOf(25.0330, 121.5654),
+        "东京" to doubleArrayOf(35.6762, 139.6503),
+        "伦敦" to doubleArrayOf(51.5072, -0.1276),
+        "纽约" to doubleArrayOf(40.7128, -74.0060),
+        "苏州" to doubleArrayOf(31.2989, 120.5853),
+        "南京" to doubleArrayOf(32.0603, 118.7969),
+        "天津" to doubleArrayOf(39.3434, 117.3616),
+        "长沙" to doubleArrayOf(28.2282, 112.9388),
+        "郑州" to doubleArrayOf(34.7466, 113.6254),
+        "青岛" to doubleArrayOf(36.0671, 120.3826),
+        "大连" to doubleArrayOf(38.9140, 121.6147),
+        "厦门" to doubleArrayOf(24.4798, 118.0894),
+        "福州" to doubleArrayOf(26.0745, 119.2965),
+        "南宁" to doubleArrayOf(22.8170, 108.3665),
+        "贵阳" to doubleArrayOf(26.6470, 106.6302),
+        "兰州" to doubleArrayOf(36.0611, 103.8343),
+        "乌鲁木齐" to doubleArrayOf(43.8256, 87.6168),
+        "拉萨" to doubleArrayOf(29.6520, 91.1721),
+        "哈尔滨" to doubleArrayOf(45.8038, 126.5350),
+        "沈阳" to doubleArrayOf(41.8057, 123.4315),
+        "济南" to doubleArrayOf(36.6512, 117.1201),
+        "合肥" to doubleArrayOf(31.8206, 117.2272),
+        "南昌" to doubleArrayOf(28.6820, 115.8579),
+        "太原" to doubleArrayOf(37.8706, 112.5489),
+        "石家庄" to doubleArrayOf(38.0428, 114.5149),
+        "海口" to doubleArrayOf(20.0440, 110.1999),
+        "三亚" to doubleArrayOf(18.2528, 109.5119),
+        "大理" to doubleArrayOf(25.6065, 100.2676),
+        "丽江" to doubleArrayOf(26.8721, 100.2299),
+        "西双版纳" to doubleArrayOf(22.0017, 100.7979),
+        "Beijing" to doubleArrayOf(39.9042, 116.4074),
+        "Shanghai" to doubleArrayOf(31.2304, 121.4737),
+        "Guangzhou" to doubleArrayOf(23.1291, 113.2644),
+        "Shenzhen" to doubleArrayOf(22.5431, 114.0579),
+        "Hong Kong" to doubleArrayOf(22.3193, 114.1694),
+        "Taipei" to doubleArrayOf(25.0330, 121.5654),
+        "Tokyo" to doubleArrayOf(35.6762, 139.6503),
+        "London" to doubleArrayOf(51.5072, -0.1276),
+        "New York" to doubleArrayOf(40.7128, -74.0060)
+    )
     private val refreshTick = object : Runnable {
         override fun run() {
             refreshMarkers()
@@ -183,8 +247,17 @@ class MapActivity : Activity() {
         web.settings.setGeolocationEnabled(false)
         web.webChromeClient = WebChromeClient()
         web.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                // 主文档失败才提示；单张瓦片失败交给页面自己的 watchdog 换源。
+                if (request?.isForMainFrame == true) {
+                    if (::loading.isInitialized) loading.visibility = View.GONE
+                    Ui.notice(this@MapActivity, "地图页面加载失败，请检查网络后再打开")
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 ready = true
+                if (::loading.isInitialized) loading.visibility = View.GONE
                 if (!selectedLat.isNaN()) {
                     js("focusAt($selectedLat,$selectedLon,15)")
                     js("setPick($selectedLat,$selectedLon,${JSONObject.quote(selectedLabel.ifEmpty { "位置" })},15)")
@@ -193,8 +266,29 @@ class MapActivity : Activity() {
             }
         }
         web.addJavascriptInterface(Bridge(), "Android")
-        web.loadUrl("file:///android_asset/map/index.html")
         mapWrap.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        loading = Ui.text(this, "正在准备地图…", 12f, Theme.SUB)
+        loading.gravity = Gravity.CENTER
+        loading.setBackgroundColor(0xCCF7F4EE.toInt())
+        val llp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 42f))
+        llp.gravity = Gravity.CENTER
+        mapWrap.addView(loading, llp)
+        // 必须先有尺寸再加载页面：反过来会让 WebView 用 0×0 首帧初始化 Leaflet，
+        // 地图控件出来了但瓦片一直不铺满。
+        // 先探测能最快返回瓦片的 OSM 镜像，再带着 host 加载页面，避免 WebView 对着挂起的连接干等。
+        Thread {
+            com.luogen.weavechat.util.MapTiles.fastestHost { host ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    web.post {
+                        try {
+                            web.loadUrl("file:///android_asset/map/index.html?host=" + android.net.Uri.encode(host))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }.start()
 
         // 搜索条（浮在地图上方）
         val searchLayer = Ui.col(this)
@@ -210,6 +304,13 @@ class MapActivity : Activity() {
         searchEdit.setHintTextColor(Theme.SUB)
         searchEdit.setBackgroundColor(Color.TRANSPARENT)
         searchEdit.setPadding(Ui.dp(this, 4f), 0, 0, 0)
+        searchEdit.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        searchEdit.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                search(searchEdit.text.toString())
+                true
+            } else false
+        }
         searchCard.addView(searchEdit, LinearLayout.LayoutParams(0, Ui.dp(this, 48f), 1f))
         val go = Ui.text(this, "搜索", 12f, Theme.ACCENT)
         go.typeface = Theme.BOLD
@@ -406,7 +507,13 @@ class MapActivity : Activity() {
         tip.setPadding(Ui.dp(this, 12f), Ui.dp(this, 10f), Ui.dp(this, 12f), Ui.dp(this, 10f))
         results.addView(tip)
         searchPool.execute {
-            val arr = searchRemote(text)
+            val hit = searchCache[text] ?: cachedSearch(text)
+            val arr = if (hit != null) hit else searchRemote(text).also {
+                if (it.length() > 0) {
+                    searchCache[text] = it
+                    cacheSearch(text, it)
+                }
+            }
             main.post {
                 if (gen != searchGen || isFinishing) return@post
                 results.removeAllViews()
@@ -463,7 +570,7 @@ class MapActivity : Activity() {
     private fun httpText(url: okhttp3.HttpUrl): String {
         return try {
             val req = Request.Builder().url(url)
-                .header("User-Agent", "WeaveChat/2.6 (https://github.com/luogen-vip/weavechat)")
+                .header("User-Agent", "WeaveChat/2.7 (https://github.com/luogen-vip/weavechat)")
                 .build()
             http.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
         } catch (_: Exception) {
@@ -471,30 +578,82 @@ class MapActivity : Activity() {
         }
     }
 
-    /** Nominatim 优先；被限流/不可达时换 Photon，数据同样来自 OpenStreetMap。 */
+    private fun cachedSearch(q: String): JSONArray? {
+        val raw = searchPrefs.getString("q-" + q, null) ?: return null
+        return try { JSONArray(raw).takeIf { it.length() > 0 } } catch (_: Exception) { null }
+    }
+
+    private fun cacheSearch(q: String, arr: JSONArray) {
+        try {
+            val e = searchPrefs.edit()
+            // 只保留最近 80 条，避免偏好文件无限增长。
+            val keys = searchPrefs.all.keys.filter { it.startsWith("q-") && !it.endsWith("-ts") }
+            if (keys.size > 80) {
+                val drop = keys.sortedBy { searchPrefs.getLong(it + "-ts", 0L) }.take(keys.size - 70)
+                for (k in drop) e.remove(k).remove(k + "-ts")
+            }
+            e.putString("q-" + q, arr.toString())
+            e.putLong("q-" + q + "-ts", System.currentTimeMillis())
+            e.apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Photon 和 Nominatim 同时查询，谁先返回非空结果就用谁；最坏 4.5 秒给出结论。 */
     private fun searchRemote(q: String): JSONArray {
-        val nom = httpText(
-            okhttp3.HttpUrl.Builder().scheme("https").host("nominatim.openstreetmap.org")
-                .addPathSegment("search")
-                .addQueryParameter("q", q)
-                .addQueryParameter("format", "jsonv2")
-                .addQueryParameter("limit", "7")
-                .addQueryParameter("addressdetails", "1")
-                .addQueryParameter("accept-language", lang())
-                .build()
-        )
-        val first = try { JSONArray(nom) } catch (_: Exception) { JSONArray() }
-        if (first.length() > 0) return first
-        val photon = httpText(
-            okhttp3.HttpUrl.Builder().scheme("https").host("photon.komoot.io")
-                .addPathSegment("api")
-                .addQueryParameter("q", q)
-                .addQueryParameter("limit", "7")
-                .build()
-        )
+        val key = q.trim()
+        val common = commonPlaces[key] ?: commonPlaces[key.lowercase()]
+        if (common != null) {
+            val one = JSONObject()
+            one.put("lat", common[0])
+            one.put("lon", common[1])
+            one.put("name", key)
+            one.put("display_name", key)
+            return JSONArray().put(one)
+        }
+        val result = java.util.concurrent.LinkedBlockingQueue<JSONArray>()
+        fun worker(block: () -> JSONArray) {
+            val t = Thread {
+                try {
+                    val a = block()
+                    if (a.length() > 0) result.offer(a)
+                } catch (_: Exception) {
+                }
+            }
+            t.isDaemon = true
+            t.start()
+        }
+        worker {
+            parsePhoton(httpText(
+                okhttp3.HttpUrl.Builder().scheme("https").host("photon.komoot.io")
+                    .addPathSegment("api")
+                    .addQueryParameter("q", q)
+                    .addQueryParameter("limit", "7")
+                    .build()
+            ))
+        }
+        worker {
+            try {
+                JSONArray(httpText(
+                    okhttp3.HttpUrl.Builder().scheme("https").host("nominatim.openstreetmap.org")
+                        .addPathSegment("search")
+                        .addQueryParameter("q", q)
+                        .addQueryParameter("format", "jsonv2")
+                        .addQueryParameter("limit", "7")
+                        .addQueryParameter("addressdetails", "1")
+                        .addQueryParameter("accept-language", lang())
+                        .build()
+                ))
+            } catch (_: Exception) { JSONArray() }
+        }
+        return try { result.poll(4500, java.util.concurrent.TimeUnit.MILLISECONDS) ?: JSONArray() }
+        catch (_: Exception) { JSONArray() }
+    }
+
+    private fun parsePhoton(raw: String): JSONArray {
         val out = JSONArray()
         try {
-            val features = JSONObject(photon).optJSONArray("features") ?: return out
+            val features = JSONObject(raw).optJSONArray("features") ?: return out
             for (i in 0 until features.length()) {
                 val f = features.optJSONObject(i) ?: continue
                 val c = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
@@ -519,6 +678,26 @@ class MapActivity : Activity() {
     }
 
     private fun reverseRemote(lat: Double, lon: Double): String {
+        val photon = httpText(
+            okhttp3.HttpUrl.Builder().scheme("https").host("photon.komoot.io")
+                .addPathSegment("reverse")
+                .addQueryParameter("lat", lat.toString())
+                .addQueryParameter("lon", lon.toString())
+                .build()
+        )
+        var fromPhoton = ""
+        try {
+            val f = JSONObject(photon).optJSONArray("features")?.optJSONObject(0)
+            val p = f?.optJSONObject("properties")
+            if (p != null) {
+                fromPhoton = listOf(
+                    p.optString("name"), p.optString("street"), p.optString("city"),
+                    p.optString("state"), p.optString("country")
+                ).filter { it.isNotBlank() }.distinct().joinToString(", ")
+            }
+        } catch (_: Exception) {
+        }
+        if (fromPhoton.isNotEmpty()) return fromPhoton
         val nom = httpText(
             okhttp3.HttpUrl.Builder().scheme("https").host("nominatim.openstreetmap.org")
                 .addPathSegment("reverse")
@@ -529,25 +708,7 @@ class MapActivity : Activity() {
                 .addQueryParameter("accept-language", lang())
                 .build()
         )
-        val n = try { JSONObject(nom).optString("display_name") } catch (_: Exception) { "" }
-        if (n.isNotEmpty()) return n
-        val photon = httpText(
-            okhttp3.HttpUrl.Builder().scheme("https").host("photon.komoot.io")
-                .addPathSegment("reverse")
-                .addQueryParameter("lat", lat.toString())
-                .addQueryParameter("lon", lon.toString())
-                .build()
-        )
-        return try {
-            val f = JSONObject(photon).optJSONArray("features")?.optJSONObject(0) ?: return ""
-            val p = f.optJSONObject("properties") ?: return ""
-            listOf(
-                p.optString("name"), p.optString("street"), p.optString("city"),
-                p.optString("state"), p.optString("country")
-            ).filter { it.isNotBlank() }.distinct().joinToString(", ")
-        } catch (_: Exception) {
-            ""
-        }
+        return try { JSONObject(nom).optString("display_name") } catch (_: Exception) { "" }
     }
 
     private fun lang(): String {
@@ -568,7 +729,7 @@ class MapActivity : Activity() {
         }
         val sheet = Sheet.of(this)
             .title("共享实时位置")
-            .note("对方会在地图上看到你的移动位置。共享随时可以停止，过期自动结束；只在你选择的时间段内更新。")
+            .note("对方会在地图上看到你的移动位置。群聊里每位成员都能各自共享，其他人打开这张地图就能看到，不需要单独“加入”；一对一只有你们两人可见。共享随时可以停止，过期自动结束；只在你选择的时间段内更新。")
         for (m in intArrayOf(15, 60, 480)) {
             sheet.item(if (m == 480) "8 小时" else "$m 分钟") { startShare(m) }
         }

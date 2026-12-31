@@ -29,7 +29,12 @@ import kotlin.math.tan
  * 只用公开瓦片，不做离线全球包；没有网时明确画灰底，不伪装成地图。
  */
 object MapTiles {
-    private val client = OkHttpClient()
+    // 单个瓦片最多等 4 秒：主站被墙/限流时不能把整张缩略图拖到几十秒。
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
     private val pool = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
     private val memory = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
@@ -41,9 +46,41 @@ object MapTiles {
 
     private val HOSTS = arrayOf(
         "https://tile.openstreetmap.org",
-        "https://tile.openstreetmap.de",
-        "https://a.tile.openstreetmap.fr/hot"
+        "https://tile.openstreetmap.jp",
+        "https://tile.openstreetmap.de"
     )
+
+    /**
+     * 在 WebView 之前先探测哪一家 OSM 镜像能最快返回一张 0/0/0 瓦片。
+     * WebView 自己对“连接挂起但不报错”的瓦片没有超时，会干等几分钟；先探测可以把这段等待压到 2 秒内。
+     */
+    fun fastestHost(cb: (String) -> Unit) {
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val probeClient = OkHttpClient.Builder()
+            .connectTimeout(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(1800, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(2200, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        fun finish(host: String) {
+            if (done.compareAndSet(false, true)) cb(host)
+        }
+        for (host in HOSTS) {
+            pool.execute {
+                try {
+                    val req = Request.Builder().url("$host/0/0/0.png")
+                        .header("User-Agent", "WeaveChat/2.7 (https://github.com/luogen-vip/weavechat)")
+                        .build()
+                    probeClient.newCall(req).execute().use { r ->
+                        val ok = r.isSuccessful && (r.body?.bytes()?.isNotEmpty() == true)
+                        if (ok) finish(host)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        // 全部失败也不能让页面永远不加载，2.4 秒后按主站兜底，页面内的 watchdog 还会继续切源。
+        main.postDelayed({ finish(HOSTS[0]) }, 2400)
+    }
 
     private fun tileUrl(host: String, z: Int, x: Int, y: Int): String = "$host/$z/$x/$y.png"
 
@@ -75,7 +112,7 @@ object MapTiles {
                     bmp = BitmapFactory.decodeFile(f.absolutePath)
                 }
                 if (bmp == null) {
-                    // 主站限流/被墙时依次换德国站和法国 HOT 站，都是标准 OSM 瓦片。
+                    // 主站限流/被墙时依次换日本/德国 OSM 镜像，都是标准 OSM 瓦片。
                     for (host in HOSTS) {
                         try {
                             val req = Request.Builder().url(tileUrl(host, z, xx, yy))

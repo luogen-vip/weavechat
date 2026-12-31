@@ -18,29 +18,82 @@
     .pin.live .body { background:#e0472d; }
     .pick .body { background:#111; }
     .leaflet-container { font-family: system-ui,-apple-system,"Noto Sans CJK SC",sans-serif; }
+    #note { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:800;
+      max-width:82%; padding:14px 18px; border-radius:12px; background:rgba(255,255,255,.94);
+      color:#333; font:12px/1.6 system-ui,sans-serif; text-align:center; box-shadow:0 4px 18px rgba(0,0,0,.16);
+      cursor:pointer; display:none; }
+    #note b { display:block; font-size:13px; margin-bottom:4px; }
   </style>
 </head>
 <body>
 <div id="map"></div>
+<div id="note"><b>地图瓦片暂时加载不出来</b>可能是网络或公共瓦片站被限流；点这里重试，或先用“外部地图”打开。</div>
 <script src="leaflet.js"></script>
 <script>
   var map = L.map('map', { zoomControl:false, attributionControl:true, preferCanvas:true })
     .setView([20, 0], 2);
-  var tileErrors = 0;
-  var fallbackTile = false;
-  var tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  // 主站、日本镜像、德国镜像都是同一套 OpenStreetMap 数据。
+  // 手机网络下单个瓦片可能一直挂着不报错，所以不能只等 tileerror：
+  // 2.5 秒内一张瓦片都没画出来，就立刻换下一个源，避免用户盯着空白等几分钟。
+  var defaults = [
+    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    'https://tile.openstreetmap.jp/{z}/{x}/{y}.png',
+    'https://tile.openstreetmap.de/{z}/{x}/{y}.png'
+  ];
+  var sources = [];
+  try {
+    var host = new URLSearchParams(location.search).get('host');
+    if (host) sources.push(host.replace(/\/$/, '') + '/{z}/{x}/{y}.png');
+  } catch (e) {}
+  for (var di = 0; di < defaults.length; di++) if (sources.indexOf(defaults[di]) < 0) sources.push(defaults[di]);
+  var sourceIndex = 0;
+  var tiles = L.tileLayer(sources[0], {
     maxZoom: 19,
+    crossOrigin: false,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
   }).addTo(map);
+  var tileWatchdog = null;
+  var gotTile = false;
+  var note = document.getElementById('note');
+  var slowTimer = setTimeout(function() {
+    if (!gotTile && note) note.style.display = 'block';
+  }, 12000);
+  if (note) note.onclick = function() {
+    note.style.display = 'none';
+    gotTile = false;
+    sourceIndex = 0;
+    tiles.setUrl(sources[0]);
+    armWatchdog();
+    setTimeout(function(){ if (!gotTile && note) note.style.display = 'block'; }, 8000);
+  };
+  function armWatchdog() {
+    if (gotTile || tileWatchdog) return;
+    tileWatchdog = setTimeout(function() {
+      tileWatchdog = null;
+      if (gotTile) return;
+      if (sourceIndex + 1 < sources.length) {
+        sourceIndex++;
+        tiles.setUrl(sources[sourceIndex]);
+        armWatchdog();
+      }
+    }, 2500);
+  }
+  tiles.on('tileload', function() {
+    gotTile = true;
+    clearTimeout(slowTimer);
+    if (note) note.style.display = 'none';
+    if (tileWatchdog) { clearTimeout(tileWatchdog); tileWatchdog = null; }
+  });
   tiles.on('tileerror', function() {
-    tileErrors++;
-    if (!fallbackTile && tileErrors >= 3) {
-      fallbackTile = true;
-      // 主瓦片站被限流时换德国 OSM 站；仍是同一套 OpenStreetMap 数据。
-      tiles.setUrl('https://tile.openstreetmap.de/{z}/{x}/{y}.png');
-      if (window.Android && Android.onTileFallback) Android.onTileFallback();
+    // 偶发单张失败不切；连续失败且一张都没成功时立刻切。
+    if (!gotTile && sourceIndex + 1 < sources.length) {
+      if (tileWatchdog) { clearTimeout(tileWatchdog); tileWatchdog = null; }
+      sourceIndex++;
+      tiles.setUrl(sources[sourceIndex]);
+      armWatchdog();
     }
   });
+  armWatchdog();
   L.control.zoom({ position: 'bottomright' }).addTo(map);
   L.control.scale({ imperial:false, position:'bottomleft' }).addTo(map);
   var markers = L.layerGroup().addTo(map);

@@ -99,7 +99,15 @@ class SearchActivity : Activity() {
 
         val chipRow = Ui.row(this)
         chipRow.setPadding(Ui.dp(this, 14f), Ui.dp(this, 10f), Ui.dp(this, 14f), Ui.dp(this, 6f))
-        page.addView(chipRow)
+        // 六个筛选标签总宽会超过一屏；以前直接塞进 LinearLayout，最后一个会被压成
+        // 一条竖排文字。这里改成横向滚动，每个标签都保留完整宽度。
+        val chipScroll = android.widget.HorizontalScrollView(this)
+        chipScroll.isHorizontalScrollBarEnabled = false
+        chipScroll.addView(chipRow)
+        page.addView(chipScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
         addChip(chipRow, "all", "全部")
         addChip(chipRow, "text", "文字")
         addChip(chipRow, "image", "图片")
@@ -129,6 +137,7 @@ class SearchActivity : Activity() {
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
         lp.rightMargin = Ui.dp(this, 7f)
         row.addView(t, lp)
+        t.isSingleLine = true
         chips.add(k to t)
     }
 

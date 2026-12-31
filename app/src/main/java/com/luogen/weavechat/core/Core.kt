@@ -306,6 +306,40 @@ class Core private constructor(private val app: Context) {
         return m
     }
 
+    /**
+     * 气泡图片：把“当前气泡样式 + 文字”在本地画成 PNG 再按普通图片发送。
+     * 这是真实图片，对方用任何客户端都能看到同一套气泡；本机 extra 保留标记，
+     * 用来隐藏重复的图片外框，并在转发/长按时仍能取到原文。
+     */
+    fun sendBubbleImage(a: Account, s: Session, uri: Uri, bubbleKey: String, text: String): Msg {
+        val f = fileForUri(a, uri, "bubble.png")
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        // 正文仍保留文字：通知、搜索和“复制文字”都还能用；图片已经画了同样的字。
+        m.body = text
+        m.kind = "image"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localPath = f.absolutePath
+        m.mediaUrl = f.absolutePath
+        m.mediaSize = f.length()
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        val ex = org.json.JSONObject()
+        ex.put("bubbleImage", true)
+        ex.put("bubbleKey", bubbleKey)
+        ex.put("text", text)
+        m.extra = ex.toString()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, text.replace('\n', ' ').take(80), m.ts, false)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendImage(s, f, m)
+        return m
+    }
+
     /** 内置贴纸：作为真实图片/动画 WebP 发送，并在本地 extra 里保留贴纸标记用于界面展示。 */
     fun sendStickerImage(a: Account, s: Session, uri: Uri, mime: String, asset: String, animated: Boolean): Msg {
         val f = fileForUri(a, uri, if (animated) "sticker.webp" else "sticker.png")

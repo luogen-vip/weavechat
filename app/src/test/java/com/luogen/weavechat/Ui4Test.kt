@@ -796,11 +796,11 @@ class Ui4Test {
     @Test
     fun stickerCatalogMatchesDeclaredAssets() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        // 2.6.0 新增 24 组静态 + 24 组动态：179/187 -> 203/211。
-        assertEquals(203, StickerCatalog.static.size)
-        assertEquals(211, StickerCatalog.animated.size)
-        assertEquals(203, StickerCatalog.static.map { it.asset }.distinct().size)
-        assertEquals(211, StickerCatalog.animated.map { it.asset }.distinct().size)
+        // 2.7.0 再新增 32 组静态 + 32 组动态：203/211 -> 235/243。
+        assertEquals(235, StickerCatalog.static.size)
+        assertEquals(243, StickerCatalog.animated.size)
+        assertEquals(235, StickerCatalog.static.map { it.asset }.distinct().size)
+        assertEquals(243, StickerCatalog.animated.map { it.asset }.distinct().size)
         for (e in StickerCatalog.static + StickerCatalog.animated) {
             val path = e.asset.removePrefix("stickers/")
             app.assets.open("stickers/" + path).close()
@@ -1622,6 +1622,53 @@ class Ui4Test {
         val ex = JSONObject(got.extra)
         assertEquals("@card:matrix.org", ex.optString("cardId"))
         assertEquals("卡片测试", ex.optString("cardName"))
+    }
+
+    @Test
+    fun bubbleImageRendersTransparentPngAroundRealBubble() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val bmp = com.luogen.weavechat.util.BubbleImage.render(
+            app, "这是一条气泡图片预览，文字应该完整显示。", BubbleStyle.PILL, true, 520
+        )
+        assertNotNull(bmp)
+        assertTrue(bmp!!.width > 100)
+        assertTrue(bmp.height > 60)
+        // 四角必须透明，否则发出去会变成一张带白底的方块图。
+        assertEquals(0, android.graphics.Color.alpha(bmp.getPixel(1, 1)))
+        assertEquals(0, android.graphics.Color.alpha(bmp.getPixel(bmp.width - 2, bmp.height - 2)))
+        // 气泡本体内必须有非透明像素，不能只画出一张空图。
+        var opaque = 0
+        for (x in 0 until bmp.width step 7) for (y in 0 until bmp.height step 7) {
+            if (android.graphics.Color.alpha(bmp.getPixel(x, y)) > 200) opaque++
+        }
+        assertTrue(opaque > 20)
+        bmp.recycle()
+    }
+
+    @Test
+    fun emojiCatalogExpandedAndSearchableByChineseMeaning() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertTrue(com.luogen.weavechat.ui4.EmojiCatalog.all.size > 300)
+        assertTrue(com.luogen.weavechat.ui4.EmojiCatalog.search("水母").isNotEmpty())
+        assertTrue(com.luogen.weavechat.ui4.EmojiCatalog.search("电脑").isNotEmpty())
+        assertTrue(com.luogen.weavechat.ui4.EmojiCatalog.search("牙刷").isNotEmpty())
+        val coat = com.luogen.weavechat.ui4.EmojiCatalog.search("外套")
+        assertTrue(coat.isNotEmpty())
+        // 同一个词可以命中不同标签，而不是只有一个固定分类。
+        assertTrue(com.luogen.weavechat.ui4.EmojiCatalog.search("工具").size >= 3)
+    }
+
+    @Test
+    fun pinnedAtIsClearedWhenUnpinned() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = ChatPrefs(app)
+        val id = "pin-" + (SEQ++)
+        prefs.setPinned(id, "@pin:example.org", true)
+        assertTrue(prefs.pinned(id, "@pin:example.org"))
+        assertTrue(prefs.pinnedAt(id, "@pin:example.org") > 0)
+        prefs.setPinned(id, "@pin:example.org", false)
+        assertFalse(prefs.pinned(id, "@pin:example.org"))
+        assertEquals(0L, prefs.pinnedAt(id, "@pin:example.org"))
     }
 
     private object Ui4TestDp {

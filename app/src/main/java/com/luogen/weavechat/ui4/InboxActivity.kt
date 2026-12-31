@@ -80,6 +80,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     }
     private val avatarTried = HashSet<String>()
     private val searchSnippets = HashMap<String, String>()
+    /** 首页搜索命中的最近一条消息：点结果时直接跳到它，而不是只打开会话顶部。 */
+    private val searchHits = HashMap<String, com.luogen.weavechat.core.Msg>()
     private val listHandler = Handler(Looper.getMainLooper())
     private val refreshRunnable = Runnable {
         if (!isFinishing) refreshList()
@@ -454,6 +456,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             // 以前只比 lastText，所以只能搜到“最后一条”。
             // 现在直接查消息库，任何一条历史消息命中，都会把对应会话带出来。
             searchSnippets.clear()
+            searchHits.clear()
             // 会话多时 contains 是 O(n)，放进 HashSet 后搜索不再卡主线程。
             val seen = HashSet<String>()
             val hits = core.db.searchMessages(account.id, "", filter, "", 500)
@@ -483,8 +486,13 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 if (s != null) out.add(s)
             }
         }
+        // 置顶区永远在最上面；置顶内部按“最近置顶”排序，后置顶的排前面。
+        // 取消置顶后不再参与置顶区，会按最后消息时间回到普通区。
         out.sortWith(compareByDescending<Session> {
             core.chatPrefs.pinned(account.id, it.peerId)
+        }.thenByDescending {
+            val at = core.chatPrefs.pinnedAt(account.id, it.peerId)
+            if (at > 0L) at else it.lastTs
         }.thenByDescending { it.lastTs })
         adapter.set(out)
         countView.text = if (unread > 0) "$unread 条未读" else if (all.isEmpty()) "" else "${all.size} 个会话"
@@ -649,7 +657,14 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 badge.visibility = View.GONE
             }
             av.setOnClickListener { avatarInfo(s) }
-            Ui.press(row) { openChat(s.peerId, s.name, s.kind) }
+            val hit = searchHits[s.peerId]
+            Ui.press(row) {
+                openChat(
+                    s.peerId, s.name, s.kind,
+                    hit?.msgId ?: hit?.localId,
+                    hit?.ts ?: 0L
+                )
+            }
             row.setOnLongClickListener {
                 sessionMenu(s)
                 true
@@ -663,13 +678,15 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         openChat(peer, name, kind)
     }
 
-    fun openChat(peer: String, name: String, kind: String) {
+    fun openChat(peer: String, name: String, kind: String, jumpId: String? = null, jumpTs: Long = 0L) {
         Perf.start("进入会话")
         val i = Intent(this, ThreadActivity::class.java)
         i.putExtra("account", account.id)
         i.putExtra("peer", peer)
         i.putExtra("name", name)
         i.putExtra("kind", kind)
+        if (!jumpId.isNullOrEmpty()) i.putExtra("msgId", jumpId)
+        if (jumpTs > 0L) i.putExtra("jumpTs", jumpTs)
         startActivity(i)
     }
 
@@ -981,6 +998,10 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     // ---------------- 给两页用的回调 ----------------
 
     override fun pickedUser(userId: String, name: String) {
+        if (userId.trim().equals(account.userId.trim(), ignoreCase = true)) {
+            Ui.notice(this, "这是你自己的账号，不用和自己私聊。")
+            return
+        }
         var bad = Addr.problem(userId, account.isMatrix())
         if (Addr.of(userId) == Addr.UNKNOWN) {
             bad = "这不是一个完整地址，没法直接开聊。" +

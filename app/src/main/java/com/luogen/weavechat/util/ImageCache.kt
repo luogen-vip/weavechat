@@ -36,7 +36,7 @@ class ImageCache private constructor(ctx: Context) {
     /** 最近解码失败的地址：失败不要每次滑动都重新下载，否则列表会被拖卡。 */
     private val failed = ConcurrentHashMap<String, Long>()
     /** 动态 WebP 原始字节，避免每次复用行都重新走网络。 */
-    private val animBytes = object : LruCache<String, ByteArray>(24 * 1024 * 1024) {
+    private val animBytes = object : LruCache<String, ByteArray>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
     }
 
@@ -121,9 +121,20 @@ class ImageCache private constructor(ctx: Context) {
         }
         pool.execute {
             var raw: ByteArray? = null
-            try {
-                raw = open(accountId, url)?.use { it.readBytes() }
-            } catch (_: Throwable) {
+            // 动态贴纸回落不能每次都重新下载：原始 WebP 同时写进磁盘，
+            // 上滑再回来时先从本地取，避免 RecyclerView 复用后出现空白。
+            val disk = animDisk(url)
+            if (disk.exists() && disk.length() > 0) {
+                try { raw = disk.readBytes() } catch (_: Throwable) {}
+            }
+            if (raw == null) {
+                try {
+                    raw = open(accountId, url)?.use { it.readBytes() }
+                } catch (_: Throwable) {
+                }
+                if (raw != null && raw.isNotEmpty()) {
+                    try { disk.parentFile?.mkdirs(); disk.writeBytes(raw) } catch (_: Throwable) {}
+                }
             }
             val bytes = raw
             if (bytes != null && bytes.isNotEmpty()) animBytes.put(url, bytes)
@@ -132,21 +143,30 @@ class ImageCache private constructor(ctx: Context) {
                 return@execute
             }
             var d: Drawable? = null
-            try {
-                d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
-            } catch (_: Throwable) {
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
+                } catch (_: Throwable) {
+                }
             }
             val out = d
             main.post { cb(out) }
         }
     }
 
+    private fun animDisk(url: String): java.io.File {
+        val name = "anim-" + Integer.toHexString(url.hashCode()) + ".webp"
+        return java.io.File(java.io.File(app.cacheDir, "anim-stickers"), name)
+    }
+
     private fun decodeAnimated(bytes: ByteArray, cb: (Drawable?) -> Unit) {
         pool.execute {
             var d: Drawable? = null
-            try {
-                d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
-            } catch (_: Throwable) {
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
+                } catch (_: Throwable) {
+                }
             }
             val out = d
             main.post { cb(out) }

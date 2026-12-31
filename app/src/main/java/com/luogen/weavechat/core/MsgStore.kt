@@ -385,6 +385,14 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         )
     }
 
+    /** 按本地数据库 id 更新 extra：本机发出的消息在服务器回执前还没有 msg_id。 */
+    fun updateExtraById(accountId: String, id: Long, extra: String) {
+        writableDatabase.execSQL(
+            "UPDATE messages SET extra=? WHERE account_id=? AND id=?",
+            arrayOf<Any>(extra, accountId, id)
+        )
+    }
+
     /** 编辑消息：把服务器上的替换内容写回原消息。 */
     fun updateBody(accountId: String, msgId: String, body: String, extra: String) {
         writableDatabase.execSQL(

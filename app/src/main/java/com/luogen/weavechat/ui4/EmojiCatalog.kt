@@ -772,7 +772,7 @@ object EmojiCatalog {
 ⚒️|锤镐|tools
 🛠️|工具|tools
 ⛏️|镐|pick
-🪚|锯子|saw
+🪚|锯子|工具 木工 saw
 🔩|螺母|nut
 ⚙️|齿轮|gear
 🧱|砖|brick
@@ -780,7 +780,7 @@ object EmojiCatalog {
 🧲|磁铁|magnet
 💣|炸弹|bomb
 🧨|爆竹|firecracker
-🪓|斧头|axe
+🪓|斧头|工具 砍伐 axe
 🔪|刀|knife
 🗡️|匕首|dagger
 ⚔️|交叉剑|swords
@@ -812,9 +812,12 @@ object EmojiCatalog {
 🛁|浴缸|bathtub
 🧼|肥皂|soap
 🪥|牙刷|toothbrush
+🧥|外套|coat
+👖|裤子|jeans
+👗|连衣裙|dress
 🪒|剃刀|razor
 🧽|海绵|sponge
-🪣|水桶|bucket
+🪣|水桶|工具 清洁 bucket
 🧴|乳液|lotion
 🔑|钥匙|key
 🗝️|旧钥匙|old key
@@ -1093,6 +1096,220 @@ object EmojiCatalog {
         TRAVEL, """
 🛻|皮卡|pickup truck
 🛴|滑板车|kick scooter
+"""
+    ) + pack(
+        FACE, """
+😶‍🌫️|雾脸|fog face
+🫠|融化|melting face
+🫥|虚线脸|dotted line face
+🫨|晃动脸|shaking face
+🥹|忍泪|holding back tears
+😮‍💨|呼气|exhale
+😵‍💫|晕眩|dizzy
+😬|龇牙|grimace
+🫣|偷看|peeking
+🫡|敬礼|salute
+🫤|斜嘴|diagonal mouth
+🥲|含泪笑|smile tear
+😌|安心|relieved
+😔|失落|pensive
+🤗|抱抱|hugging
+🤭|捂嘴笑|hand over mouth
+🫢|惊讶捂嘴|gasp
+🫣|偷看|peek
+"""
+    ) + pack(
+        GESTURE, """
+🫱|向右的手|rightwards hand
+🫲|向左的手|leftwards hand
+🫳|掌心向下|palm down
+🫴|掌心向上|palm up
+🫷|向左推|push left
+🫸|向右推|push right
+🤌|捏手指|pinched fingers
+🤏|一点点|pinch
+🫰|比心|finger heart
+🫵|指着你|point you
+🙌|举手庆祝|raised hands
+🤲|双手托|palms up
+🤜|右拳|right fist
+🤛|左拳|left fist
+🫸|推|push
+"""
+    ) + pack(
+        ANIMAL, """
+🫎|驼鹿|moose
+🫏|驴|donkey
+🪼|水母|jellyfish
+🪸|珊瑚|coral
+🪱|蠕虫|worm
+🦬|野牛|bison
+🦣|猛犸|mammoth
+🦫|河狸|beaver
+🦤|渡渡鸟|dodo
+🪶|羽毛|feather
+🦭|海豹|seal
+🦩|火烈鸟|flamingo
+🦚|孔雀|peacock
+🦜|鹦鹉|parrot
+🦢|天鹅|swan
+🦤|渡渡鸟|dodo
+🪰|苍蝇|fly
+🪱|虫|worm
+🦂|蝎子|scorpion
+🦟|蚊子|mosquito
+🦠|微生物|microbe
+🐙|章鱼|octopus
+🦑|鱿鱼|squid
+🦞|龙虾|lobster
+🦀|螃蟹|crab
+🐡|河豚|blowfish
+"""
+    ) + pack(
+        FOOD, """
+🫐|蓝莓|blueberries
+🫒|橄榄|olive
+🫑|彩椒|bell pepper
+🫓|饼|flatbread
+🫔|玉米粽|tamale
+🫕|火锅|fondue
+🫖|茶壶|teapot
+🧋|奶茶|bubble tea
+🧃|果汁|juice box
+🧉|马黛茶|mate
+🧊|冰块|ice
+🥮|月饼|moon cake
+🥠|幸运饼干|fortune cookie
+🥡|外卖盒|takeout box
+🍢|关东煮|oden
+🍡|团子|dango
+🍧|刨冰|shaved ice
+🍨|冰淇淋|ice cream
+🍦|甜筒|soft ice cream
+🥧|派|pie
+🧁|纸杯蛋糕|cupcake
+🍰|蛋糕|shortcake
+🍫|巧克力|chocolate
+🍬|糖|candy
+🍭|棒棒糖|lollipop
+"""
+    ) + pack(
+        ACTIVITY, """
+🪩|迪斯科球|disco ball
+🪅|皮纳塔|pinata
+🪆|套娃|nesting dolls
+🪐|行星|planet
+🛸|飞碟|ufo
+🎠|旋转木马|carousel
+🎡|摩天轮|ferris wheel
+🎢|过山车|roller coaster
+🎪|马戏团|circus
+🎭|戏剧|theater
+🎨|调色板|palette
+🧵|线|thread
+🧶|毛线|yarn
+🪡|针|sewing needle
+🪢|绳结|knot
+🎯|靶心|bullseye
+🎳|保龄球|bowling
+🎮|游戏|video game
+🕹️|摇杆|joystick
+🎰|老虎机|slot machine
+"""
+    ) + pack(
+        OBJECT, """
+🪞|镜子|mirror
+🪟|窗户|window
+🪜|梯子|工具 爬高 ladder
+🪝|挂钩|工具 悬挂 hook
+🪚|锯子|工具 木工 saw
+🪛|螺丝刀|工具 修理 screwdriver
+🪓|斧头|工具 砍伐 axe
+🪙|金币|coin
+🛞|车轮|wheel
+🪮|发梳|hair pick
+🪥|牙刷|toothbrush
+🧥|外套|coat
+👖|裤子|jeans
+👗|连衣裙|dress
+🪣|水桶|工具 清洁 bucket
+🪧|牌子|placard
+🪪|证件|id card
+🪫|低电量|low battery
+🩻|X 光|x-ray
+🩼|拐杖|crutch
+🩺|听诊器|stethoscope
+💊|药丸|pill
+🩹|创可贴|bandage
+"""
+    ) + pack(
+        NATURE, """
+🪷|荷花|lotus
+🪻|风信子|hyacinth
+🪴|盆栽|potted plant
+🌵|仙人掌|cactus
+🌾|稻穗|rice
+🌿|香草|herb
+🍀|四叶草|clover
+🍁|枫叶|maple
+🍂|落叶|fallen leaf
+🍃|风吹叶|leaf in wind
+🌱|幼苗|seedling
+🌳|大树|tree
+🌲|松树|evergreen
+🌴|棕榈树|palm
+🌵|仙人掌|cactus
+🪨|石头|rock
+🪵|木头|wood
+🌋|火山|volcano
+🏔️|雪山|snow mountain
+🏕️|露营|camping
+"""
+    ) + pack(
+        TRAVEL, """
+🛻|皮卡|pickup truck
+🛺|三轮车|auto rickshaw
+🚝|单轨|monorail
+🚠|缆车|cable car
+🚡|索道|aerial tram
+🛤️|铁轨|railway track
+🛣️|公路|motorway
+🗺️|地图|map
+🧭|指南针|compass
+🧳|行李|luggage
+🎒|背包|backpack
+🛖|小屋|hut
+🏰|城堡|castle
+🏯|日式城堡|Japanese castle
+🏛️|古典建筑|classical building
+🕌|清真寺|mosque
+⛪|教堂|church
+🛕|印度庙|hindu temple
+🗿|摩艾|moai
+🗼|铁塔|Tokyo tower
+"""
+    ) + pack(
+        SYMBOL, """
+🫧|泡泡|bubbles
+🩷|粉心|pink heart
+🩵|浅蓝心|light blue heart
+🩶|灰心|grey heart
+🩴|人字拖|thong sandal
+🪾|无叶树|leafless tree
+🪃|回旋镖|boomerang
+🪁|风筝|kite
+🪀|悠悠球|yo-yo
+🪄|魔法棒|magic wand
+🧿|护身符|nazar
+🪬|法蒂玛之手|hamsa
+⚜️|鸢尾花|fleur-de-lis
+♾️|无限|infinity
+✳️|八角星|eight-spoked asterisk
+❇️|闪烁|sparkle
+〽️|alternation|part alternation
+🔱|三叉戟|trident
+📿|念珠|prayer beads
+🧿|蓝眼|evil eye
 """
     )
 

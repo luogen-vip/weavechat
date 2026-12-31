@@ -21,8 +21,22 @@ class ChatPrefs(ctx: Context) {
         sp.getBoolean("pin:" + key(accountId, peerId), false)
 
     fun setPinned(accountId: String, peerId: String, pinned: Boolean) {
-        sp.edit().putBoolean("pin:" + key(accountId, peerId), pinned).apply()
+        val k = key(accountId, peerId)
+        if (pinned) {
+            // 记录置顶时间：多个置顶聊天按“最近置顶”排在前面；
+            // 取消后重新置顶也会拿到新时间，不会回到原来的位置。
+            sp.edit()
+                .putBoolean("pin:" + k, true)
+                .putLong("pinat:" + k, System.currentTimeMillis())
+                .apply()
+        } else {
+            sp.edit().remove("pin:" + k).remove("pinat:" + k).apply()
+        }
     }
+
+    /** 置顶时间；老版本只存了布尔值的置顶返回 0，用消息时间兜底排序。 */
+    fun pinnedAt(accountId: String, peerId: String): Long =
+        sp.getLong("pinat:" + key(accountId, peerId), 0L)
 
     fun remark(accountId: String, peerId: String): String =
         sp.getString("remark:" + key(accountId, peerId), "").orEmpty()

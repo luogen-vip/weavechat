@@ -118,6 +118,8 @@ class XmppBackend(
     @Volatile private var omemo: OmemoManager? = null
     @Volatile private var omemoReady = false
     private val omemoSupport = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    /** 同一条连接只挂一次“解密失败兜底”监听；换设备 ID 重试会重复调用初始化。 */
+    private val omemoFallbackBound = Collections.synchronizedMap(WeakHashMap<AbstractXMPPConnection, Boolean>())
 
     override fun connect() {
         if (acc.avatarUrl.isEmpty() && acc.userId.isNotEmpty()) {
@@ -259,67 +261,141 @@ class XmppBackend(
         Thread({
             try {
                 if (!OmemoService.isServiceRegistered()) {
-                    // Smack 的 SignalOmemoService 在 setup() 里会检查 GPLv3 许可确认；
-                    // 之前先 setup() 再 acknowledgeLicense()，必然抛
-                    // “smack-omemo-signal is licensed ... Please call acknowledgeLicense() prior to setup()”。
-                    // 许可确认必须放在 setup 之前，这是 OMEMO 一直不可用的根因。
                     SignalOmemoService.acknowledgeLicense()
                     SignalOmemoService.setup()
                 }
-                val om = OmemoManager.getInstanceFor(c)
-                om.setTrustCallback(object : OmemoTrustCallback {
-                    override fun getTrust(device: OmemoDevice, fingerprint: OmemoFingerprint): TrustState =
-                        TrustState.trusted
-                    override fun setTrust(device: OmemoDevice, fingerprint: OmemoFingerprint, state: TrustState) {}
-                })
-                om.addOmemoMessageListener(object : OmemoMessageListener {
-                    override fun onOmemoMessageReceived(stanza: org.jivesoftware.smack.packet.Stanza, msg: OmemoMessage.Received) {
-                        val raw = stanza as? Message ?: return
-                        val body = msg.body ?: return
-                        val m = Message()
-                        m.type = raw.type
-                        m.from = raw.from
-                        m.stanzaId = raw.stanzaId
-                        m.body = body
-                        val from = raw.from?.asEntityBareJidIfPossible()?.toString() ?: return
-                        handleAnyMessage(m, from, false)
-                    }
-
-                    override fun onOmemoCarbonCopyReceived(
-                        direction: CarbonExtension.Direction,
-                        carbon: Message,
-                        wrapped: Message,
-                        msg: OmemoMessage.Received
-                    ) {
-                        val body = msg.body ?: return
-                        val outgoing = direction == CarbonExtension.Direction.sent
-                        val actual = if (outgoing) wrapped.to else wrapped.from
-                        val peer = actual?.asEntityBareJidIfPossible()?.toString() ?: return
-                        val m = Message()
-                        m.type = wrapped.type
-                        m.from = wrapped.from
-                        m.stanzaId = wrapped.stanzaId
-                        m.body = body
-                        handleAnyMessage(m, peer, outgoing)
-                    }
-                })
-                om.initializeAsync(object : OmemoManager.InitializationFinishedCallback {
-                    override fun initializationFinished(manager: OmemoManager) {
-                        omemo = manager
-                        omemoReady = true
-                        core.setState(acc.id, Core.ST_ONLINE, "已连接（OMEMO 已就绪）")
-                    }
-
-                    override fun initializationFailed(cause: Exception) {
-                        omemoReady = false
-                        core.toast("OMEMO 没初始化成功，先按普通消息收发：" + shortMsg(cause))
-                    }
-                })
+                startOmemoManager(c, null, false)
             } catch (e: Exception) {
                 omemoReady = false
                 core.toast("OMEMO 不可用，先按普通消息收发：" + shortMsg(e))
             }
         }, "omemo-" + acc.host()).start()
+    }
+
+    /**
+     * 初始化一个 OMEMO 管理器。
+     *
+     * 服务器上如果还留着同一设备 ID 的旧 one-time key，重新安装/清数据后再发布
+     * 会报 “One time key ... already”。这不是消息内容错误，换一个设备 ID 重新发布
+     * 就能恢复；只在第一次失败时重试，避免无限换 ID 把联系人设备列表刷爆。
+     */
+    private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int?, retry: Boolean) {
+        val om = if (deviceId == null) OmemoManager.getInstanceFor(c)
+                 else OmemoManager.getInstanceFor(c, deviceId)
+        om.setTrustCallback(object : OmemoTrustCallback {
+            override fun getTrust(device: OmemoDevice, fingerprint: OmemoFingerprint): TrustState =
+                TrustState.trusted
+            override fun setTrust(device: OmemoDevice, fingerprint: OmemoFingerprint, state: TrustState) {}
+        })
+        om.addOmemoMessageListener(object : OmemoMessageListener {
+            override fun onOmemoMessageReceived(stanza: org.jivesoftware.smack.packet.Stanza, msg: OmemoMessage.Received) {
+                val raw = stanza as? Message ?: return
+                val body = msg.body ?: return
+                val m = Message()
+                m.type = raw.type
+                m.from = raw.from
+                m.stanzaId = raw.stanzaId
+                m.body = body
+                val from = raw.from?.asEntityBareJidIfPossible()?.toString() ?: return
+                handleAnyMessage(m, from, false)
+            }
+
+            override fun onOmemoCarbonCopyReceived(
+                direction: CarbonExtension.Direction,
+                carbon: Message,
+                wrapped: Message,
+                msg: OmemoMessage.Received
+            ) {
+                val body = msg.body ?: return
+                val outgoing = direction == CarbonExtension.Direction.sent
+                val actual = if (outgoing) wrapped.to else wrapped.from
+                val peer = actual?.asEntityBareJidIfPossible()?.toString() ?: return
+                val m = Message()
+                m.type = wrapped.type
+                m.from = wrapped.from
+                m.stanzaId = wrapped.stanzaId
+                m.body = body
+                handleAnyMessage(m, peer, outgoing)
+            }
+        })
+        // OMEMO 解密失败时 Smack 不会回调 onOmemoMessageReceived，界面上会“什么都没有”。
+        // 这里兜底：看到加密消息但几秒后还没有入库，就写一条明确的“暂时无法解密”，
+        // 不让对方的消息像丢失一样静默消失。
+        if (omemoFallbackBound.put(c, true) == null) c.addAsyncStanzaListener({ stanza ->
+            val raw = stanza as? Message ?: return@addAsyncStanzaListener
+            if (raw.type != Message.Type.chat && raw.type != Message.Type.normal) return@addAsyncStanzaListener
+            if (!raw.body.isNullOrEmpty()) return@addAsyncStanzaListener
+            val enc = raw.getExtension<org.jivesoftware.smack.packet.ExtensionElement>(
+                "encrypted", "eu.siacs.conversations.axolotl"
+            )
+            if (enc == null) return@addAsyncStanzaListener
+            val sid = raw.stanzaId ?: return@addAsyncStanzaListener
+            val from = raw.from?.asEntityBareJidIfPossible()?.toString() ?: return@addAsyncStanzaListener
+            if (from == acc.userId) return@addAsyncStanzaListener
+            Thread {
+                try {
+                    Thread.sleep(6000)
+                    if (!core.db.exists(acc.id, sid)) {
+                        val m = Msg()
+                        m.accountId = acc.id
+                        m.peerId = from
+                        m.msgId = sid
+                        m.senderId = from
+                        m.senderName = displayFor(from)
+                        m.ts = System.currentTimeMillis()
+                        m.outgoing = false
+                        m.state = "ok"
+                        m.kind = "notice"
+                        m.body = "🔒 这条加密消息暂时无法解密（可能缺少对方的设备密钥）。可以让对方重新发送一次；如果一直这样，请在“我 → 加密诊断”里查看设备状态。"
+                        val ex = org.json.JSONObject()
+                        ex.put("decryptFailed", true)
+                        m.extra = ex.toString()
+                        core.onIncoming(acc.id, from, m, m.senderName, "dm", !core.isOpen(acc.id, from))
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                name = "omemo-miss-" + sid.hashCode()
+                isDaemon = true
+            }.start()
+        }, org.jivesoftware.smack.filter.StanzaTypeFilter(Message::class.java))
+
+        om.initializeAsync(object : OmemoManager.InitializationFinishedCallback {
+            override fun initializationFinished(manager: OmemoManager) {
+                omemo = manager
+                omemoReady = true
+                core.setState(acc.id, Core.ST_ONLINE, "已连接（OMEMO 已就绪）")
+            }
+
+            override fun initializationFailed(cause: Exception) {
+                val text = shortMsg(cause).lowercase(Locale.US)
+                val duplicateKey = text.contains("already") &&
+                    (text.contains("key") || text.contains("one time"))
+                if (!retry && duplicateKey) {
+                    // 换一个设备 ID 后重新发布；新 ID 记在本地，下一次启动继续用它，
+                    // 不会每开一次 App 就多出一个设备。
+                    val fresh = omemoDeviceId()
+                    core.toast("OMEMO 旧密钥冲突，正在换新设备 ID 重试…")
+                    try {
+                        startOmemoManager(c, fresh, true)
+                        return
+                    } catch (_: Exception) {
+                    }
+                }
+                omemoReady = false
+                core.toast("OMEMO 没初始化成功，先按普通消息收发：" + shortMsg(cause))
+            }
+        })
+    }
+
+    private fun omemoDeviceId(): Int {
+        val sp = app.getSharedPreferences("weavechat-omemo", android.content.Context.MODE_PRIVATE)
+        val saved = sp.getInt("device_id", 0)
+        if (saved > 0) return saved
+        var id = OmemoManager.randomDeviceId()
+        while (id == 0) id = OmemoManager.randomDeviceId()
+        sp.edit().putInt("device_id", id).apply()
+        return id
     }
 
     private fun sendWithOmemo(chat: Chat, peer: String, text: String, local: Msg): Boolean {
@@ -342,6 +418,8 @@ class XmppBackend(
             core.dispatchMessages(acc.id, peer)
             true
         } catch (e: Throwable) {
+            // 设备列表/会话可能已经过期；下次重新探测，不要 10 分钟内一直按失败缓存。
+            omemoSupport.remove(peer)
             core.toast("OMEMO 加密没成功，已按普通消息发送")
             false
         }
@@ -857,7 +935,11 @@ class XmppBackend(
     private fun attachKindMeta(m: Message, local: Msg, url: String) {
         val ex = try { JSONObject(local.extra ?: "") } catch (_: Exception) { JSONObject() }
         val t = when (local.kind) {
-            "image" -> if (ex.optBoolean("sticker", false)) "sticker" else ""
+            "image" -> when {
+                ex.optBoolean("sticker", false) -> "sticker"
+                ex.optBoolean("bubbleImage", false) -> "bubble"
+                else -> ""
+            }
             "audio" -> "audio"
             "file" -> "file"
             "card" -> "card"
@@ -870,6 +952,11 @@ class XmppBackend(
         o.put("name", local.body.ifEmpty { ex.optString("name") })
         o.put("size", local.mediaSize)
         when (t) {
+            "bubble" -> {
+                o.put("bubble", true)
+                o.put("bubbleKey", ex.optString("bubbleKey"))
+                o.put("text", ex.optString("text", local.body))
+            }
             "sticker" -> {
                 o.put("sticker", true)
                 o.put("animated", ex.optBoolean("animated", false))
@@ -1433,7 +1520,7 @@ class XmppBackend(
                     )
                 }
             }
-            "sticker", "audio", "file" -> {
+            "sticker", "bubble", "audio", "file" -> {
                 val sid = stanzaId(m)
                 if (core.db.exists(acc.id, sid)) return true
                 val msg = Msg()
@@ -1448,13 +1535,20 @@ class XmppBackend(
                 msg.mediaUrl = o.optString("url")
                 msg.mediaSize = o.optLong("size", 0L)
                 val ex = JSONObject()
-                if (t == "sticker") {
+                if (t == "sticker" || t == "bubble") {
                     msg.kind = "image"
                     msg.body = o.optString("name")
-                    ex.put("sticker", true)
-                    ex.put("animated", o.optBoolean("animated", false))
-                    ex.put("mime", o.optString("mime", "image/webp"))
-                    ex.put("asset", o.optString("asset"))
+                    if (t == "sticker") {
+                        ex.put("sticker", true)
+                        ex.put("animated", o.optBoolean("animated", false))
+                        ex.put("mime", o.optString("mime", "image/webp"))
+                        ex.put("asset", o.optString("asset"))
+                    } else {
+                        // 对方收到的就是一张画好气泡的图，不能再套一层聊天气泡。
+                        ex.put("bubbleImage", true)
+                        ex.put("bubbleKey", o.optString("bubbleKey"))
+                        ex.put("text", o.optString("text", msg.body))
+                    }
                 } else {
                     msg.kind = t
                     msg.body = o.optString("name")
@@ -2110,11 +2204,19 @@ class XmppBackend(
             password: String,
             resource: String
         ): XMPPTCPConnectionConfiguration.Builder {
+            val ssl = javax.net.ssl.SSLContext.getInstance("TLS")
+            val tmf = javax.net.ssl.TrustManagerFactory.getInstance(
+                javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()
+            )
+            // null keystore = 只用 Android 系统 CA，不信任任意自签名证书。
+            tmf.init(null as java.security.KeyStore?)
+            ssl.init(null, tmf.trustManagers, null)
             return XMPPTCPConnectionConfiguration.builder()
                 .setXmppDomain(domain)
                 .setUsernameAndPassword(username, password)
                 .setResource(resource)
                 .setSecurityMode(ConnectionConfiguration.SecurityMode.required)
+                .setCustomSSLContext(ssl)
                 .setLanguage(Locale.US)
                 .setConnectTimeout(20000)
         }
