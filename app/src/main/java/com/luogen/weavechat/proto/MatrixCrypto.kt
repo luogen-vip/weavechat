@@ -528,17 +528,29 @@ internal class MatrixCrypto private constructor(
                 rebuildDir(why)
                 return open()
             }
+            val hadStore = dir.exists() && (dir.listFiles()?.isNotEmpty() == true)
             var m = try {
                 open()
             } catch (first: Exception) {
                 rebuild(null, first.message.orEmpty())
             }
+            // 自检失败不能把整个加密核心判死：Rust 构造函数本身是惰性的，
+            // 空库第一次 receive 偶尔也会因为版本差异报同样的错。坏库重建一次；
+            // 重建后仍自检不过就继续用新库，让真实 sync 去验证，避免把用户挡在加密外。
             try {
                 probeStore(m)
             } catch (e: Exception) {
                 if (!looksBroken(e)) throw e
-                m = rebuild(m, e.message.orEmpty())
-                probeStore(m)
+                if (hadStore) {
+                    m = rebuild(m, e.message.orEmpty())
+                    try {
+                        probeStore(m)
+                    } catch (again: Exception) {
+                        android.util.Log.w("WeaveCrypto", "新加密库自检仍不通过，继续使用：" + again.message)
+                    }
+                } else {
+                    android.util.Log.w("WeaveCrypto", "新加密库自检未通过，继续使用：" + e.message)
+                }
             }
             val c = MatrixCrypto(backend, acc, core, m)
             c.pump()
