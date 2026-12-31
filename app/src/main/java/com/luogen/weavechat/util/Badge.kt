@@ -42,7 +42,29 @@ object Badge {
             }
         } catch (_: Exception) {
         }
+        // 厂商判断覆盖不到第三方桌面（Nova、Lawnchair 等）。再发一条 ShortcutBadger
+        // 兼容的通用广播，能接的桌面会直接采用 count；不接的只会忽略。
+        generic(ctx, pkg, cls, n)
         // 部分桌面会读取最近一条通知的 number；这里不主动发空通知，避免多一条常驻通知。
+    }
+
+    private fun generic(ctx: Context, pkg: String, cls: String, n: Int) {
+        for ((action, countKey) in listOf(
+            "com.anddoes.launcher.action.UPDATE_BADGE" to "count",
+            "com.android.launcher.action.UPDATE_BADGE" to "badge_count"
+        )) {
+            try {
+                val i = Intent(action)
+                i.putExtra("package", pkg)
+                i.putExtra("class", cls)
+                i.putExtra("badge_count_package_name", pkg)
+                i.putExtra("badge_count_class_name", cls)
+                i.putExtra(countKey, n)
+                i.putExtra("badge_count", n)
+                ctx.sendBroadcast(i)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /** 给通知本身挂上数字，原生桌面和一部分国产桌面会直接采用。 */
