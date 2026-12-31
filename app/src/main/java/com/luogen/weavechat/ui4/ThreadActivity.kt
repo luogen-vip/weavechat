@@ -129,6 +129,8 @@ class ThreadActivity : Activity(), Core.Listener {
     private var pendingVideoUri: Uri? = null
     private var shellView: FrameLayout? = null
     private var pendingBgAll = false
+    /** 背景异步解码的代数，防止连续切换时旧图覆盖新图。 */
+    private var bgLoadGen = 0
     private var recorder: android.media.MediaRecorder? = null
     private var audioPlayer: android.media.MediaPlayer? = null
     private var inlinePlayer: android.media.MediaPlayer? = null
@@ -2186,6 +2188,30 @@ class ThreadActivity : Activity(), Core.Listener {
             pendingBgAll = true
             pickBackground()
         }
+        s.item(Glyph.IMAGE, "内置背景 · 为这个聊天", Theme.ACCENT) {
+            pendingBgAll = false
+            showBuiltinBackgrounds()
+        }
+        s.item(Glyph.IMAGE, "内置背景 · 为全部聊天", Theme.ACCENT) {
+            pendingBgAll = true
+            showBuiltinBackgrounds()
+        }
+        val perBg = core.chatPrefs.background(account.id, session.peerId)
+        val allBg = core.chatPrefs.globalBackground()
+        if (perBg.isNotEmpty()) {
+            s.item(Glyph.IMAGE, "把当前聊天背景用到全部聊天", Theme.INK) {
+                core.chatPrefs.setGlobalBackground(perBg)
+                applyChatBackground()
+                Ui.notice(this, "已应用到全部聊天")
+            }
+        }
+        if (allBg.isNotEmpty()) {
+            s.item(Glyph.IMAGE, "把全部背景只用到这个聊天", Theme.INK) {
+                core.chatPrefs.setBackground(account.id, session.peerId, allBg)
+                applyChatBackground()
+                Ui.notice(this, "已只用于这个聊天")
+            }
+        }
         s.item(Glyph.CLOSE, "这个聊天恢复默认", Theme.INK) {
             core.chatPrefs.setBackground(account.id, session.peerId, "")
             applyChatBackground()
@@ -2202,6 +2228,65 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         s.cancelRow().show()
     }
+
+    private fun showBuiltinBackgrounds() {
+        val s = Sheet.of(this).title(
+            if (pendingBgAll) "内置背景 · 全部聊天" else "内置背景 · 这个聊天"
+        )
+        s.note("共 20 张真实风景照片，已按手机竖屏裁切，平板会铺满显示。选一张立即生效。")
+        val grid = Ui.col(this)
+        grid.setPadding(Ui.dp(this, 12f), 0, Ui.dp(this, 12f), 0)
+        for (chunk in BuiltinBackgrounds.all().chunked(4)) {
+            val row = Ui.row(this)
+            row.gravity = Gravity.TOP
+            grid.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            for (item in chunk) {
+                val cell = Ui.col(this)
+                cell.setPadding(Ui.dp(this, 3f), Ui.dp(this, 5f), Ui.dp(this, 3f), Ui.dp(this, 6f))
+                val iv = android.widget.ImageView(this)
+                iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                iv.clipToOutline = true
+                val path = BuiltinBackgrounds.key(item.id)
+                val tag = path + "@thumb"
+                iv.tag = tag
+                BuiltinBackgrounds.thumb(this, path, 210) { bmp ->
+                    if (bmp != null && iv.tag == tag && !isFinishing) iv.setImageBitmap(bmp)
+                }
+                iv.background = Theme.panel(this, Theme.SURF, Theme.LINE_SOFT, 10f, 1f, 1f)
+                cell.addView(iv, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Ui.dp(this, 112f)
+                ))
+                val name = Ui.mono(this, item.label, 9f, Theme.SUB)
+                name.gravity = Gravity.CENTER
+                name.setPadding(0, Ui.dp(this, 4f), 0, 0)
+                cell.addView(name)
+                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                row.addView(cell, lp)
+                Ui.tap(cell) {
+                    if (pendingBgAll) core.chatPrefs.setGlobalBackground(path)
+                    else core.chatPrefs.setBackground(account.id, session.peerId, path)
+                    applyChatBackground()
+                    s.dismiss()
+                    Ui.notice(this, if (pendingBgAll) "已设为全部聊天背景" else "已设为这个聊天的背景")
+                }
+            }
+            // 最后一行不足四张时补空位，避免卡片被拉得过宽。
+            repeat(4 - chunk.size) {
+                val blank = View(this)
+                row.addView(blank, LinearLayout.LayoutParams(0, 1, 1f))
+            }
+        }
+        s.custom(grid)
+        s.cancelRow().show()
+    }
+
+    private fun decodeBackground(path: String, maxSide: Int): Bitmap? =
+        if (BuiltinBackgrounds.isBuiltin(path)) BuiltinBackgrounds.decode(this, path, maxSide)
+        else decodeScaled(path, maxSide)
 
     private fun pickBackground() {
         val i = Intent(Intent.ACTION_GET_CONTENT)
@@ -2247,23 +2332,30 @@ class ThreadActivity : Activity(), Core.Listener {
         if (!::list.isInitialized) return
         val path = core.chatPrefs.effectiveBackground(account.id, session.peerId)
         if (path.isEmpty()) {
+            bgLoadGen++
             list.background = null
             return
         }
-        try {
-            val bmp = decodeScaled(path, 1600)
-            if (bmp == null) {
-                list.background = null
-                return
+        val gen = ++bgLoadGen
+        Thread {
+            val bmp = decodeBackground(path, 1600)
+            runOnUiThread {
+                if (gen != bgLoadGen || isFinishing || !::list.isInitialized) return@runOnUiThread
+                if (bmp == null) {
+                    list.background = null
+                    return@runOnUiThread
+                }
+                try {
+                    val d = android.graphics.drawable.BitmapDrawable(resources, bmp)
+                    d.setGravity(Gravity.FILL)
+                    // 让气泡文字仍然清楚，又不把图片压成一块死灰。
+                    d.alpha = 220
+                    list.background = d
+                } catch (_: Exception) {
+                    list.background = null
+                }
             }
-            val d = android.graphics.drawable.BitmapDrawable(resources, bmp)
-            d.setGravity(Gravity.FILL)
-            // 让气泡文字仍然清楚，又不把图片压成一块死灰。
-            d.alpha = 220
-            list.background = d
-        } catch (_: Exception) {
-            list.background = null
-        }
+        }.start()
     }
 
     private fun showBackgroundHistory() {
@@ -2276,7 +2368,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val iv = android.widget.ImageView(this)
             iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
             try {
-                val b = decodeScaled(path, 240)
+                val b = decodeBackground(path, 240)
                 if (b != null) iv.setImageBitmap(b)
             } catch (_: Exception) {}
             iv.background = Theme.panel(this, Theme.SURF, Theme.LINE, 8f, 1f, 1f)
@@ -4064,6 +4156,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val card = "card" == m.kind
             val msgKey = keyOf(m)
             val ex = extraOf(m)
+            val isSticker = ex?.optBoolean("sticker", false) == true
             val videoThumb = if (video) ex?.optString("thumb").orEmpty() else ""
             val localVideo = video && !TextUtils.isEmpty(m.localPath) && File(m.localPath).exists()
             val showMedia = img || (video && (videoThumb.isNotEmpty() || localVideo))
@@ -4085,20 +4178,32 @@ class ThreadActivity : Activity(), Core.Listener {
             fileBox.visibility = if (file) View.VISIBLE else View.GONE
             if (audio) bindInlineAudio(m, this)
             if (file) bindFileCard(m, this)
-            val bg = body.background
-            if (bg !is Ui.BubbleBg || bg.outgoing() != out || bg.styleKey() != bubble.key) {
-                body.background = Ui.BubbleBg(this@ThreadActivity, out, bubble)
+            if (isSticker || m.kind == "sticker") {
+                // 表情贴纸本身就是完整图案，再套一层彩泡会像“图片缩略图”，也会压小图案。
+                body.background = null
+                body.setPadding(0, 0, 0, 0)
+            } else {
+                val bg = body.background
+                if (bg !is Ui.BubbleBg || bg.outgoing() != out || bg.styleKey() != bubble.key) {
+                    body.background = Ui.BubbleBg(this@ThreadActivity, out, bubble)
+                }
+                body.setPadding(
+                    Ui.dp(this@ThreadActivity, bubble.padH()),
+                    Ui.dp(this@ThreadActivity, bubble.padV()),
+                    Ui.dp(this@ThreadActivity, bubble.padH()),
+                    Ui.dp(this@ThreadActivity, bubble.padV())
+                )
             }
-            body.setPadding(
-                Ui.dp(this@ThreadActivity, bubble.padH()),
-                Ui.dp(this@ThreadActivity, bubble.padV()),
-                Ui.dp(this@ThreadActivity, bubble.padH()),
-                Ui.dp(this@ThreadActivity, bubble.padV())
-            )
             if (showMedia) {
-                image.background = Ui.BubbleBg(
+                image.background = if (isSticker) null else Ui.BubbleBg(
                     this@ThreadActivity, out, bubble,
                     if (bubble == BubbleStyle.STICKER) 16f else 0f
+                )
+                image.setPadding(
+                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f),
+                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f),
+                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f),
+                    if (isSticker) 0 else Ui.dp(this@ThreadActivity, 3f)
                 )
                 if (img && ex?.optBoolean("animated", false) == true &&
                     !TextUtils.isEmpty(m.localPath) && m.localPath.endsWith(".webp") &&
@@ -4115,6 +4220,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                 d.start()
                             }
                             image.setImageDrawable(d)
+                            if (isSticker) fitSticker(image)
                             shown = true
                         }
                     } catch (_: Exception) {
@@ -4125,6 +4231,7 @@ class ThreadActivity : Activity(), Core.Listener {
                         if (bmp != null) {
                             image.setImageBitmap(bmp)
                             fitImage(image, bmp)
+                            if (isSticker) fitSticker(image)
                         } else {
                             image.setImageBitmap(null)
                         }
@@ -4135,6 +4242,7 @@ class ThreadActivity : Activity(), Core.Listener {
                     if (cached != null) {
                         image.setImageBitmap(cached)
                         fitImage(image, cached)
+                        if (isSticker) fitSticker(image)
                     } else {
                         image.setImageBitmap(null)
                         ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
@@ -4142,6 +4250,7 @@ class ThreadActivity : Activity(), Core.Listener {
                             if (bmp != null && image.tag == msgKey) {
                                 image.setImageBitmap(bmp)
                                 fitImage(image, bmp)
+                                if (isSticker) fitSticker(image)
                             }
                         }
                     }
@@ -4154,6 +4263,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                     if (bmp != null) {
                                         image.setImageBitmap(bmp)
                                         fitImage(image, bmp)
+                                        if (isSticker) fitSticker(image)
                                     } else {
                                         mediaBox.visibility = View.GONE
                                         body.visibility = View.VISIBLE
@@ -4168,6 +4278,7 @@ class ThreadActivity : Activity(), Core.Listener {
                                     if (bmp != null) {
                                         image.setImageBitmap(bmp)
                                         fitImage(image, bmp)
+                                        if (isSticker) fitSticker(image)
                                     } else {
                                         mediaBox.visibility = View.GONE
                                         body.visibility = View.VISIBLE
@@ -4309,6 +4420,16 @@ class ThreadActivity : Activity(), Core.Listener {
         }
     }
 
+
+    private fun fitSticker(iv: ImageView) {
+        val side = Ui.dp(this, 152f)
+        iv.maxWidth = side
+        iv.maxHeight = side
+        val lp = iv.layoutParams
+        lp.width = side
+        lp.height = side
+        iv.layoutParams = lp
+    }
 
     private fun fitImage(iv: ImageView, bmp: Bitmap) {
         // adjustViewBounds + FIT_CENTER 会按图片真实宽高比显示；这里只负责别超过气泡宽度。

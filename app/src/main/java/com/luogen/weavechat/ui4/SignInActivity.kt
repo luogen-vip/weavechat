@@ -73,10 +73,11 @@ class SignInActivity : Activity() {
         val wm = TextView(this)
         wm.text = when (Theme.skin) {
             Skin.PAPER -> "01"; Skin.MINT -> "02"; Skin.SUNSET -> "03"; Skin.INK -> "04"
+            Skin.FOREST -> "05"; Skin.OCEAN -> "06"; Skin.PLUM -> "07"; Skin.CANDY -> "08"
         }
         wm.setTextSize(132f)
         wm.typeface = Theme.displayFace
-        wm.setTextColor(Theme.alpha(Theme.INK, if (Theme.skin == Skin.INK) 0.075f else 0.05f))
+        wm.setTextColor(Theme.alpha(Theme.INK, if (Theme.skin == Skin.INK || Theme.skin == Skin.PLUM) 0.075f else 0.05f))
         wm.includeFontPadding = false
         val wlp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -152,11 +153,13 @@ class SignInActivity : Activity() {
         val kText = when (Theme.skin) {
             Skin.PAPER -> Theme.BG
             Skin.MINT -> Theme.ACCENT
-            Skin.SUNSET -> Theme.ON_ACCENT
+            Skin.SUNSET, Skin.FOREST, Skin.OCEAN, Skin.PLUM -> Theme.ON_ACCENT
             Skin.INK -> Theme.INK
+            Skin.CANDY -> Theme.ON_POP
         }
         val k = Ui.mono(this, when (Theme.skin) {
             Skin.PAPER -> "01"; Skin.MINT -> "02"; Skin.SUNSET -> "03"; Skin.INK -> "04"
+            Skin.FOREST -> "05"; Skin.OCEAN -> "06"; Skin.PLUM -> "07"; Skin.CANDY -> "08"
         }, 10f, kText)
         k.typeface = Theme.BLACK
         k.gravity = Gravity.CENTER
@@ -164,6 +167,10 @@ class SignInActivity : Activity() {
             Skin.MINT -> Theme.panel(this, Theme.ACCENT_SOFT, Theme.ACCENT, 5f, 1.2f, 0f)
             Skin.SUNSET -> Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 5f, 1.2f, 0f)
             Skin.INK -> Theme.panel(this, Theme.SURF2, Theme.INK, 0f, 1.4f, 0f)
+            Skin.FOREST -> Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 8f, 1f, 0f)
+            Skin.OCEAN -> Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 20f, 1f, 0f)
+            Skin.PLUM -> Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 2f, 1.2f, 0f)
+            Skin.CANDY -> Theme.panel(this, Theme.POP, Theme.POP, 20f, 1.4f, 0f)
             else -> Theme.panel(this, Theme.INK, Theme.INK, 5f, 1.2f, 0f)
         }
         k.setPadding(Ui.dp(this, 6f), Ui.dp(this, 2f), Ui.dp(this, 6f), Ui.dp(this, 3f))

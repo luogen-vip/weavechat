@@ -48,6 +48,12 @@ object StickerCatalog {
         s("music", "🎵", "音乐", false, "音乐 音符")
     )
 
+    private val motions = listOf(
+        "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
+        "抖动", "弹出", "点头", "呼吸", "左右跳", "摇晃"
+    )
+
+    /** 24 张静态贴纸各自再做一个真实 WebP 动画，动态面板从 8 个扩到 32 个。 */
     val animated: List<EmojiEntry> = listOf(
         s("heart-beat", "❤️", "爱心跳动", true, "爱心 跳动 喜欢"),
         s("party-pop", "🎉", "彩带庆祝", true, "庆祝 彩带 派对"),
@@ -57,7 +63,15 @@ object StickerCatalog {
         s("rocket-fly", "🚀", "火箭起飞", true, "火箭 飞"),
         s("cat-bounce", "🐱", "猫猫弹跳", true, "猫 弹跳 可爱"),
         s("crown-shine", "👑", "皇冠闪耀", true, "皇冠 闪")
-    )
+    ) + static.mapIndexed { i, base ->
+        s(
+            "anim-" + base.asset.removePrefix("stickers/").removeSuffix(".png"),
+            base.glyph,
+            base.name + motions[i % motions.size],
+            true,
+            base.keywords + " 动态 " + motions[i % motions.size]
+        )
+    }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

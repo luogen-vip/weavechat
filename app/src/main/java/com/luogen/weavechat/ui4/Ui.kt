@@ -8,9 +8,12 @@ import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.text.InputType
@@ -174,6 +177,10 @@ object Ui {
             Skin.MINT -> -0.012f
             Skin.SUNSET -> -0.02f
             Skin.PAPER -> -0.035f
+            Skin.FOREST -> -0.012f
+            Skin.OCEAN -> 0.02f
+            Skin.PLUM -> 0.01f
+            Skin.CANDY -> -0.025f
         }
         return t
     }
@@ -697,19 +704,21 @@ object Ui {
         val style: BubbleStyle,
         radiusOverrideDp: Float = 0f
     ) : Drawable() {
+        private val ctx = c
         private val radiusPx: Float = Theme.dp(
             c,
             if (radiusOverrideDp > 0f) radiusOverrideDp * Theme.radiusScale else style.radiusDp()
         ).toFloat()
-        private val off: Float = Theme.dp(c, style.shadowDp()).toFloat()
-        private val strokePx: Float = Theme.dp(c, style.strokeDp()).toFloat()
-        private val tailA = Theme.dp(c, 24f).toFloat()
-        private val tailB = Theme.dp(c, 12f).toFloat()
-        private val tailC = Theme.dp(c, 7f).toFloat()
+        private val off: Float = Theme.dp(ctx, style.shadowDp()).toFloat()
+        private val strokePx: Float = Theme.dp(ctx, style.strokeDp()).toFloat()
+        private val tailA = Theme.dp(ctx, 24f).toFloat()
+        private val tailB = Theme.dp(ctx, 12f).toFloat()
+        private val tailC = Theme.dp(ctx, 7f).toFloat()
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG)
         private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
         private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val deco = Paint(Paint.ANTI_ALIAS_FLAG)
         private val path = Path()
         private val tail = Path()
         private val rect = RectF()
@@ -722,7 +731,7 @@ object Ui {
             shadow.color = Theme.SHADOW
             shadow.style = Paint.Style.FILL
             glow.style = Paint.Style.STROKE
-            glow.strokeWidth = maxOf(1f, Theme.dp(c, 6f).toFloat())
+            glow.strokeWidth = maxOf(1f, Theme.dp(ctx, 6f).toFloat())
             glow.color = Theme.alpha(Theme.ACCENT, 0.22f)
             if (style == BubbleStyle.MINIMAL) edge.alpha = 0
         }
@@ -731,14 +740,19 @@ object Ui {
 
         fun styleKey(): String = style.key
 
-        override fun draw(c: Canvas) {
+        override fun draw(cv: Canvas) {
             rect.set(bounds)
             rect.right -= off
             rect.bottom -= off
             val inset = edge.strokeWidth / 2f
             rect.inset(inset, inset)
             path.reset()
-            path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+            when (style) {
+                BubbleStyle.ZIGZAG -> buildZigzag()
+                BubbleStyle.NOTCH -> buildNotch()
+                BubbleStyle.CLOUD -> buildCloud()
+                else -> path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+            }
             if (style.hasTail()) {
                 tail.reset()
                 if (out) {
@@ -756,20 +770,213 @@ object Ui {
                 path.addPath(tail)
             }
 
+            if (style == BubbleStyle.HOLO) {
+                fill.shader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(
+                        0x66FFD1F0, 0x66B8F0FF, 0x66FFF3B0, 0x66D8C4FF
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+            } else {
+                fill.shader = null
+            }
+            if (style == BubbleStyle.GLASS) {
+                fill.alpha = 205
+                edge.pathEffect = null
+            }
+            if (style == BubbleStyle.STITCH) {
+                edge.pathEffect = DashPathEffect(floatArrayOf(Theme.dp(ctx, 5f).toFloat(), Theme.dp(ctx, 4f).toFloat()), 0f)
+            } else if (style == BubbleStyle.STAMP) {
+                edge.pathEffect = DashPathEffect(floatArrayOf(Theme.dp(ctx, 2f).toFloat(), Theme.dp(ctx, 5f).toFloat()), 0f)
+            } else if (style != BubbleStyle.DOUBLE) {
+                edge.pathEffect = null
+            }
+
             if (style == BubbleStyle.NEON) {
-                c.save()
-                c.translate(0f, 0f)
-                c.drawPath(path, glow)
-                c.restore()
+                cv.save()
+                cv.drawPath(path, glow)
+                cv.restore()
             }
             if (off > 0.3f) {
-                c.save()
-                c.translate(off, off)
-                c.drawPath(path, shadow)
-                c.restore()
+                cv.save()
+                cv.translate(off, off)
+                cv.drawPath(path, shadow)
+                cv.restore()
             }
-            c.drawPath(path, fill)
-            if (edge.alpha > 0) c.drawPath(path, edge)
+            cv.drawPath(path, fill)
+            if (style == BubbleStyle.RIBBON) drawRibbon(cv)
+            if (style == BubbleStyle.TAPE) drawTape(cv)
+            if (style == BubbleStyle.STAMP) drawStamp(cv)
+            if (style == BubbleStyle.GLASS) drawGlass(cv)
+            if (style == BubbleStyle.HOLO) drawHolo(cv)
+            if (style == BubbleStyle.ZIGZAG) drawZigzagInk(cv)
+            if (edge.alpha > 0) cv.drawPath(path, edge)
+            if (style == BubbleStyle.DOUBLE) drawDouble(cv)
+        }
+
+        private fun buildNotch() {
+            path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+            val cut = Path()
+            val cutSize = Theme.dp(ctx, 18f).toFloat()
+            cut.moveTo(rect.right - cutSize, rect.top - 1f)
+            cut.lineTo(rect.right + 1f, rect.top - 1f)
+            cut.lineTo(rect.right + 1f, rect.top + cutSize)
+            cut.close()
+            path.op(cut, Path.Op.DIFFERENCE)
+        }
+
+        private fun buildZigzag() {
+            val step = Theme.dp(ctx, 9f).toFloat()
+            val amp = Theme.dp(ctx, 4f).toFloat()
+            path.moveTo(rect.left, rect.top)
+            path.lineTo(rect.right, rect.top)
+            path.lineTo(rect.right, rect.bottom - amp)
+            var x = rect.right
+            var down = true
+            while (x > rect.left) {
+                val next = (x - step).coerceAtLeast(rect.left)
+                path.lineTo(next, rect.bottom - if (down) amp else 0f)
+                x = next
+                down = !down
+            }
+            path.close()
+        }
+
+        private fun buildCloud() {
+            // 不依赖 Path.op：在自身边界内做连续的云朵弧，避免不同 ROM 对布尔路径处理不一致。
+            val lobe = rect.width() / 4f
+            val topY = rect.top + Theme.dp(ctx, 5f).toFloat()
+            val bottomY = rect.bottom - Theme.dp(ctx, 5f).toFloat()
+            val side = (radiusPx * 0.45f).coerceAtMost(rect.height() * 0.35f)
+            path.moveTo(rect.left + side, topY)
+            var x = rect.left + side
+            var i = 0
+            while (x < rect.right - side - 1f) {
+                val nx = (x + lobe).coerceAtMost(rect.right - side)
+                path.quadTo((x + nx) / 2f, rect.top, nx, topY)
+                x = nx
+                i++
+            }
+            path.lineTo(rect.right - side, topY)
+            path.quadTo(rect.right, topY, rect.right, topY + side)
+            path.lineTo(rect.right, bottomY - side)
+            path.quadTo(rect.right, bottomY, rect.right - side, bottomY)
+            // 底部两个向下的圆弧，和顶部错开，云朵轮廓才不是一条直线。
+            val bStep = (rect.width() - side * 2f) / 3f
+            var bx = rect.right - side
+            var j = 0
+            while (bx > rect.left + side + 1f) {
+                val nx = (bx - bStep).coerceAtLeast(rect.left + side)
+                path.quadTo((bx + nx) / 2f, rect.bottom, nx, bottomY)
+                bx = nx
+                j++
+            }
+            path.lineTo(rect.left + side, bottomY)
+            path.quadTo(rect.left, bottomY, rect.left, bottomY - side)
+            path.lineTo(rect.left, topY + side)
+            path.quadTo(rect.left, topY, rect.left + side, topY)
+            path.close()
+        }
+
+        private fun drawRibbon(cv: Canvas) {
+            val w = Theme.dp(ctx, 6f).toFloat()
+            val p = Path()
+            val x = if (out) rect.right - w else rect.left
+            p.addRect(x, rect.top + radiusPx * 0.4f, x + w, rect.bottom - radiusPx * 0.4f, Path.Direction.CW)
+            val cut = Path()
+            cut.moveTo(x, rect.bottom - radiusPx * 0.4f)
+            cut.lineTo(x + w / 2f, rect.bottom - radiusPx * 0.4f + Theme.dp(ctx, 5f).toFloat())
+            cut.lineTo(x + w, rect.bottom - radiusPx * 0.4f)
+            cut.close()
+            p.op(cut, Path.Op.UNION)
+            deco.color = Theme.alpha(Theme.ACCENT, 0.78f)
+            cv.drawPath(p, deco)
+        }
+
+        private fun drawTape(cv: Canvas) {
+            val w = Theme.dp(ctx, 28f).toFloat()
+            val h = Theme.dp(ctx, 8f).toFloat()
+            deco.color = Theme.alpha(Theme.POP, 0.58f)
+            cv.save()
+            cv.rotate(-9f, rect.left + w / 2f, rect.top)
+            cv.drawRoundRect(RectF(rect.left + 4f, rect.top + 3f, rect.left + 4f + w, rect.top + 3f + h), 3f, 3f, deco)
+            cv.restore()
+            cv.save()
+            cv.rotate(8f, rect.right - w / 2f, rect.bottom)
+            cv.drawRoundRect(RectF(rect.right - 4f - w, rect.bottom - 3f - h, rect.right - 4f, rect.bottom - 3f), 3f, 3f, deco)
+            cv.restore()
+        }
+
+        private fun drawStamp(cv: Canvas) {
+            deco.color = Theme.alpha(Theme.SURF, 0.92f)
+            val r = Theme.dp(ctx, 2.2f).toFloat()
+            var x = rect.left + Theme.dp(ctx, 8f).toFloat()
+            while (x < rect.right - Theme.dp(ctx, 6f).toFloat()) {
+                cv.drawCircle(x, rect.top, r, deco)
+                cv.drawCircle(x, rect.bottom, r, deco)
+                x += Theme.dp(ctx, 9f).toFloat()
+            }
+        }
+
+        private fun drawGlass(cv: Canvas) {
+            deco.color = Theme.alpha(Color.WHITE, 0.6f)
+            deco.strokeWidth = Theme.dp(ctx, 1.2f).toFloat()
+            deco.style = Paint.Style.STROKE
+            val p = Path()
+            p.moveTo(rect.left + radiusPx, rect.top + Theme.dp(ctx, 4f).toFloat())
+            p.quadTo(rect.left + rect.width() * 0.45f, rect.top, rect.right - radiusPx, rect.top + Theme.dp(ctx, 5f).toFloat())
+            cv.drawPath(p, deco)
+            // 斜向高光，让“玻璃”不只是换了一个描边色。
+            val shine = Path()
+            shine.moveTo(rect.left + rect.width() * 0.58f, rect.top)
+            shine.lineTo(rect.left + rect.width() * 0.78f, rect.top)
+            shine.lineTo(rect.left + rect.width() * 0.42f, rect.bottom)
+            shine.lineTo(rect.left + rect.width() * 0.24f, rect.bottom)
+            shine.close()
+            deco.style = Paint.Style.FILL
+            deco.color = Theme.alpha(Color.WHITE, 0.16f)
+            cv.drawPath(shine, deco)
+        }
+
+        private fun drawHolo(cv: Canvas) {
+            deco.color = Theme.alpha(Color.WHITE, 0.55f)
+            val r = Theme.dp(ctx, 2f).toFloat()
+            cv.drawCircle(rect.right - Theme.dp(ctx, 14f).toFloat(), rect.top + Theme.dp(ctx, 13f).toFloat(), r, deco)
+            cv.drawCircle(rect.left + Theme.dp(ctx, 12f).toFloat(), rect.bottom - Theme.dp(ctx, 12f).toFloat(), r * 0.7f, deco)
+        }
+
+        private fun drawZigzagInk(cv: Canvas) {
+            deco.color = Theme.alpha(Theme.INK, 0.22f)
+            deco.strokeWidth = Theme.dp(ctx, 1f).toFloat()
+            deco.style = Paint.Style.STROKE
+            val step = Theme.dp(ctx, 9f).toFloat()
+            val amp = Theme.dp(ctx, 4f).toFloat()
+            val p = Path()
+            p.moveTo(rect.left, rect.bottom - amp)
+            var x = rect.left
+            var up = true
+            while (x < rect.right) {
+                val nx = (x + step).coerceAtMost(rect.right)
+                p.lineTo(nx, rect.bottom - if (up) amp else 0f)
+                x = nx
+                up = !up
+            }
+            cv.drawPath(p, deco)
+            deco.style = Paint.Style.FILL
+        }
+
+        private fun drawDouble(cv: Canvas) {
+            val inner = RectF(rect)
+            inner.inset(Theme.dp(ctx, 4f).toFloat(), Theme.dp(ctx, 4f).toFloat())
+            val p = Path()
+            p.addRoundRect(inner, (radiusPx - Theme.dp(ctx, 3f)).coerceAtLeast(0f), (radiusPx - Theme.dp(ctx, 3f)).coerceAtLeast(0f), Path.Direction.CW)
+            edge.strokeWidth = maxOf(1f, strokePx * 0.7f)
+            edge.pathEffect = null
+            edge.color = Theme.alpha(Theme.INK, 0.42f)
+            cv.drawPath(p, edge)
+            edge.strokeWidth = maxOf(1f, strokePx)
+            edge.color = style.line(out)
         }
 
         override fun setAlpha(alpha: Int) {

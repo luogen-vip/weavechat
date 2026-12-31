@@ -38,6 +38,22 @@ class Tabs(c: Context) : LinearLayout(c) {
                 background = Theme.panel(c, Theme.SURF, Theme.SURF, 40f, 1f, 3f)
                 setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
             }
+            4 -> {
+                background = Theme.panel(c, Theme.SURF, Theme.LINE_SOFT, 14f, 1.4f, 1f)
+                setPadding(Ui.dp(c, 5f), Ui.dp(c, 5f), Ui.dp(c, 5f), Ui.dp(c, 5f))
+            }
+            5 -> {
+                background = Theme.panel(c, Theme.alpha(Theme.SURF, 0.78f), Theme.ACCENT, 30f, 1f, 0f)
+                setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
+            }
+            6 -> {
+                background = Theme.panel(c, Theme.SURF, Theme.LINE, 2f, 1.8f, 0f)
+                setPadding(Ui.dp(c, 3f), Ui.dp(c, 3f), Ui.dp(c, 3f), Ui.dp(c, 3f))
+            }
+            7 -> {
+                background = Theme.panel(c, Theme.SURF, Theme.SURF2, 44f, 2f, 0f)
+                setPadding(Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f), Ui.dp(c, 8f))
+            }
             else -> {
                 background = Theme.panel(c, Theme.SURF, Theme.LINE, 2f, 2f, 0f)
                 setPadding(0, 0, 0, 0)
@@ -103,6 +119,22 @@ class Tabs(c: Context) : LinearLayout(c) {
                         fg = Theme.INK
                         Theme.panel(context, Theme.SURF2, Theme.INK, 0f, 0f, 0f)
                     }
+                    4 -> {
+                        fg = Theme.ACCENT
+                        Theme.panel(context, Theme.ACCENT_SOFT, Theme.ACCENT, 12f, 1.1f, 0f)
+                    }
+                    5 -> {
+                        fg = Theme.ON_ACCENT
+                        Theme.panel(context, Theme.ACCENT, Theme.ACCENT, 26f, 1f, 0f)
+                    }
+                    6 -> {
+                        fg = Theme.ACCENT
+                        Theme.panel(context, Theme.SURF2, Theme.ACCENT, 0f, 0f, 0f)
+                    }
+                    7 -> {
+                        fg = Theme.ON_POP
+                        Theme.panel(context, Theme.POP, Theme.POP, 40f, 1.4f, 0f)
+                    }
                     else -> {
                         fg = Theme.BG
                         Theme.panel(context, Theme.INK, Theme.INK, 14f, 1.4f, 0f)
@@ -119,7 +151,11 @@ class Tabs(c: Context) : LinearLayout(c) {
             } else {
                 Ui.MED
             }
-            texts[k]!!.letterSpacing = if (Theme.tabStyle == 3) 0.08f else 0f
+            texts[k]!!.letterSpacing = when (Theme.tabStyle) {
+                3, 6 -> 0.08f
+                5 -> 0.04f
+                else -> 0f
+            }
         }
         if (notify) onPick?.onPick(i)
     }

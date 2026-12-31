@@ -135,7 +135,7 @@ class ProfilePane(
 
         val prefs = Ui.card(c)
         page.addView(prefs)
-        addSwitch(prefs, "深色界面", "四套界面都支持明暗", Theme.dark, Bool { v ->
+        addSwitch(prefs, "深色界面", "八套界面都支持明暗", Theme.dark, Bool { v ->
             Theme.save(context, v)
             host.recreateAll()
         })

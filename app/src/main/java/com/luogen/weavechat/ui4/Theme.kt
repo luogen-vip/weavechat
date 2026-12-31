@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
 /**
- * 7 种真实气泡样式。不是只换名字：填充、描边、圆角、投影、内边距、文字颜色都不同。
+ * 十七种真实气泡样式。不是只换名字：填充、描边、圆角、投影、内边距、文字颜色和装饰都不同。
  */
 enum class BubbleStyle(
     val key: String,
@@ -24,7 +24,17 @@ enum class BubbleStyle(
     MINIMAL("minimal", "极简", "无边框、无投影"),
     EDITORIAL("editorial", "报刊", "直角 + 粗墨线"),
     PILL("pill", "胶囊", "整条全圆角"),
-    NEON("neon", "霓虹", "亮色描边发光");
+    NEON("neon", "霓虹", "亮色描边发光"),
+    RIBBON("ribbon", "丝带", "侧边丝带 + 纸标签"),
+    STITCH("stitch", "缝线", "虚线缝边 + 软布"),
+    DOUBLE("double", "双框", "双层描边 + 内衬"),
+    TAPE("tape", "胶带", "四角胶带 + 手账"),
+    NOTCH("notch", "折角", "右上折角 + 纸片"),
+    ZIGZAG("zigzag", "锯齿", "锯齿边 + 漫画感"),
+    STAMP("stamp", "邮票", "齿孔边 + 邮戳"),
+    GLASS("glass", "玻璃", "半透明 + 高光"),
+    HOLO("holo", "虹膜", "渐变虹彩 + 细边"),
+    CLOUD("cloud", "云朵", "云朵边 + 小尾泡");
 
     fun radiusDp(): Float = when (this) {
         STICKER -> 18f
@@ -34,6 +44,16 @@ enum class BubbleStyle(
         EDITORIAL -> 4f
         PILL -> 44f
         NEON -> 20f
+        RIBBON -> 8f
+        STITCH -> 16f
+        DOUBLE -> 14f
+        TAPE -> 6f
+        NOTCH -> 10f
+        ZIGZAG -> 7f
+        STAMP -> 4f
+        GLASS -> 22f
+        HOLO -> 18f
+        CLOUD -> 28f
     }
 
     fun strokeDp(): Float = when (this) {
@@ -44,6 +64,16 @@ enum class BubbleStyle(
         EDITORIAL -> 2.1f
         PILL -> 1.0f
         NEON -> 2.2f
+        RIBBON -> 1.2f
+        STITCH -> 1.6f
+        DOUBLE -> 1.8f
+        TAPE -> 1.0f
+        NOTCH -> 1.4f
+        ZIGZAG -> 1.8f
+        STAMP -> 1.2f
+        GLASS -> 1.4f
+        HOLO -> 1.6f
+        CLOUD -> 1.2f
     }
 
     fun shadowDp(): Float = when (this) {
@@ -54,17 +84,33 @@ enum class BubbleStyle(
         EDITORIAL -> 3.2f
         PILL -> 0.7f
         NEON -> 0f
+        RIBBON -> 2.0f
+        STITCH -> 1.4f
+        DOUBLE -> 1.2f
+        TAPE -> 2.2f
+        NOTCH -> 2.5f
+        ZIGZAG -> 2.0f
+        STAMP -> 1.6f
+        GLASS -> 0f
+        HOLO -> 0.8f
+        CLOUD -> 1.5f
     }
 
     fun padH(): Float = when (this) {
         PILL -> 16f
         EDITORIAL -> 12f
+        TAPE -> 14f
+        CLOUD -> 15f
+        GLASS -> 14f
         else -> 13f
     }
 
     fun padV(): Float = when (this) {
         PILL -> 7f
         EDITORIAL -> 9f
+        TAPE -> 11f
+        CLOUD -> 12f
+        GLASS -> 11f
         else -> 10f
     }
 
@@ -81,6 +127,16 @@ enum class BubbleStyle(
         EDITORIAL -> if (out) Theme.INK else Theme.SURF
         PILL -> if (out) Theme.ACCENT else Theme.SURF
         NEON -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        RIBBON -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        STITCH -> if (out) Theme.ACCENT_SOFT else Theme.SURF2
+        DOUBLE -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        TAPE -> if (out) Theme.POP else Theme.SURF
+        NOTCH -> if (out) Theme.ACCENT else Theme.SURF
+        ZIGZAG -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        STAMP -> if (out) Theme.OUT_BG else Theme.IN_BG
+        GLASS -> if (out) Theme.alpha(Theme.ACCENT_SOFT, 0.78f) else Theme.alpha(Theme.SURF, 0.78f)
+        HOLO -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        CLOUD -> if (out) Theme.ACCENT_SOFT else Theme.SURF
     }
 
     fun line(out: Boolean): Int = when (this) {
@@ -91,6 +147,16 @@ enum class BubbleStyle(
         EDITORIAL -> Theme.INK
         PILL -> if (out) Theme.ACCENT else Theme.LINE
         NEON -> Theme.ACCENT
+        RIBBON -> Theme.ACCENT
+        STITCH -> Theme.ACCENT
+        DOUBLE -> Theme.ACCENT
+        TAPE -> Theme.INK
+        NOTCH -> Theme.INK
+        ZIGZAG -> Theme.INK
+        STAMP -> Theme.ACCENT
+        GLASS -> Theme.alpha(Theme.INK, 0.45f)
+        HOLO -> Theme.ACCENT
+        CLOUD -> Theme.LINE
     }
 
     fun textColor(out: Boolean): Int = when (this) {
@@ -101,12 +167,13 @@ enum class BubbleStyle(
         EDITORIAL -> if (out) Theme.BG else Theme.INK
         PILL -> if (out) Theme.ON_ACCENT else Theme.INK
         NEON -> if (out) Theme.ACCENT else Theme.INK
+        RIBBON, STITCH, DOUBLE, TAPE, NOTCH, ZIGZAG, STAMP, GLASS, HOLO, CLOUD -> Theme.INK
     }
 
     fun hasTail(): Boolean = this == TAIL
 }
 
-/** 四套完整界面风格：调色、圆角、投影、字体、导航、头像形状和默认气泡都会变。 */
+/** 八套完整界面风格：调色、圆角、投影、字体、导航、头像形状和默认气泡都会变。 */
 enum class Skin(
     val key: String,
     val label: String,
@@ -116,7 +183,11 @@ enum class Skin(
     PAPER("paper", "纸白", "硬边贴纸 · 荧光绿", BubbleStyle.STICKER),
     MINT("mint", "青瓷", "柔边圆角 · 青绿", BubbleStyle.ROUND),
     SUNSET("sunset", "落日", "大圆角 · 珊瑚橙", BubbleStyle.PILL),
-    INK("ink", "墨刊", "直角报刊 · 衬线字", BubbleStyle.EDITORIAL);
+    INK("ink", "墨刊", "直角报刊 · 衬线字", BubbleStyle.EDITORIAL),
+    FOREST("forest", "松间", "松针绿 · 纸张纹理", BubbleStyle.STITCH),
+    OCEAN("ocean", "海盐", "冷蓝玻璃 · 细白边", BubbleStyle.GLASS),
+    PLUM("plum", "梅笺", "梅子紫 · 细衬线", BubbleStyle.RIBBON),
+    CANDY("candy", "糖纸", "奶油粉 · 超大圆角", BubbleStyle.CLOUD);
 
     companion object {
         fun of(key: String?): Skin {
@@ -128,7 +199,7 @@ enum class Skin(
 }
 
 /**
- * ui4 视觉规范。四套皮肤共用同一套自绘控件，但通过调色板、圆角倍率、投影、
+ * ui4 视觉规范。八套皮肤共用同一套自绘控件，但通过调色板、圆角倍率、投影、
  * 字体、头像形状、导航样式和默认气泡产生真正的界面差异。
  */
 object Theme {
@@ -171,7 +242,7 @@ object Theme {
     /** 投影颜色 */
     @JvmField var SHADOW: Int = 0
 
-    /** 四套皮肤的形态参数 */
+    /** 八套皮肤的形态参数 */
     @JvmField var radiusScale: Float = 1f
     @JvmField var shadowScale: Float = 1f
     @JvmField var borderScale: Float = 1f
@@ -206,6 +277,10 @@ object Theme {
             Skin.MINT -> if (dark) mintDark() else mintLight()
             Skin.SUNSET -> if (dark) sunsetDark() else sunsetLight()
             Skin.INK -> if (dark) inkDark() else inkLight()
+            Skin.FOREST -> if (dark) forestDark() else forestLight()
+            Skin.OCEAN -> if (dark) oceanDark() else oceanLight()
+            Skin.PLUM -> if (dark) plumDark() else plumLight()
+            Skin.CANDY -> if (dark) candyDark() else candyLight()
         }
         when (skin) {
             Skin.PAPER -> {
@@ -255,6 +330,54 @@ object Theme {
                 monoFace = Typeface.MONOSPACE
                 BLACK = Typeface.create("serif", Typeface.BOLD)
                 BOLD = Typeface.create("serif", Typeface.BOLD)
+            }
+            Skin.FOREST -> {
+                radiusScale = 1.15f; shadowScale = 0.62f; borderScale = 1.0f
+                avatarRound = 0.24f; markRadius = 0.22f; tabStyle = 4
+                headerAvatarDp = 38f; headerTitleSp = 17f; pagePaddingDp = 18f
+                bodyFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                titleFace = Typeface.create("serif", Typeface.BOLD)
+                displayFace = Typeface.create("serif", Typeface.BOLD)
+                labelFace = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                monoFace = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                BLACK = Typeface.create("serif", Typeface.BOLD)
+                BOLD = Typeface.create("serif", Typeface.BOLD)
+            }
+            Skin.OCEAN -> {
+                radiusScale = 1.85f; shadowScale = 0.32f; borderScale = 0.72f
+                avatarRound = 0.5f; markRadius = 0.5f; tabStyle = 5
+                headerAvatarDp = 40f; headerTitleSp = 17f; pagePaddingDp = 17f
+                bodyFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                titleFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                displayFace = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                labelFace = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                monoFace = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+                BLACK = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            Skin.PLUM -> {
+                radiusScale = 0.48f; shadowScale = 0.95f; borderScale = 1.08f
+                avatarRound = 0.14f; markRadius = 0.12f; tabStyle = 6
+                headerAvatarDp = 35f; headerTitleSp = 18f; pagePaddingDp = 19f
+                bodyFace = Typeface.create("serif", Typeface.NORMAL)
+                titleFace = Typeface.create("serif", Typeface.BOLD)
+                displayFace = Typeface.create("serif", Typeface.BOLD)
+                labelFace = Typeface.create("serif", Typeface.ITALIC)
+                monoFace = Typeface.create("serif", Typeface.ITALIC)
+                BLACK = Typeface.create("serif", Typeface.BOLD)
+                BOLD = Typeface.create("serif", Typeface.BOLD)
+            }
+            Skin.CANDY -> {
+                radiusScale = 2.8f; shadowScale = 0.12f; borderScale = 1.05f
+                avatarRound = 1.0f; markRadius = 1.0f; tabStyle = 7
+                headerAvatarDp = 40f; headerTitleSp = 17f; pagePaddingDp = 16f
+                bodyFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                titleFace = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                displayFace = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                labelFace = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                monoFace = Typeface.create("sans-serif", Typeface.NORMAL)
+                BLACK = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }
         }
     }
@@ -363,6 +486,110 @@ object Theme {
         SHADOW = 0xFFF5F1E8.toInt()
     }
 
+    private fun forestLight() {
+        BG = 0xFFE7EEE1.toInt(); BG2 = 0xFFDCE8D3.toInt()
+        SURF = 0xFFFBFDF7.toInt(); SURF2 = 0xFFD7E3CF.toInt()
+        LINE = 0xFF1C2B1B.toInt(); LINE_SOFT = 0xFFB9C9B1.toInt()
+        INK = 0xFF152015.toInt(); SUB = 0xFF576A52.toInt()
+        ACCENT = 0xFF2F6B45.toInt(); ACCENT_SOFT = 0xFFD6E8D8.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFFC9D96B.toInt(); ON_POP = 0xFF121A10.toInt()
+        DANGER = 0xFFB3372A.toInt(); DANGER_SOFT = 0xFFF5DED8.toInt()
+        OUT_BG = 0xFFC9D96B.toInt(); OUT_LINE = 0xFF1C2B1B.toInt()
+        IN_BG = 0xFFFBFDF7.toInt(); IN_LINE = 0xFFB9C9B1.toInt()
+        SHADOW = 0xFF243C26.toInt()
+    }
+
+    private fun forestDark() {
+        BG = 0xFF0A120C.toInt(); BG2 = 0xFF0F1A12.toInt()
+        SURF = 0xFF121E15.toInt(); SURF2 = 0xFF1C2D20.toInt()
+        LINE = 0xFFDCEBDC.toInt(); LINE_SOFT = 0xFF293A2C.toInt()
+        INK = 0xFFEAF4E8.toInt(); SUB = 0xFF9AB09A.toInt()
+        ACCENT = 0xFF78C894.toInt(); ACCENT_SOFT = 0xFF173A24.toInt(); ON_ACCENT = 0xFF07100A.toInt()
+        POP = 0xFFD6E87A.toInt(); ON_POP = 0xFF0A120C.toInt()
+        DANGER = 0xFFFF7A66.toInt(); DANGER_SOFT = 0xFF3A1B16.toInt()
+        OUT_BG = 0xFFD6E87A.toInt(); OUT_LINE = 0xFF07100A.toInt()
+        IN_BG = 0xFF121E15.toInt(); IN_LINE = 0xFFDCEBDC.toInt()
+        SHADOW = 0xFF9ACBA8.toInt()
+    }
+
+    private fun oceanLight() {
+        BG = 0xFFE1EEF5.toInt(); BG2 = 0xFFD3E5F0.toInt()
+        SURF = 0xFFF8FDFF.toInt(); SURF2 = 0xFFD4E5EF.toInt()
+        LINE = 0xFF14313D.toInt(); LINE_SOFT = 0xFFB5CEDC.toInt()
+        INK = 0xFF0D2530.toInt(); SUB = 0xFF4E6D7B.toInt()
+        ACCENT = 0xFF156C8A.toInt(); ACCENT_SOFT = 0xFFD1EBF5.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFF7ED6D0.toInt(); ON_POP = 0xFF062125.toInt()
+        DANGER = 0xFFB3372A.toInt(); DANGER_SOFT = 0xFFF5DED8.toInt()
+        OUT_BG = 0xFF7ED6D0.toInt(); OUT_LINE = 0xFF14313D.toInt()
+        IN_BG = 0xFFF8FDFF.toInt(); IN_LINE = 0xFFB5CEDC.toInt()
+        SHADOW = 0xFF2F5A6A.toInt()
+    }
+
+    private fun oceanDark() {
+        BG = 0xFF071218.toInt(); BG2 = 0xFF0B1C24.toInt()
+        SURF = 0xFF0E2029.toInt(); SURF2 = 0xFF17333F.toInt()
+        LINE = 0xFFD9EEF5.toInt(); LINE_SOFT = 0xFF27444F.toInt()
+        INK = 0xFFEAF8FC.toInt(); SUB = 0xFF94B5C2.toInt()
+        ACCENT = 0xFF61C8E8.toInt(); ACCENT_SOFT = 0xFF103642.toInt(); ON_ACCENT = 0xFF061218.toInt()
+        POP = 0xFF9AF0E8.toInt(); ON_POP = 0xFF06171A.toInt()
+        DANGER = 0xFFFF7A66.toInt(); DANGER_SOFT = 0xFF3A1B16.toInt()
+        OUT_BG = 0xFF9AF0E8.toInt(); OUT_LINE = 0xFF061218.toInt()
+        IN_BG = 0xFF0E2029.toInt(); IN_LINE = 0xFFD9EEF5.toInt()
+        SHADOW = 0xFF8FD3E2.toInt()
+    }
+
+    private fun plumLight() {
+        BG = 0xFFF3E7EE.toInt(); BG2 = 0xFFEAD7E2.toInt()
+        SURF = 0xFFFFF9FC.toInt(); SURF2 = 0xFFE7D5DF.toInt()
+        LINE = 0xFF3B1B2B.toInt(); LINE_SOFT = 0xFFD5BECB.toInt()
+        INK = 0xFF28121E.toInt(); SUB = 0xFF755566.toInt()
+        ACCENT = 0xFF8B3A62.toInt(); ACCENT_SOFT = 0xFFF1D6E2.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFFE7B4C9.toInt(); ON_POP = 0xFF2B1020.toInt()
+        DANGER = 0xFFB3263A.toInt(); DANGER_SOFT = 0xFFF6D8DD.toInt()
+        OUT_BG = 0xFFE7B4C9.toInt(); OUT_LINE = 0xFF3B1B2B.toInt()
+        IN_BG = 0xFFFFF9FC.toInt(); IN_LINE = 0xFFD5BECB.toInt()
+        SHADOW = 0xFF5A2C40.toInt()
+    }
+
+    private fun plumDark() {
+        BG = 0xFF140B10.toInt(); BG2 = 0xFF1D1017.toInt()
+        SURF = 0xFF24141D.toInt(); SURF2 = 0xFF33202B.toInt()
+        LINE = 0xFFF3E1E8.toInt(); LINE_SOFT = 0xFF452C38.toInt()
+        INK = 0xFFF9ECF2.toInt(); SUB = 0xFFC0A0AE.toInt()
+        ACCENT = 0xFFE58AB0.toInt(); ACCENT_SOFT = 0xFF44202F.toInt(); ON_ACCENT = 0xFF140B10.toInt()
+        POP = 0xFFF2C0D2.toInt(); ON_POP = 0xFF2B1020.toInt()
+        DANGER = 0xFFFF7A8A.toInt(); DANGER_SOFT = 0xFF3A1B22.toInt()
+        OUT_BG = 0xFFF2C0D2.toInt(); OUT_LINE = 0xFF140B10.toInt()
+        IN_BG = 0xFF24141D.toInt(); IN_LINE = 0xFFF3E1E8.toInt()
+        SHADOW = 0xFFC28AA2.toInt()
+    }
+
+    private fun candyLight() {
+        BG = 0xFFFDEBF1.toInt(); BG2 = 0xFFF9DCE6.toInt()
+        SURF = 0xFFFFFFFF.toInt(); SURF2 = 0xFFF6DCE5.toInt()
+        LINE = 0xFF3A1422.toInt(); LINE_SOFT = 0xFFE8C2D1.toInt()
+        INK = 0xFF2B0F1A.toInt(); SUB = 0xFF8A5B6D.toInt()
+        ACCENT = 0xFFE0527D.toInt(); ACCENT_SOFT = 0xFFFFD8E5.toInt(); ON_ACCENT = 0xFFFFFFFF.toInt()
+        POP = 0xFFF7D45C.toInt(); ON_POP = 0xFF2B1608.toInt()
+        DANGER = 0xFFC22F45.toInt(); DANGER_SOFT = 0xFFFFDDE2.toInt()
+        OUT_BG = 0xFFF7D45C.toInt(); OUT_LINE = 0xFF3A1422.toInt()
+        IN_BG = 0xFFFFFFFF.toInt(); IN_LINE = 0xFFE8C2D1.toInt()
+        SHADOW = 0xFF6A2B42.toInt()
+    }
+
+    private fun candyDark() {
+        BG = 0xFF160B10.toInt(); BG2 = 0xFF211019.toInt()
+        SURF = 0xFF26141D.toInt(); SURF2 = 0xFF37202C.toInt()
+        LINE = 0xFFFFE3EE.toInt(); LINE_SOFT = 0xFF4A2A39.toInt()
+        INK = 0xFFFFEEF5.toInt(); SUB = 0xFFD0A3B6.toInt()
+        ACCENT = 0xFFFF86A8.toInt(); ACCENT_SOFT = 0xFF4A1E30.toInt(); ON_ACCENT = 0xFF160B10.toInt()
+        POP = 0xFFFFD86B.toInt(); ON_POP = 0xFF2B1608.toInt()
+        DANGER = 0xFFFF7A8A.toInt(); DANGER_SOFT = 0xFF3A1B22.toInt()
+        OUT_BG = 0xFFFFD86B.toInt(); OUT_LINE = 0xFF160B10.toInt()
+        IN_BG = 0xFF26141D.toInt(); IN_LINE = 0xFFFFE3EE.toInt()
+        SHADOW = 0xFFD18AA5.toInt()
+    }
+
     @JvmStatic
     fun load(c: Context) {
         val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -439,7 +666,7 @@ object Theme {
         return d
     }
 
-    /** 面板：底色 + 边框 + 投影；四套皮肤的圆角/边框/投影倍率在这里统一生效 */
+    /** 面板：底色 + 边框 + 投影；八套皮肤的圆角/边框/投影倍率在这里统一生效 */
     @JvmStatic
     fun panel(c: Context, fill: Int, line: Int, radiusDp: Float, strokeDp: Float, offsetDp: Float): Drawable {
         return HardBg(
@@ -451,7 +678,7 @@ object Theme {
         )
     }
 
-    /** 页面底色：四套皮肤有各自的轻微渐变，不是简单换一张纯色 */
+    /** 页面底色：八套皮肤有各自的轻微渐变，不是简单换一张纯色 */
     @JvmStatic
     fun canvas(): Drawable {
         if (BG == BG2) return ColorDrawable(BG)

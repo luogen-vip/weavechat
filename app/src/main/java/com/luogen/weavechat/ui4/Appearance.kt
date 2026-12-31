@@ -12,7 +12,7 @@ import android.widget.TextView
 import com.luogen.weavechat.core.ChatPrefs
 
 /**
- * 外观选择：四套界面风格和七种真实气泡。
+ * 外观选择：八套界面风格和十七种真实气泡。
  *
  * 预览不是文字列表，也不是画一张示意图：界面预览用对应皮肤实际创建 Ui 控件，
  * 气泡预览用 Ui.BubbleBg 实际绘制，用户看到的就是切换后的样子。
@@ -24,7 +24,7 @@ object Appearance {
     fun skinSection(ctx: Context, current: Skin, onPick: (Skin) -> Unit): View {
         val box = Ui.col(ctx)
         box.addView(Ui.title(ctx, "界面风格", 15f, Theme.INK))
-        val sub = Ui.text(ctx, "四套完整界面：配色、圆角、字体、导航、头像形状和默认气泡都会一起变。点击立即生效。", 11f, Theme.SUB)
+        val sub = Ui.text(ctx, "八套完整界面：配色、圆角、字体、导航、头像形状和默认气泡都会一起变。点击立即生效。", 11f, Theme.SUB)
         sub.setLineSpacing(Ui.dp(ctx, 3f).toFloat(), 1f)
         sub.setPadding(0, Ui.dp(ctx, 4f), 0, Ui.dp(ctx, 10f))
         box.addView(sub)
@@ -162,8 +162,8 @@ object Appearance {
         var refreshCards: () -> Unit = {}
         val s = Sheet.of(act).title("聊天气泡")
         s.note(
-            if (inChat) "点一下立即生效。可以只改这个聊天，也可以全部聊天一起改；每套界面还有自己的默认气泡。选具体样式后不会随界面改变，选“跟随界面”才会跟着界面走。\n普通消息、图片、语音、文件和表情贴纸都会跟随；投票、名片、通话记录这类独立卡片保留自己的卡片边框，避免把卡片内容压进气泡里。"
-            else "点一下立即生效，作用于全部聊天。选具体样式后不会随界面改变；选“跟随界面”会跟着每套界面自己的默认气泡走。\n普通消息、图片、语音、文件和表情贴纸都会跟随；投票、名片、通话记录这类独立卡片保留自己的卡片边框。"
+            if (inChat) "点一下立即生效。可以只改这个聊天，也可以全部聊天一起改；每套界面还有自己的默认气泡。选具体样式后不会随界面改变，选“跟随界面”才会跟着界面走。\n普通消息、图片、语音和文件会跟随；表情贴纸独立显示，不再套一层气泡，避免把完整图案压成缩略图。投票、名片、通话记录这类独立卡片保留自己的卡片边框。"
+            else "点一下立即生效，作用于全部聊天。选具体样式后不会随界面改变；选“跟随界面”会跟着每套界面自己的默认气泡走。\n普通消息、图片、语音和文件会跟随；表情贴纸独立显示，不再套一层气泡。投票、名片、通话记录这类独立卡片保留自己的卡片边框。"
         )
 
         val seg = if (inChat) {

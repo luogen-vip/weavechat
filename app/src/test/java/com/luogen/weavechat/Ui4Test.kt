@@ -3,7 +3,9 @@ package com.luogen.weavechat
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Looper
@@ -31,6 +33,7 @@ import com.luogen.weavechat.ui4.Glyph
 import com.luogen.weavechat.ui4.IconView
 import com.luogen.weavechat.ui4.InboxActivity
 import com.luogen.weavechat.ui4.Appearance
+import com.luogen.weavechat.ui4.BuiltinBackgrounds
 import com.luogen.weavechat.ui4.BubbleStyle
 import com.luogen.weavechat.ui4.SignInActivity
 import com.luogen.weavechat.ui4.Skin
@@ -664,6 +667,86 @@ class Ui4Test {
         val content = a.findViewById<ViewGroup>(android.R.id.content)
         assertNotNull("点看看成员必须马上弹出成员层", findText(content, "群成员"))
         c.pause().stop().destroy()
+    }
+
+
+    @Test
+    fun windowResizeKeepsOpenSheetAndChosenBackgroundScope() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val open = ThreadActivity::class.java.getDeclaredMethod("backgroundMenu")
+        open.isAccessible = true
+        open.invoke(a)
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        val before = content.childCount
+        assertNotNull("背景弹层必须已经挂上", findText(content, "聊天背景"))
+        // 右侧上滑小窗 / 分屏 / 全屏只会回调 onConfigurationChanged；这里直接模拟，
+        // 弹层和已经选中的作用域不能被清掉。
+        val changed = Configuration(a.resources.configuration)
+        changed.screenWidthDp = 360
+        changed.screenHeightDp = 640
+        a.onConfigurationChanged(changed)
+        idle()
+        assertEquals("窗口尺寸变化不能重建页面层", before, content.childCount)
+        assertNotNull("弹层必须保留", findText(content, "聊天背景"))
+        assertNotNull("作用域选项必须保留", findText(content, "内置背景 · 为这个聊天"))
+        c.pause().stop().destroy()
+    }
+
+
+    @Test
+    fun builtinBackgroundGridShowsRealThumbnails() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val open = ThreadActivity::class.java.getDeclaredMethod("showBuiltinBackgrounds")
+        open.isAccessible = true
+        open.invoke(a)
+        // 20 张缩略图在后台线程解码，等它们回主线程再截图，避免截到空白格。
+        Thread.sleep(3500)
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        assertNotNull("必须弹出内置背景网格", findText(content, "内置背景 · 这个聊天"))
+        for (item in BuiltinBackgrounds.all()) {
+            assertNotNull("必须有 " + item.label + " 的名字", findText(content, item.label))
+        }
+        shoot(a, "26-builtin-backgrounds.png")
+        c.pause().stop().destroy()
+    }
+
+
+    @Test
+    fun stickersAreFramelessTransparentImages() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val files = app.assets.list("stickers")?.filter { it.endsWith(".png") || it.endsWith(".webp") } ?: emptyList()
+        assertTrue("贴纸资源不能为空", files.size >= 56)
+        for (name in files) {
+            val bmp = app.assets.open("stickers/" + name).use { BitmapFactory.decodeStream(it) }
+            assertNotNull("贴纸必须能解码：" + name, bmp)
+            // 四角必须透明，说明没有把带黑框的方卡直接当成贴纸。
+            assertEquals("左上角必须透明：" + name, 0, bmp!!.getPixel(0, 0) ushr 24)
+            assertEquals("右上角必须透明：" + name, 0, bmp.getPixel(bmp.width - 1, 0) ushr 24)
+            assertEquals("左下角必须透明：" + name, 0, bmp.getPixel(0, bmp.height - 1) ushr 24)
+            assertEquals("右下角必须透明：" + name, 0, bmp.getPixel(bmp.width - 1, bmp.height - 1) ushr 24)
+        }
     }
 
     @Test
@@ -1310,7 +1393,7 @@ class Ui4Test {
     }
 
     @Test
-    fun sevenBubbleStylesAllRenderInChat() {
+    fun allBubbleStylesRenderInChat() {
         val h = ContextHolder()
         val a = seed(h)
         val app = ApplicationProvider.getApplicationContext<Application>()
@@ -1328,6 +1411,30 @@ class Ui4Test {
             c.pause().stop().destroy()
         }
         core.chatPrefs.clearAllBubbles(a.id)
+    }
+
+    @Test
+    fun twentyBuiltinBackgroundsAreRealAndScoped() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertEquals(20, BuiltinBackgrounds.all().size)
+        val first = BuiltinBackgrounds.key("bg-01")
+        for (item in BuiltinBackgrounds.all()) {
+            val bmp = BuiltinBackgrounds.decode(app, BuiltinBackgrounds.key(item.id), 160)
+            assertNotNull("内置背景 ${item.id} 必须能解码", bmp)
+            assertTrue(bmp!!.width > 0 && bmp.height > 0)
+        }
+        val bmp = BuiltinBackgrounds.decode(app, first, 240)
+        assertNotNull(bmp)
+        val prefs = Core.get(app).chatPrefs
+        val acc = "bg-test"
+        val peer = "@bg:test"
+        prefs.clearAllBackgrounds(acc)
+        prefs.setBackground(acc, peer, first)
+        assertEquals(first, prefs.effectiveBackground(acc, peer))
+        prefs.setGlobalBackground(BuiltinBackgrounds.key("bg-20"))
+        assertEquals(BuiltinBackgrounds.key("bg-20"), prefs.effectiveBackground(acc, peer))
+        prefs.clearAllBackgrounds(acc)
+        assertEquals("", prefs.effectiveBackground(acc, peer))
     }
 
     @Test
@@ -1353,7 +1460,7 @@ class Ui4Test {
     }
 
     @Test
-    fun fourSkinsHaveDistinctColorsShapeAndFonts() {
+    fun allSkinsHaveDistinctColorsShapeAndFonts() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val seenBg = HashSet<Int>()
         val seenAccent = HashSet<Int>()
@@ -1366,9 +1473,9 @@ class Ui4Test {
             seenRadius.add(Theme.radiusScale)
             assertNotNull(Theme.displayFace)
         }
-        assertEquals(4, seenBg.size)
-        assertEquals(4, seenAccent.size)
-        assertEquals(4, seenRadius.size)
+        assertEquals(Skin.values().size, seenBg.size)
+        assertEquals(Skin.values().size, seenAccent.size)
+        assertEquals(Skin.values().size, seenRadius.size)
     }
 
 
