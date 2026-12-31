@@ -107,6 +107,7 @@ class MatrixBackend(
     private val myPowers = ConcurrentHashMap<String, Int>()
     private val roomCreators = ConcurrentHashMap<String, String>()
     @Volatile private var statusPushedAt = 0L
+    @Volatile private var statusPushedOnce = false
     private val eventTs: MutableMap<String, Long> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Long>() {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 600
@@ -132,6 +133,7 @@ class MatrixBackend(
     override fun connect() {
         if (running) return
         running = true
+        statusPushedOnce = false
         val gen = ++syncGeneration
         core.setState(acc.id, Core.ST_CONNECTING, "正在连接 Matrix…")
         syncThread = Thread({ syncLoop(gen) }, "matrix-sync-" + acc.host())
@@ -196,6 +198,11 @@ class MatrixBackend(
                 core.setState(acc.id, Core.ST_ONLINE, "已连接")
                 backoff = 1
                 failures = 0
+                // 保存的自定义状态要在每次重连后重新广播；sync 的 set_presence 只带在线/离线，不带 status_msg。
+                if (!statusPushedOnce) {
+                    statusPushedOnce = true
+                    try { pushStatus() } catch (_: Exception) {}
+                }
                 if (!ownProfileTried) {
                     ownProfileTried = true
                     try {
