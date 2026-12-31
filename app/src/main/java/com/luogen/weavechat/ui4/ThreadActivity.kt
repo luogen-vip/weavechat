@@ -466,15 +466,10 @@ class ThreadActivity : Activity(), Core.Listener {
         }
 
         // 加密房间提示：不假装能解密，也不让用户对着空白发呆
-        e2ee = Ui.text(
-            this,
-            "🔒 端到端加密已开启：消息只在本机加密后发出。" +
-                "如果对方用的是没有这把房间密钥的新设备，会显示「无法解密」，这是加密本身的结果。",
-            12f, Theme.INK
-        )
-        e2ee.setLineSpacing(Ui.dp(this, 4f).toFloat(), 1f)
-        e2ee.background = Theme.panel(this, Theme.ACCENT_SOFT, Theme.LINE, 12f, 1.4f, 2f)
-        e2ee.setPadding(Ui.dp(this, 12f), Ui.dp(this, 9f), Ui.dp(this, 12f), Ui.dp(this, 9f))
+        e2ee = Ui.text(this, "🔒 已加密", 10.5f, Theme.INK)
+        e2ee.background = Theme.panel(this, Theme.ACCENT_SOFT, Theme.LINE, 9f, 1.1f, 1.5f)
+        e2ee.setPadding(Ui.dp(this, 9f), Ui.dp(this, 4f), Ui.dp(this, 9f), Ui.dp(this, 4f))
+        e2ee.isClickable = true
         val elp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1317,10 +1312,16 @@ class ThreadActivity : Activity(), Core.Listener {
                 if (TextUtils.isEmpty(err)) err = warn
                 val bad = !TextUtils.isEmpty(err)
                 if (bad) {
-                    e2ee.text = "🔒 加密还没就绪：" + err +
-                        "\n加密房间的消息可能收发失败，请到「我 → 加密诊断」查看。"
+                    e2ee.text = "🔒 加密异常 · 点按查看"
+                    e2ee.setOnClickListener {
+                        val sh = Sheet.of(this).title("加密状态")
+                        sh.note(err + "\n\n到「我 → 加密诊断」可以看完整原因。")
+                        sh.item(Glyph.CLOSE, "知道了", Theme.ACCENT) { sh.dismiss() }
+                        sh.cancelRow().show()
+                    }
                 } else {
-                    e2ee.text = "🔒 端到端加密已开启：消息只在本机加密后发出。缺少房间密钥的消息会显示「无法解密」。"
+                    e2ee.text = "🔒 已加密"
+                    e2ee.setOnClickListener(null)
                 }
             }
             if (::input.isInitialized) {
@@ -2351,6 +2352,9 @@ class ThreadActivity : Activity(), Core.Listener {
             Ui.notice(this, if (muted) "已恢复通知" else "已静音：这个会话来消息不再弹通知")
         }
         if (session.isGroup()) s.item(Glyph.USERS, "看看成员", Theme.INK) { showMembers() }
+        if (!session.isGroup() && account.isMatrix()) {
+            s.item(Glyph.USERS, "邀请成员（变成多人聊天）", Theme.INK) { inviteDialog() }
+        }
         if (session.isGroup()) {
             // 群菜单必须始终长一样：不再因为成员状态还没同步就少几项。
             // 真正没有权限时由服务器拒绝，并给出明确提示，而不是把入口藏起来。
@@ -4321,6 +4325,9 @@ class ThreadActivity : Activity(), Core.Listener {
     /** 看大图：双指缩放、拖动、双击放大；动态 WebP/GIF 在查看器里继续播放。 */
     @android.annotation.SuppressLint("NewApi")
     private fun showImage(m: Msg) {
+        // 同一会话里的图片按列表顺序排好，左右滑就能看上一张/下一张。
+        val images = adapter.data.filter { it.kind == "image" }
+        val at = images.indexOfFirst { keyOf(it) == keyOf(m) }
         val holder = FrameLayout(this)
         holder.setBackgroundColor(0xFF000000.toInt())
         val zoom = ZoomImageView(this)
@@ -4355,6 +4362,19 @@ class ThreadActivity : Activity(), Core.Listener {
             Gravity.TOP or Gravity.START
         ))
         close.setOnClickListener { closeImageOverlay(root, holder) }
+        zoom.onSwipe = { dir ->
+            if (at < 0) {
+                Ui.notice(this, "这个会话里没有可切换的图片")
+            } else {
+                val ni = at + dir
+                if (ni < 0 || ni >= images.size) {
+                    Ui.notice(this, if (dir < 0) "已经是第一张" else "已经是最后一张")
+                } else {
+                    closeImageOverlay(root, holder)
+                    showImage(images[ni])
+                }
+            }
+        }
         val save = Ui.text(this, "保存", 14f, 0xFFFFFFFF.toInt())
         save.setPadding(Ui.dp(this, 14f), Ui.dp(this, 16f), Ui.dp(this, 14f), Ui.dp(this, 16f))
         holder.addView(save, FrameLayout.LayoutParams(
@@ -4363,7 +4383,12 @@ class ThreadActivity : Activity(), Core.Listener {
             Gravity.TOP or Gravity.END
         ))
         save.setOnClickListener { saveMedia(m) }
-        val hint = Ui.text(this, "双指缩放 · 双击放大 · 单指拖动", 11f, 0x99FFFFFF.toInt())
+        val hint = Ui.text(
+            this,
+            (if (at >= 0) (at + 1).toString() + "/" + images.size + " · " else "") +
+                "左右滑切换 · 双指缩放 · 双击放大",
+            11f, 0x99FFFFFF.toInt()
+        )
         hint.gravity = Gravity.CENTER
         hint.setPadding(0, Ui.dp(this, 10f), 0, Ui.dp(this, 16f))
         holder.addView(hint, FrameLayout.LayoutParams(
@@ -5108,8 +5133,9 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
                 // 图片/视频不再套聊天气泡的彩色描边。截图里的“红色一条线”就是
                 // 出站气泡 ROUND/ACCENT 描边落在图片边缘，和加载状态无关。
+                // 解密失败/还没下载完时不能是一块黑底：黑色缩略图会被误认为“消息坏了”。
                 image.background = if (isSticker || isBubbleImage) null
-                    else Theme.panel(this@ThreadActivity, Theme.SURF, Theme.LINE, 10f, 0f, 0f)
+                    else Theme.panel(this@ThreadActivity, Theme.BG, Theme.LINE, 10f, 0f, 0f)
                 val mediaPad = if (isSticker || isBubbleImage) 0 else Ui.dp(this@ThreadActivity, 3f)
                 image.setPadding(mediaPad, mediaPad, mediaPad, mediaPad)
                 if (img && ex?.optBoolean("animated", false) == true &&
@@ -5912,8 +5938,13 @@ class ThreadActivity : Activity(), Core.Listener {
                                 if (next.length() == 0) rs.remove(key) else rs.put(key, next)
                                 ex2.put("reactions", rs)
                                 m.extra = ex2.toString()
-                                val pos = adapter.data.indexOfFirst { keyOf(it) == keyOf(m) }
-                                if (pos >= 0) adapter.notifyItemChanged(pos)
+                                // 只改这一颗小胶囊，不 notifyItemChanged：
+                                // 列表在底部时重排一次会让整页向下抖，连点几次表情会越跑越远。
+                                if (ids.isEmpty()) {
+                                    (chip.parent as? ViewGroup)?.removeView(chip)
+                                } else {
+                                    chip.text = key + " " + ids.size
+                                }
                             } catch (_: Exception) {
                             }
                         }
@@ -6804,6 +6835,11 @@ class ThreadActivity : Activity(), Core.Listener {
         } catch (_: Exception) {
         }
         audioPlayer = null
+        // 页面销毁时停掉视频播放器和语音试听，否则声音会一直放到结束
+        try { videoPlayer?.stop(); videoPlayer?.release() } catch (_: Exception) {}
+        videoPlayer = null
+        try { voicePreviewPlayer?.release() } catch (_: Exception) {}
+        voicePreviewPlayer = null
         if (::core.isInitialized) core.removeListener(this)
         super.onDestroy()
     }

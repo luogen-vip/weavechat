@@ -233,10 +233,13 @@ class ProfilePane(
                 if (b is MatrixBackend) {
                     val d = Sheet.of(context as Activity).title("加密诊断")
                     d.note(b.cryptoDiagnostics())
-                    d.item(Glyph.TRASH, "重建本机加密库", Theme.DANGER) {
+                    d.note(if (b.cryptoRepairHint().isEmpty()) "" else "\n" + b.cryptoRepairHint())
+                    d.item(Glyph.TRASH, "重建本机加密库（重建后可能需要重新登录）", Theme.DANGER) {
                         d.dismiss()
                         val done = b.resetCryptoNow()
-                        Ui.notice(context as Activity, if (done) "加密库已重建，正在重新同步房间密钥" else "重建失败，请稍后再试")
+                        val hint = if (done) b.cryptoRepairHint() else ""
+                        Ui.notice(context as Activity, if (!done) "重建失败，请稍后再试"
+                            else if (hint.isNotEmpty()) hint else "加密库已重建，正在重新同步房间密钥")
                     }
                     d.cancelRow().show()
                 }
@@ -579,6 +582,15 @@ class ProfilePane(
             s.ellipsize = android.text.TextUtils.TruncateAt.END
             s.setPadding(0, Ui.dp(context, 3f), 0, 0)
             mid.addView(s)
+            val unread = core.db.totalUnread(a.id)
+            if (unread > 0) {
+                val n = Ui.text(context, if (unread > 99) "99+" else unread.toString(), 10f, Theme.BG)
+                n.typeface = Theme.BLACK
+                n.gravity = android.view.Gravity.CENTER
+                n.background = Theme.panel(context, Theme.ACCENT, Theme.ACCENT, 10f, 0f, 0f)
+                n.setPadding(Ui.dp(context, 6f), Ui.dp(context, 2f), Ui.dp(context, 6f), Ui.dp(context, 2f))
+                r.addView(n)
+            }
             val out = Ui.text(context, "退出", 11.5f, Theme.DANGER)
             out.setPadding(Ui.dp(context, 8f), Ui.dp(context, 8f), Ui.dp(context, 2f), Ui.dp(context, 8f))
             Ui.tap(out) { confirmLogout(a) }

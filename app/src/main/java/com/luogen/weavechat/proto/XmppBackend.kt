@@ -530,7 +530,8 @@ class XmppBackend(
 
         // 回执
         val rm = DeliveryReceiptManager.getInstanceFor(c)
-        rm.autoReceiptMode = AutoReceiptMode.always
+        // 尊重“发送已读回执”开关：关掉后不再自动回送 XEP-0184 已读回执
+        rm.autoReceiptMode = if (core.accounts.sendReadReceipts()) AutoReceiptMode.always else AutoReceiptMode.disabled
         rm.addReceiptReceivedListener { fromJid, _, receiptId, _ ->
             if (receiptId == null) return@addReceiptReceivedListener
             core.db.markReadByMsgId(acc.id, receiptId)

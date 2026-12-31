@@ -39,6 +39,11 @@ class Core private constructor(private val app: Context) {
         fun onToast(text: String) {}
         /** 会话里某个成员的状态发生变化（在线/离开/自定义状态）。 */
         fun onPresenceChanged(accountId: String, peerId: String, userId: String, presence: String, status: String) {}
+
+        /** 收到别的设备发来的验证请求：前台页面应直接弹应用内确认，而不是只出通知。 */
+        fun onVerificationRequest(accountId: String, flowId: String, userId: String, deviceId: String) {}
+        /** 我们发起的验证，对方已经接受并进入 SAS；前台页面应提示看数字。 */
+        fun onVerificationReady(accountId: String, flowId: String, userId: String, deviceId: String) {}
     }
 
     @JvmField val accounts: AccountStore = AccountStore(app)
@@ -579,6 +584,11 @@ class Core private constructor(private val app: Context) {
 
     fun stopLiveLocation(a: Account, s: Session, liveId: String, userId: String, userName: String) {
         db.stopLive(a.id, s.peerId, liveId, userId)
+        // 自己停止共享时必须同时收掉前台服务和通知；只改数据库的话，
+        // 通知栏会一直停在“正在共享 / 停止共享”，看起来像没停成功。
+        if (userId == a.userId) {
+            try { com.luogen.weavechat.service.LiveLocationService.stop(app) } catch (_: Exception) {}
+        }
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
         ensureBackend(a).sendLiveLocation(s, liveId, 0.0, 0.0, 0.0, false, 0L,
             object : ChatBackend.Callback<String> {
@@ -687,7 +697,8 @@ class Core private constructor(private val app: Context) {
         }
         if (m.kind == "poll" && m.msgId.isNotEmpty()) {
             val prev = db.recentMessage(accountId, peerId, "poll", m.body, 180_000L)
-            if (prev != null && !prev.msgId.equals(m.msgId)) {
+            // 必须是同一个人发的才算重复；否则群里两个人发同样的问题，第二个人的投票会被丢掉
+            if (prev != null && prev.senderId == m.senderId && !prev.msgId.equals(m.msgId)) {
                 if (prev.msgId.isEmpty()) {
                     db.updateState(accountId, prev.localId, m.msgId, "ok")
                     if (m.extra.isNotEmpty()) db.updateExtra(accountId, m.msgId, m.extra)
@@ -816,6 +827,10 @@ class Core private constructor(private val app: Context) {
 
     /** 别的客户端发来设备验证时，不能只躺在「设备验证」页里；要像消息一样弹通知。 */
     fun notifyVerification(accountId: String, flowId: String, userId: String, deviceId: String) {
+        // 应用在前台时先让页面弹应用内确认；通知仍然保留，锁屏/后台也能看到。
+        for (l in listeners) {
+            try { l.onVerificationRequest(accountId, flowId, userId, deviceId) } catch (_: Exception) {}
+        }
         if (!accounts.notifyEnabled()) return
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureNotificationChannels()
@@ -838,6 +853,31 @@ class Core private constructor(private val app: Context) {
             nm.notify(("verify:" + flowId).hashCode(), b.build())
         } catch (_: SecurityException) {
         }
+    }
+
+    /** 对方接受我们发起的验证后，应用内也要提示，否则用户不知道回验证页看数字。 */
+    fun notifyVerificationReady(accountId: String, flowId: String, userId: String, deviceId: String) {
+        for (l in listeners) {
+            try { l.onVerificationReady(accountId, flowId, userId, deviceId) } catch (_: Exception) {}
+        }
+        if (!accounts.notifyEnabled()) return
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureNotificationChannels()
+        val i = Intent(app, com.luogen.weavechat.ui4.VerifyActivity::class.java)
+        i.putExtra("account", accountId)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(
+            app, ("verify-ready:" + flowId).hashCode(), i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val b = Notification.Builder(app, "msg")
+            .setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
+            .setContentTitle("设备验证：对方已接受")
+            .setContentText("回到「设备验证」比对三组数字")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+        try { nm.notify(("verify-ready:" + flowId).hashCode(), b.build()) } catch (_: SecurityException) {}
     }
 
     private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {        if (isSessionMuted(accountId, s.peerId)) return
@@ -939,7 +979,9 @@ class Core private constructor(private val app: Context) {
             }
             val titleText = if (kindTitle.isEmpty()) sessionTitle else kindTitle + " · " + sessionTitle
             // 多账号时必须在通知标题里写明是哪一个账号；否则同名账号会让用户分不清。
-            val shownTitle = if (multiAccount) accountLabel + " · " + titleText else titleText
+            val otherAccount = multiAccount && accounts.notifyOtherAccounts() && accountId != accounts.currentId()
+            val shownTitle = if (otherAccount) accountLabel + "（其他账号）· " + titleText
+                else if (multiAccount) accountLabel + " · " + titleText else titleText
             b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
                 .setContentTitle(shownTitle)
                 .setContentText(if (text.length > 120) text.substring(0, 120) + "…" else text)

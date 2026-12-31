@@ -27,6 +27,8 @@ class VerifyActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val rows = ArrayList<Array<String>>()
     private var openFlow: String? = null
+    private var wantFlow: String? = null
+    private var autoOpened = false
     private var decimals: List<Int> = ArrayList()
     @Volatile private var alive = true
     private var polling = false
@@ -36,6 +38,7 @@ class VerifyActivity : Activity() {
         Theme.load(this)
         Theme.window(this)
         core = Core.get(this)
+        wantFlow = intent.getStringExtra("flow")
         account = core.accounts.get(intent.getStringExtra("account") ?: "")
         val cb: ChatBackend? = account?.let { core.backend(it.id) }
         if (cb !is MatrixBackend) {
@@ -117,6 +120,39 @@ class VerifyActivity : Activity() {
                     rows.clear()
                     rows.addAll(got)
                     decimals = dec
+                    // 从应用内“立即验证”进来时，直接把这个请求打开；
+                    // 对方已就绪就自动接受（只对收到的请求），还没就绪就等下一次轮询。
+                    val wf = wantFlow
+                    if (!autoOpened && wf != null) {
+                        val rr = got.firstOrNull { it[0] == wf }
+                        if (rr != null && rr.getOrNull(4) == "1") {
+                            autoOpened = true
+                            openFlow = wf
+                            if (rr.getOrNull(5) == "1") {
+                                // 自己发起的：SAS 已经在对方接受时启动，不再调用 accept。
+                                decimals = backend.sasDecimals(wf)
+                                render()
+                            } else {
+                                Thread {
+                                    try {
+                                        val d = backend.acceptVerification(wf)
+                                        ui.post {
+                                            decimals = d ?: ArrayList()
+                                            render()
+                                        }
+                                    } catch (e: Exception) {
+                                        ui.post {
+                                            openFlow = null
+                                            Ui.notice(this, "接受验证失败：" + (e.message ?: "网络错误"))
+                                            tick()
+                                        }
+                                    }
+                                }.start()
+                            }
+                            ui.postDelayed({ tick() }, 1500)
+                            return@post
+                        }
+                    }
                     render()
                     ui.postDelayed({ tick() }, 1500)
                 }

@@ -423,8 +423,9 @@ class DiscoverPane(
             override fun onOk(value: List<RoomInfo>) {
                 post {
                     if (seq != searchSeq) return@post
-                    renderRooms(value, "")
-                    if (value.isNotEmpty()) status.text = "服务器推荐的热门房间 · 再点一次可刷新"
+                    // 不总是按“热门”顺序：每点一次随机打乱，避免永远只看到同一批。
+                    renderRooms(value.shuffled(), "")
+                    if (value.isNotEmpty()) status.text = "随机推荐房间 · 再点一次换一批"
                 }
             }
 
@@ -720,19 +721,37 @@ class DiscoverPane(
     /** 把搜索结果/房间发成名片消息给最近会话，不用先加好友。 */
     private fun shareCard(id: String, name: String, room: Boolean) {
         val act = context as? android.app.Activity ?: return
-        val targets = core.db.sessions(account.id).filter { !it.isGroup() }.take(8)
+        val targets = core.db.sessions(account.id).filter { it.joined }.take(12)
         if (targets.isEmpty()) {
-            Ui.notice(act, "还没有可以发名片的私聊会话")
+            Ui.notice(act, "还没有可以发名片的会话")
             return
         }
         val sh = Sheet.of(act).title(if (room) "分享群名片" else "分享个人名片")
         sh.note(name + "\n" + id)
         for (t in targets) {
-            sh.item(Glyph.CHAT, (if (t.name.isEmpty()) t.peerId else t.name), Theme.INK) {
+            val row = Ui.row(act)
+            row.setPadding(Ui.dp(act, 14f), Ui.dp(act, 8f), Ui.dp(act, 14f), Ui.dp(act, 8f))
+            val av = Ui.Avatar(act)
+            row.addView(av, android.widget.LinearLayout.LayoutParams(Ui.dp(act, 38f), Ui.dp(act, 38f)))
+            if (t.avatar.isNotEmpty()) {
+                val hit = ImageCache.get(act).peek(t.avatar)
+                if (hit != null) av.bitmap(hit)
+                else ImageCache.get(act).load(account.id, t.avatar) { bmp -> if (bmp != null) av.bitmap(bmp) }
+            }
+            val col = Ui.col(act)
+            val lp = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            lp.leftMargin = Ui.dp(act, 10f)
+            row.addView(col, lp)
+            col.addView(Ui.title(act, if (t.name.isEmpty()) t.peerId else t.name, 13f, Theme.INK))
+            val sid = Ui.mono(act, t.peerId, 9f, Theme.SUB)
+            sid.maxLines = 1
+            col.addView(sid)
+            Ui.tap(row) {
                 sh.dismiss()
                 core.sendCard(account, t, if (room) "room" else "user", id, name, "")
                 Ui.notice(act, "名片已发给 " + (if (t.name.isEmpty()) t.peerId else t.name))
             }
+            sh.custom(row)
         }
         sh.cancelRow().show()
     }

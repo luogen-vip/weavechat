@@ -28,6 +28,8 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
     private var currentScale = 1f
     private var zoomReady = false
     private var animator: ValueAnimator? = null
+    /** 未放大时左右滑：-1 上一张，1 下一张。 */
+    var onSwipe: ((Int) -> Unit)? = null
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -49,6 +51,17 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
             if (scaleDetector.isInProgress || currentScale <= 1.01f) return false
             translateBy(-dx, -dy)
             return true
+        }
+
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (scaleDetector.isInProgress || currentScale > 1.01f) return false
+            if (e1 == null) return false
+            val dx = e2.x - e1.x
+            if (abs(dx) > 90f && abs(vx) > abs(vy) * 1.4f) {
+                onSwipe?.invoke(if (dx < 0) 1 else -1)
+                return true
+            }
+            return false
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {

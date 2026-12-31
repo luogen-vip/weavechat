@@ -32,6 +32,7 @@ import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.Session
 import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.ChatBackend
+import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.util.Err
 import com.luogen.weavechat.util.Fmt
 import com.luogen.weavechat.util.ImageCache
@@ -928,6 +929,15 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             addr.setPadding(0, Ui.dp(this, 2f), 0, 0)
             col.addView(addr)
 
+            val unread = core.db.totalUnread(a.id)
+            if (unread > 0) {
+                val n = Ui.text(this, if (unread > 99) "99+" else unread.toString(), 10f, Theme.BG)
+                n.typeface = Theme.BLACK
+                n.gravity = Gravity.CENTER
+                n.background = Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 10f, 0f, 0f)
+                n.setPadding(Ui.dp(this, 6f), Ui.dp(this, 2f), Ui.dp(this, 6f), Ui.dp(this, 2f))
+                row.addView(n)
+            }
             if (current) {
                 val mark = Ui.mono(this, "当前", 9.5f, Theme.ACCENT)
                 mark.setPadding(Ui.dp(this, 8f), 0, 0, 0)
@@ -1104,6 +1114,54 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     override fun onTyping(accountId: String, peerId: String, typing: Boolean) {
     }
 
+    private val verifyPrompts = HashSet<String>()
+    private var identityWarned = false
+    private var identityChecking = false
+
+    override fun onVerificationRequest(accountId: String, flowId: String, userId: String, deviceId: String) {
+        if (accountId != account.id || isFinishing) return
+        if (!verifyPrompts.add(flowId)) return
+        runOnUiThread {
+            val sh = Sheet.of(this).title("设备验证请求")
+            sh.note(
+                (if (userId.isEmpty()) "另一台设备" else userId) +
+                    (if (deviceId.isEmpty()) "" else " · " + deviceId) +
+                    " 想验证这台手机。" +
+                    "\n\n验证时会同时显示三组数字，只有两边完全一样才点“一致”。"
+            )
+            sh.item(Glyph.CHECK, "立即验证", Theme.ACCENT) {
+                sh.dismiss()
+                val i = Intent(this, VerifyActivity::class.java)
+                i.putExtra("account", account.id)
+                i.putExtra("flow", flowId)
+                startActivity(i)
+            }
+            sh.item(Glyph.CLOSE, "稍后", Theme.SUB) { sh.dismiss() }
+            sh.cancelRow().show()
+        }
+    }
+
+    override fun onVerificationReady(accountId: String, flowId: String, userId: String, deviceId: String) {
+        if (accountId != account.id || isFinishing) return
+        runOnUiThread {
+            val sh = Sheet.of(this).title("对方已接受验证")
+            sh.note(
+                (if (userId.isEmpty()) "对方设备" else userId) +
+                    (if (deviceId.isEmpty()) "" else " · " + deviceId) +
+                    " 已接受。回到验证页比对三组数字，数字一致才会完成验证。"
+            )
+            sh.item(Glyph.CHECK, "查看三组数字", Theme.ACCENT) {
+                sh.dismiss()
+                val i = Intent(this, VerifyActivity::class.java)
+                i.putExtra("account", account.id)
+                i.putExtra("flow", flowId)
+                startActivity(i)
+            }
+            sh.item(Glyph.CLOSE, "稍后", Theme.SUB) { sh.dismiss() }
+            sh.cancelRow().show()
+        }
+    }
+
     override fun onToast(text: String) {
         if (text.isEmpty() || isFinishing) return
         runOnUiThread { if (!isFinishing) Ui.notice(this, text) }
@@ -1202,6 +1260,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         // 这里只把账号字段换成最新的，列表用现有视图刷新；真正切号仍走 onSwitched 的 recreate。
         if (!::core.isInitialized) return
         core.updateBadge()
+        maybeWarnIdentity()
         val cur = core.accounts.current()
         if (cur != null && ::account.isInitialized && cur.id != account.id) {
             account = cur
@@ -1214,6 +1273,43 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             refreshHeader()
             refreshList()
         }
+    }
+
+    /** 本机设备身份被服务器旧密钥顶掉后，重建加密库只会越建越坏；这里直接给唯一可行的路。 */
+    private fun maybeWarnIdentity() {
+        if (identityWarned || identityChecking || !::account.isInitialized || !account.isMatrix()) return
+        val b = core.backend(account.id) as? MatrixBackend ?: return
+        identityChecking = true
+        Thread({
+            var hint = b.cryptoRepairHint()
+            if (hint.isEmpty()) {
+                b.checkCryptoIdentity()
+                hint = b.cryptoRepairHint()
+            }
+            runOnUiThread {
+                identityChecking = false
+                if (hint.isEmpty() || identityWarned || isFinishing) return@runOnUiThread
+                identityWarned = true
+                val sh = Sheet.of(this).title("本机加密身份已失效")
+                sh.note(
+                    "服务器保存的这台设备密钥和本机不一致，所以别人发来的房间密钥永远解不开。" +
+                        "\n\n重建本机加密库没有用，反而会继续换新身份。唯一办法是退出这个账号再重新登录，" +
+                        "让服务器分配一个新的设备 ID。历史加密消息需要另一台已登录设备补发密钥。"
+                )
+                sh.danger(Glyph.EXIT, "退出并重新登录") {
+                    sh.dismiss()
+                    core.logout(account)
+                    core.accounts.remove(account.id)
+                    core.syncLinkService()
+                    val i = Intent(this, SignInActivity::class.java)
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    startActivity(i)
+                    finish()
+                }
+                sh.item(Glyph.CLOSE, "稍后", Theme.SUB) { sh.dismiss() }
+                sh.cancelRow().show()
+            }
+        }, "identity-check").start()
     }
 
     override fun onPause() {

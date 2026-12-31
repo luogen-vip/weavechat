@@ -107,6 +107,7 @@ class DeviceActivity : Activity() {
             return
         }
         val me = account?.deviceId.orEmpty()
+        val trust = backend.deviceTrust(account?.userId.orEmpty())
         for (i in 0 until arr.length()) {
             val d = arr.optJSONObject(i) ?: continue
             val id = d.optString("device_id")
@@ -124,6 +125,17 @@ class DeviceActivity : Activity() {
                 tag.background = Theme.panel(this, Theme.ACCENT, Theme.ACCENT, 8f, 0f, 1f)
                 top.addView(tag)
             }
+            val ok = trust[id] == true
+            val state = Ui.mono(this, if (ok) "已验证" else "未验证", 10f, if (ok) Theme.ACCENT else Theme.SUB)
+            state.setPadding(Ui.dp(this, 7f), Ui.dp(this, 3f), Ui.dp(this, 7f), Ui.dp(this, 3f))
+            state.background = Theme.panel(
+                this,
+                if (ok) Theme.ACCENT_SOFT else Theme.SURF,
+                if (ok) Theme.ACCENT else Theme.LINE, 8f, 1f, 1f
+            )
+            val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            slp.leftMargin = Ui.dp(this, 5f)
+            top.addView(state, slp)
             card.addView(top)
             val meta = Ui.mono(
                 this,

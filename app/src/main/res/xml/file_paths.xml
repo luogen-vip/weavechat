@@ -3,4 +3,7 @@
     <!-- 只暴露真正会通过 FileProvider 分享的两个子目录，不把整个 cache/files 交出去。 -->
     <cache-path name="out" path="out/" />
     <cache-path name="files" path="files/" />
+    <!-- 导出聊天记录写在 cache/export，分享附件时缓存在 cache/media；不登记这两个目录，导出和分享会直接失败 -->
+    <cache-path name="export" path="export/" />
+    <cache-path name="media" path="media/" />
 </paths>

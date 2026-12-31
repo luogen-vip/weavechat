@@ -57,17 +57,37 @@ internal class MatrixCrypto private constructor(
     private val vreqs = LinkedHashMap<String, VerificationRequest>()
     private val sasMap = LinkedHashMap<String, Sas>()
     private val verifiedNotice = HashSet<String>()
+    private val readyNotice = HashSet<String>()
+    private val outgoingFlows = HashSet<String>()
+
+    /** 把 JSONArray / JSONObject（取 value 或 key）/ null 统一成数组。 */
+    private fun jsonArrayOf(v: Any?): JSONArray {
+        if (v is JSONArray) return v
+        val out = JSONArray()
+        if (v is JSONObject) {
+            val it = v.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val x = v.opt(k)
+                if (x is JSONObject || x is JSONArray) out.put(x) else out.put(k)
+            }
+        }
+        return out
+    }
 
     @Synchronized
     @Throws(Exception::class)
     fun receiveSync(sync: JSONObject) {
         val td = sync.optJSONObject("to_device")
-        val events = td?.optJSONArray("events")
-        val toDevice = events?.toString() ?: "[]"
+        // 个别服务器/代理会把 events 包成对象（{ "0": {...} }）而不是数组。
+        // 直接把 map 交给 Rust 会在第 1 行第 1 列报 “invalid type: map, expected a sequence”，
+        // 整批 sync 都被判失败，房间密钥永远收不到。这里先统一转成数组。
+        val events = jsonArrayOf(td?.opt("events"))
+        val toDevice = events.toString()
 
         val dl = sync.optJSONObject("device_lists")
-        val changed = strList(dl?.optJSONArray("changed"))
-        val left = strList(dl?.optJSONArray("left"))
+        val changed = strList(jsonArrayOf(dl?.opt("changed")))
+        val left = strList(jsonArrayOf(dl?.opt("left")))
         val lists = DeviceLists(changed, left)
 
         val counts = HashMap<String, Int>()
@@ -79,7 +99,7 @@ internal class MatrixCrypto private constructor(
                 counts[k] = kc.optInt(k)
             }
         }
-        val fallback = strList(sync.optJSONArray("device_unused_fallback_key_types"))
+        val fallback = strList(jsonArrayOf(sync.opt("device_unused_fallback_key_types")))
         val next = sync.optString("next_batch", "")
 
         val res = machine.receiveSyncChanges(toDevice, lists, counts, fallback, next, decryptSettings)
@@ -163,6 +183,9 @@ internal class MatrixCrypto private constructor(
             "设备 " + acc.deviceId
         }
     }
+
+    /** 最近一次解密失败的原因；为空表示没有失败过。 */
+    fun lastDecryptError(): String = lastDecryptError
 
     /** 释放 Rust 加密核心；重建本地 store 前必须先调用，否则文件仍被打开。 */
     fun close() {
@@ -303,6 +326,13 @@ internal class MatrixCrypto private constructor(
                 if (deviceOnly.has("device_keys")) backend.api(method, path, deviceOnly)
                 JSONObject().put("one_time_key_counts", JSONObject())
             } else {
+                // 服务器拒绝设备密钥（同一设备 ID 已经有另一套密钥）：本机身份已失效，交给后端记录并提示重新登录。
+                if (type == RequestType.KEYS_UPLOAD && body != null && body.has("device_keys")) {
+                    val msg = e.message.orEmpty()
+                    if (Regex("already|exist|duplicate|M_UNKNOWN|device key", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
+                        backend.onDeviceKeyRejected(msg)
+                    }
+                }
                 throw e
             }
         }
@@ -346,9 +376,18 @@ internal class MatrixCrypto private constructor(
                     r.otherUserId() ?: "",
                     r.otherDeviceId() ?: "",
                     r.state().toString(),
-                    if (r.isReady()) "1" else "0"
+                    if (r.isReady()) "1" else "0",
+                    if (r.weStarted()) "1" else "0"
                 )
                 out.add(row)
+                // 我们主动发起的验证，对方接受/进入 SAS 后要主动提示；
+                // 只有请求方需要这一步，接收方是点“接受验证”之后自己看数字。
+                try {
+                    if (r.weStarted() && r.isReady() && readyNotice.add(id)) {
+                        core.notifyVerificationReady(acc.id, id, r.otherUserId() ?: "", r.otherDeviceId() ?: "")
+                    }
+                } catch (_: Exception) {
+                }
             }
         } catch (e: Exception) {
             core.toast("读取设备验证请求失败：" + e.message)
@@ -358,6 +397,18 @@ internal class MatrixCrypto private constructor(
 
     /** 接受一个验证请求并启动 SAS；返回三位数字（未就绪时为空）。调用方负责在后台线程跑。 */
     @Synchronized
+    /** 本机加密库里记录的设备信任状态：true=已验证（交叉签名或本机信任）。 */
+    fun deviceTrust(userId: String): Map<String, Boolean> {
+        val out = HashMap<String, Boolean>()
+        try {
+            for (d in machine.getUserDevices(userId, 0u)) {
+                out[d.deviceId] = d.crossSigningTrusted || d.locallyTrusted
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     fun acceptVerification(flowId: String): MutableList<Int> {
         val out = ArrayList<Int>()
         try {
@@ -486,18 +537,25 @@ internal class MatrixCrypto private constructor(
         @JvmStatic
         @Throws(Exception::class)
         fun create(backend: MatrixBackend, acc: Account, core: Core): MatrixCrypto {
+            // 目录带上真实 deviceId：设备身份换了就换一套全新加密库，
+            // 避免旧 deviceId 的密钥、会话和账户状态互相污染。
+            val dir = storeDir(core, acc)
+            if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建加密存储目录")
+            val hadStore = dir.exists() && (dir.listFiles()?.isNotEmpty() == true)
             var pass = acc.cryptoPass
             if (pass == null || pass.isEmpty()) {
+                // 已经有加密库却读不出口令，几乎都是系统密钥库临时故障。
+                // 这时绝不能生成新口令：旧库永远打不开，而且保存的旧口令密文会被新口令覆盖，
+                // 下一次启动就只能“重建”，设备身份从此和服务器对不上。
+                if (hadStore) {
+                    throw IOException("本机加密库的口令暂时读不出来（系统密钥库异常）。请不要清除应用数据，稍后重新打开应用再试")
+                }
                 val raw = ByteArray(32)
                 SecureRandom().nextBytes(raw)
                 pass = Base64.encodeToString(raw, Base64.NO_WRAP)
                 acc.cryptoPass = pass
                 core.accounts.save(acc)
             }
-            // 目录带上真实 deviceId：设备身份换了就换一套全新加密库，
-            // 避免旧 deviceId 的密钥、会话和账户状态互相污染。
-            val dir = storeDir(core, acc)
-            if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建加密存储目录")
             val probe = DecryptionSettings(TrustRequirement.UNTRUSTED)
             fun open(): OlmMachine = OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
             fun probeStore(m: OlmMachine) {
@@ -528,20 +586,33 @@ internal class MatrixCrypto private constructor(
                 rebuildDir(why)
                 return open()
             }
-            val hadStore = dir.exists() && (dir.listFiles()?.isNotEmpty() == true)
             var m = try {
                 open()
             } catch (first: Exception) {
+                // 已有的库打不开（口令不对、文件损坏）时不能悄悄删掉重建：
+                // 同一设备 ID 下重建出来的身份密钥和服务器上的对不上，这台设备会永久收不到房间密钥。
+                // 交给用户在“加密诊断”里手动重建，并由 MatrixBackend 核对服务器身份后引导重新登录。
+                if (hadStore) {
+                    try { first.addSuppressed(IOException("本机加密库无法打开")) } catch (_: Exception) {}
+                    throw IOException("本机加密库无法打开：" + (first.message ?: first.toString()) +
+                        "。可以在“我 → 加密诊断”里重建；重建后需要退出并重新登录，才能恢复收发加密消息", first)
+                }
                 rebuild(null, first.message.orEmpty())
             }
-            // 自检失败不能把整个加密核心判死：Rust 构造函数本身是惰性的，
-            // 空库第一次 receive 偶尔也会因为版本差异报同样的错。坏库重建一次；
-            // 重建后仍自检不过就继续用新库，让真实 sync 去验证，避免把用户挡在加密外。
+            // 空自检报错不等于库坏了（加密核心自己的注释也说空库偶发同样的错）。
+            // 只有自检失败、而且连密钥数量/身份密钥都读不出来，才认定库不可读并重建一次。
             try {
                 probeStore(m)
             } catch (e: Exception) {
                 if (!looksBroken(e)) throw e
-                if (hadStore) {
+                val readable = try {
+                    m.roomKeyCounts()
+                    m.identityKeys()
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (!readable && hadStore) {
                     m = rebuild(m, e.message.orEmpty())
                     try {
                         probeStore(m)
@@ -549,7 +620,7 @@ internal class MatrixCrypto private constructor(
                         android.util.Log.w("WeaveCrypto", "新加密库自检仍不通过，继续使用：" + again.message)
                     }
                 } else {
-                    android.util.Log.w("WeaveCrypto", "新加密库自检未通过，继续使用：" + e.message)
+                    android.util.Log.w("WeaveCrypto", "加密库自检未通过但内容可读，继续使用：" + e.message)
                 }
             }
             val c = MatrixCrypto(backend, acc, core, m)

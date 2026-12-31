@@ -61,6 +61,11 @@ class MatrixBackend(
     /** 同一个进程只自动重建一次加密库，避免坏数据每次都把库删掉重来。 */
     @Volatile
     private var cryptoResetTried: Boolean = false
+    /** 本机身份密钥与服务器上这台设备的密钥不一致时的说明；为空表示一致或尚未核对。 */
+    @Volatile
+    private var cryptoIdentityMismatch: String = ""
+    /** 成功同步次数，用来决定什么时候向服务器核对身份。 */
+    private var identityTicks: Int = 0
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -255,10 +260,14 @@ class MatrixBackend(
                 }
                 val nb = json.optString("next_batch", "")
                 val initialSync = since.isEmpty()
+                // 处理这批消息期间用户可能已经退出登录；退出后不能再把账号写回账号列表
+                if (!running || gen != syncGeneration) break
                 try {
                     handleSync(json, initialSync)
                     syncFailKey = ""
                     syncFailCount = 0
+                    identityTicks++
+                    if (identityTicks == 2 || identityTicks == 10 || identityTicks == 60) checkCryptoIdentity()
                 } catch (he: Exception) {
                     // 处理失败绝不能推进 since：否则这批消息永远补不回来。
                     // 同一条坏数据重试多少次都一样；连续 5 次仍失败就跳过这一批，
@@ -919,7 +928,7 @@ class MatrixBackend(
             m.state = "ok"
             if (wasEncrypted && clear == null) {
                 m.kind = "notice"
-                m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
+                m.body = undecryptableText()
             } else if (type.contains("poll.")) {
                 if (!fillPoll(m, type, content)) continue
             } else if ("m.sticker" == type) {
@@ -1762,13 +1771,18 @@ class MatrixBackend(
         val host = acc.host()
         if (!acc.isMatrix()) return "https://$host"
         // Matrix 账号管理在网页客户端里，homeserver 域名本身通常只是营销页。
-        // 已知公共部署用各自网页客户端；其他服务器按 https://host/#/settings 尽力而为。
+        // 注意：账号的 host 可能是 homeserver（如 mozilla.modular.im），不是网页客户端域名。
+        // 以前直接拼 https://host/#/settings，modular.im 会 404。
         return when {
-            host.endsWith("mozilla.org", true) -> "https://chat.mozilla.org/#/settings"
-            host == "matrix.org" -> "https://app.element.io/#/settings"
-            else -> "https://$host/#/settings"
-        }
-    }
+            host.contains("mozilla", true) -> "https://chat.mozilla.org/account/account"
+            host.equals("matrix.org", true) -> "https://app.element.io/#/settings"
+            host.endsWith(".modular.im", true) -> "https://app.element.io/#/settings"
+            host.endsWith("knoten.chat", true) -> "https://knoten.chat/account/account"
+            else -> "https://app.element.io/#/settings"
+        }    }
+
+    /** 设备列表的验证标记。服务器 /devices 本身不带信任状态，要从加密库按用户查。 */
+    fun deviceTrust(userId: String): Map<String, Boolean> = crypto?.deviceTrust(userId) ?: HashMap()
 
     fun verificationRequests(): List<Array<String>> = crypto?.verificationRequests() ?: ArrayList()
 
@@ -1904,7 +1918,7 @@ class MatrixBackend(
         val mt = c.optString("msgtype")
         if (wasEnc && "" == et) {
             m.kind = "notice"
-            m.body = "🔒 这条消息暂时无法解密（缺少房间密钥）"
+            m.body = undecryptableText()
         } else if (et.contains("poll.")) {
             if (!fillPoll(m, et, c)) return
         } else if ("m.sticker" == et) {
@@ -2783,6 +2797,63 @@ class MatrixBackend(
         return resetCryptoStore()
     }
 
+    /**
+     * 向服务器核对本机身份：服务器上这台设备已经有一份设备密钥时，它的 curve25519 必须和本机一致。
+     * 不一致说明本地加密库被重建过（或口令丢失后重建），同一设备 ID 的密钥不能替换，
+     * 这台设备从此收不到任何房间密钥，只能重新登录换一个新设备 ID。
+     * 返回空字符串表示正常。
+     */
+    fun checkCryptoIdentity(): String {
+        val c = crypto ?: return ""
+        return try {
+            val q = raw("POST", "/_matrix/client/v3/keys/query",
+                JSONObject().put("device_keys", JSONObject().put(acc.userId, JSONArray().put(acc.deviceId))))
+            val remote = q.optJSONObject("device_keys")?.optJSONObject(acc.userId)?.optJSONObject(acc.deviceId)
+            val local = try { c.identity()["curve25519"] } catch (_: Exception) { null }
+            if (remote == null || local.isNullOrEmpty()) {
+                // 服务器还没有这台设备的密钥（首次上传尚未完成），不算不一致
+                ""
+            } else {
+                val theirs = remote.optString("curve25519")
+                if (theirs.isNotEmpty() && theirs != local) {
+                    val msg = "本机设备密钥与服务器上的不一致"
+                    if (cryptoIdentityMismatch.isEmpty()) {
+                        android.util.Log.e("WeaveCrypto", msg + " server=" + theirs + " local=" + local)
+                    }
+                    cryptoIdentityMismatch = msg
+                    msg
+                } else ""
+            }
+        } catch (_: Exception) {
+            // 网络失败下次再核对
+            cryptoIdentityMismatch
+        }
+    }
+
+    /** 加密核心报告服务器拒绝了设备密钥上传：本机身份已失效。 */
+    fun onDeviceKeyRejected(detail: String) {
+        if (cryptoIdentityMismatch.isEmpty()) {
+            cryptoIdentityMismatch = "服务器拒绝上传设备密钥（" + detail + "）"
+            android.util.Log.e("WeaveCrypto", cryptoIdentityMismatch)
+        }
+    }
+
+    /** 身份失效时给用户的处理建议；正常时返回空。 */
+    fun cryptoRepairHint(): String =
+        if (cryptoIdentityMismatch.isEmpty()) "" else
+            "本机的加密身份已经失效，所以所有加密消息都显示“缺少房间密钥”，重建加密库也解决不了。" +
+                "请在“我的账号”里退出这个账号，然后重新登录（登录会创建新的设备身份），之后的新消息就能正常加解密。" +
+                "登录之前的历史加密消息需要从其他已登录设备导入密钥才能查看。"
+
+    /** “无法解密”占位消息的文字：如实说明原因，而不是一律说缺少房间密钥。 */
+    private fun undecryptableText(): String {
+        if (cryptoIdentityMismatch.isNotEmpty()) return "🔒 无法解密：本机加密身份已失效，需要重新登录（见“我 → 加密诊断”）"
+        val c = crypto ?: return "🔒 无法解密：加密核心没有启动" + (if (cryptoError.isEmpty()) "" else "（" + cryptoError + "）")
+        val err = c.lastDecryptError()
+        return if (err.isEmpty()) "🔒 这条消息暂时无法解密（缺少房间密钥）"
+        else "🔒 这条消息无法解密：" + err
+    }
+
     private fun looksLikeBrokenStore(text: String): Boolean {
         val s = text.lowercase()
         return s.contains("invalid type") || s.contains("expected a sequence") ||
@@ -2802,7 +2873,9 @@ class MatrixBackend(
             }
             cryptoError = ""
             ensureCrypto()
-            core.toast("本机加密库已重建，正在重新同步房间密钥")
+            identityTicks = 0
+            cryptoIdentityMismatch = ""
+            core.toast("本机加密库已重建。重建后本机会生成新的设备身份，如果提示需要重新登录，请退出账号后重新登录")
             true
         } catch (e: Exception) {
             cryptoError = "重建加密库失败：" + (e.message ?: e.toString())
@@ -2858,6 +2931,14 @@ class MatrixBackend(
             }
         }
         sb.append("设备 ID：").append(if (acc.deviceId.isEmpty()) "—" else acc.deviceId)
+        if (cryptoIdentityMismatch.isEmpty() && crypto != null) {
+            val r = checkCryptoIdentity()
+            if (r.isNotEmpty()) sb.append("身份核对：").append(r).append("\n")
+        }
+        if (cryptoIdentityMismatch.isNotEmpty()) {
+            sb.append("身份核对：").append(cryptoIdentityMismatch).append("\n\n")
+            sb.append(cryptoRepairHint())
+        }
         return sb.toString()
     }
 
