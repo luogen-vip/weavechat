@@ -5986,11 +5986,18 @@ class ThreadActivity : Activity(), Core.Listener {
                     if (!dir.exists()) dir.mkdirs()
                     var ext = MimeTypeMap.getFileExtensionFromUrl(nameHint)
                     if (ext.isEmpty()) ext = "bin"
-                    val out = File(dir, "c" + Math.abs(m.msgId.hashCode()) + "." + ext)
+                    val base = (m.msgId.ifEmpty { m.localId.ifEmpty { m.ts.toString() } })
+                    val out = File(dir, "c" + Math.abs(base.hashCode()) + "." + ext)
                     if (!out.exists() || out.length() == 0L) {
+                        val part = File(out.path + ".part")
+                        if (part.exists()) part.delete()
                         contentResolver.openInputStream(Uri.parse(rawLocal)).use { input ->
                             if (input == null) throw IllegalStateException("读不到这个文件")
-                            FileOutputStream(out).use { o -> input.copyTo(o) }
+                            FileOutputStream(part).use { o -> input.copyTo(o) }
+                        }
+                        if (!part.renameTo(out)) {
+                            part.inputStream().use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                            part.delete()
                         }
                     }
                     runOnUiThread { done(out) }
@@ -6022,7 +6029,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 val base = (m.msgId.ifEmpty { m.localId.ifEmpty { m.ts.toString() } })
                 val out = File(dir, "m" + Math.abs(base.hashCode()) + "." + ext)
                 // 之前只要文件长度 > 0 就直接复用，断网留下的半截语音会永久“播放失败”。
-                // 现在按服务器给的大小校验；大小未知时也重新下载，下载完成后原子改名。
+                // 现在按服务器给的大小校验；大小未知时保留旧文件，播放失败会清掉重下。
                 val expected = m.mediaSize
                 val valid = out.exists() && out.length() > 0 &&
                     (expected <= 0 || out.length() == expected)
