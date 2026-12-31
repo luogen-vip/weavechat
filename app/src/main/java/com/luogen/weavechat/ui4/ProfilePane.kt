@@ -44,6 +44,7 @@ class ProfilePane(
     private val idView: TextView
     private val protoView: TextView
     private var bubbleValue: TextView? = null
+    private var statusValue: TextView? = null
     private var callToneValue: TextView? = null
     private var videoToneValue: TextView? = null
     private var msgToneValue: TextView? = null
@@ -110,6 +111,12 @@ class ProfilePane(
         a2.leftMargin = Ui.dp(c, 5f)
         actions.addView(edit, a1)
         actions.addView(copy, a2)
+
+        page.addView(Ui.spacer(c, 10f))
+        val statusCard = Ui.card(c)
+        page.addView(statusCard)
+        statusValue = row(statusCard, Glyph.INFO, "我的状态", statusSummary()) { editStatus() }
+        row(statusCard, Glyph.LOCK, "谁可以看我的状态", visibilityLabel()) { pickVisibility() }
 
         page.addView(Ui.spacer(c, 20f))
         page.addView(Ui.label(c, "外观"))
@@ -300,6 +307,98 @@ class ProfilePane(
         } catch (_: Exception) {
             Ui.notice(act, "请在系统设置里允许织语自启动和后台运行")
         }
+    }
+
+    private fun statusSummary(): String {
+        val p = core.chatPrefs.myPresence(account.id)
+        val t = core.chatPrefs.myStatus(account.id)
+        val v = core.chatPrefs.statusVisibility(account.id)
+        if (v == "none") return "不公开"
+        return PresenceText.full(p, t).ifEmpty { "在线" }
+    }
+
+    private fun visibilityLabel(): String = when (core.chatPrefs.statusVisibility(account.id)) {
+        "none" -> "不公开"
+        "contacts" -> if (account.isMatrix()) "共同房间可见" else "联系人可见"
+        else -> "所有人可见"
+    }
+
+    private fun editStatus() {
+        val act = context as Activity
+        val d = Sheet.of(act).title("我的状态")
+            .note(
+                "状态会随在线状态一起发给对方。XMPP 通过 presence 广播，Matrix 通过服务器 presence 接口。\n" +
+                    "Matrix 没有“仅联系人”这个服务器概念，选“仅联系人”时按共同房间可见处理；这是协议边界，不是假装成功。"
+            )
+        val curP = core.chatPrefs.myPresence(account.id)
+        val curT = core.chatPrefs.myStatus(account.id)
+        d.item(Glyph.CHECK, "在线" + (if (curP == "online") " · 当前" else ""), Theme.INK) {
+            applyStatus("online", "")
+        }
+        d.item(Glyph.MOON, "离开" + (if (curP == "away") " · 当前" else ""), Theme.INK) {
+            applyStatus("away", curT)
+        }
+        d.item(Glyph.CLOSE, "忙碌" + (if (curP == "busy") " · 当前" else ""), Theme.INK) {
+            applyStatus("busy", curT)
+        }
+        d.item(Glyph.LOCK, "不公开在线状态", Theme.SUB) {
+            applyStatus("invisible", "", "none")
+        }
+        d.item(Glyph.EDIT, "自定义状态…", Theme.ACCENT) { customStatus() }
+        d.group("当前：" + statusSummary())
+        d.cancelRow().show()
+    }
+
+    private fun customStatus() {
+        val act = context as Activity
+        val d = Sheet.of(act).title("自定义状态")
+        val f = Ui.Field(act, "状态文字", "例如：在开会，稍后回复")
+        f.setText(core.chatPrefs.myStatus(account.id))
+        f.edit.filters = arrayOf(android.text.InputFilter.LengthFilter(60))
+        d.custom(f.box)
+        d.note("最多 60 个字；对方是否能看到，取决于下面的可见范围。")
+        val save = Ui.primary(act, "保存状态") {
+            d.dismiss()
+            applyStatus(core.chatPrefs.myPresence(account.id), f.value())
+        }
+        d.footer(save, "取消").show()
+    }
+
+    private fun pickVisibility() {
+        val act = context as Activity
+        val cur = core.chatPrefs.statusVisibility(account.id)
+        val d = Sheet.of(act).title("谁可以看我的状态")
+        d.item(Glyph.USERS, "所有人可见" + (if (cur == "all") " · 当前" else ""), Theme.INK) {
+            applyStatus(core.chatPrefs.myPresence(account.id), core.chatPrefs.myStatus(account.id), "all")
+        }
+        val contacts = if (account.isMatrix()) "仅共同房间可见" else "仅联系人可见"
+        d.item(Glyph.USERS, contacts + (if (cur == "contacts") " · 当前" else ""), Theme.INK) {
+            applyStatus(core.chatPrefs.myPresence(account.id), core.chatPrefs.myStatus(account.id), "contacts")
+        }
+        d.item(Glyph.LOCK, "不公开" + (if (cur == "none") " · 当前" else ""), Theme.SUB) {
+            applyStatus("invisible", "", "none")
+        }
+        d.note("XMPP 只能向花名册和群成员广播；Matrix 只能向共同房间的人暴露。没有共同房间的人看不到，这是协议本身的上限。")
+        d.cancelRow().show()
+    }
+
+    private fun applyStatus(p: String, text: String, visibility: String = core.chatPrefs.statusVisibility(account.id)) {
+        val act = context as Activity
+        core.ensureBackend(account).setStatus(p, text, visibility, object : ChatBackend.Callback<String> {
+            override fun onOk(value: String) {
+                act.runOnUiThread {
+                    statusValue?.text = statusSummary()
+                    Ui.notice(act, "状态已更新")
+                }
+            }
+
+            override fun onErr(message: String) {
+                act.runOnUiThread {
+                    statusValue?.text = statusSummary()
+                    Ui.notice(act, "状态没有同步：" + message)
+                }
+            }
+        })
     }
 
     private fun pickTone(call: Boolean) {

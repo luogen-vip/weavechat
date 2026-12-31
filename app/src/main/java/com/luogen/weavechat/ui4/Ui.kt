@@ -61,10 +61,88 @@ object Ui {
     @JvmStatic
     fun dp(c: Context, v: Float): Int = Theme.dp(c, v)
 
-    /** 裸域名正则只编译一次；以前每显示一条消息都要重新编译。 */
-    private val BARE_DOMAIN: Pattern = Pattern.compile(
-        "(?i)(?<![\\w@])((?:[a-z0-9-]+\\.)+(?:com|org|net|io|cn|me|dev|app|xyz|co|tv|info|chat|social|moe|top|site|online|link)(?:/[^\\s，。；、）)]*)?)"
-    )
+    /**
+     * 链接识别用 IANA 全量 TLD 清单，不再手写十几个后缀。
+     * 之前只认 com/org/cn 等，.ai/.gg/.so/.sh/.ly 这类真实域名全都不会高亮。
+     */
+    @Volatile private var LINK_PATTERN: Pattern? = null
+    @Volatile private var LINK_TLDS = 0
+
+    private fun linkPattern(ctx: Context): Pattern {
+        LINK_PATTERN?.let { return it }
+        synchronized(this) {
+            LINK_PATTERN?.let { return it }
+            val tlds = try {
+                ctx.assets.open("tlds.txt").bufferedReader().useLines { lines ->
+                    lines.map { it.trim().lowercase() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .filter { it.matches(Regex("[a-z0-9-]+")) }
+                        .sortedByDescending { it.length }
+                        .toList()
+                }
+            } catch (_: Exception) { emptyList() }
+            LINK_TLDS = tlds.size
+            val alt = if (tlds.isEmpty()) "com|org|net|cn|io|me|dev|app|ai|co" else tlds.joinToString("|")
+            val p = Pattern.compile(
+                "(?i)(?:(?:https?://|www\\.)[^\\s<>\"']+|" +
+                    "(?<![\\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:" + alt + ")(?![\\w-])" +
+                    "(?:/[^\\s<>\"']*)?)"
+            )
+            LINK_PATTERN = p
+            return p
+        }
+    }
+
+    private fun trimLinkEnd(sp: CharSequence, start: Int, endIn: Int): Int {
+        var end = endIn
+        val plain = ".,;:!?，。；：！？、"
+        while (end > start && plain.indexOf(sp[end - 1]) >= 0) end--
+        // 只去掉不配对的右括号；维基百科那种成对括号要保留。
+        while (end > start) {
+            val ch = sp[end - 1]
+            if (ch == ')' || ch == ']' || ch == '}' || ch == '）' || ch == '】') {
+                val open = when (ch) { ')' -> '('; ']' -> '['; '}' -> '{'; '）' -> '（'; else -> '【' }
+                var balance = 0
+                for (i in start until end) {
+                    if (sp[i] == open) balance++
+                    if (sp[i] == ch) balance--
+                }
+                if (balance < 0) { end--; continue }
+            }
+            break
+        }
+        return end
+    }
+
+    private fun addWebSpan(sp: Spannable, start: Int, end: Int, rawUrl: String, ctx: Context) {
+        if (start >= end) return
+        // 邮箱已经由 Linkify 处理，别在邮箱域名上再叠一层链接。
+        val existing = sp.getSpans(start, end, URLSpan::class.java)
+        for (e in existing) {
+            val a = sp.getSpanStart(e)
+            val b = sp.getSpanEnd(e)
+            if (a < end && b > start) return
+        }
+        val url = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+            rawUrl
+        } else "https://" + rawUrl
+        sp.setSpan(object : ClickableSpan() {
+            override fun onClick(widget: View) {
+                if (System.currentTimeMillis() < linkSuppressedUntil) return
+                try {
+                    val i = Intent(ctx, WebActivity::class.java)
+                    i.putExtra("url", url)
+                    ctx.startActivity(i)
+                } catch (_: Exception) {
+                }
+            }
+
+            override fun updateDrawState(ds: TextPaint) {
+                ds.color = Theme.ACCENT
+                ds.isUnderlineText = true
+            }
+        }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
 
     /** 把任意 http/https/裸域名变成高亮链接，点击走内置 WebActivity，而不是跳出 App。 */
     @JvmStatic
@@ -73,54 +151,26 @@ object Ui {
         // 之前这里直接 return，导致所有链接都只是普通文字。
         val raw = tv.text ?: return
         if (raw.isEmpty()) return
-        val sp: android.text.Spannable = if (raw is android.text.Spannable) raw
-        else android.text.SpannableStringBuilder(raw)
-        if (raw !is android.text.Spannable) tv.text = sp
-        // 先兜住不带 http:// 的裸域名；Android 自带 WEB_URLS 只认协议或 www.
-        Linkify.addLinks(sp, BARE_DOMAIN, "https://")
-        Linkify.addLinks(sp, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
-        val spans = sp.getSpans(0, sp.length, URLSpan::class.java)
-        for (span in spans) {
-            val start = sp.getSpanStart(span)
-            var end = sp.getSpanEnd(span)
-            val url = span.url
-            // 裸域名正则会把手后的英文标点一起吞进来，显示/点击都要去掉。
-            val punct = ".,;:!?，。；：！？、"
-            while (end > start && punct.indexOf(sp[end - 1]) >= 0) end--
-            sp.removeSpan(span)
-            sp.setSpan(object : ClickableSpan() {
-                override fun onClick(widget: View) {
-                    // 这是长按菜单后的“抬手”，不是用户想打开链接。
-                    if (System.currentTimeMillis() < linkSuppressedUntil) return
-                    // 显示时去掉了句末标点，点击也必须用去掉标点后的地址。
-                    var u = url
-                    val punct = ".,;:!?)]}，。；：！？、"
-                    while (u.length > 1 && punct.indexOf(u.last()) >= 0) u = u.dropLast(1)
-                    try {
-                        if (u.startsWith("mailto:", ignoreCase = true)) {
-                            val i = Intent(Intent.ACTION_SENDTO, Uri.parse(u))
-                            ctx.startActivity(i)
-                        } else {
-                            val i = Intent(ctx, WebActivity::class.java)
-                            i.putExtra("url", u)
-                            ctx.startActivity(i)
-                        }
-                    } catch (_: Exception) {
-                        try {
-                            val i = Intent(ctx, WebActivity::class.java)
-                            i.putExtra("url", u)
-                            ctx.startActivity(i)
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-
-                override fun updateDrawState(ds: TextPaint) {
-                    ds.color = Theme.ACCENT
-                    ds.isUnderlineText = true
-                }
-            }, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val sp: Spannable = if (raw is Spannable) raw else android.text.SpannableStringBuilder(raw)
+        // 先把 span 全部加完再写回 TextView：部分 ROM/Robolectric 会在 setText 时复制一份
+        // Spannable，提前写回会让后加的链接 span 留在旧对象上，界面看不到高亮。
+        Linkify.addLinks(sp, Linkify.EMAIL_ADDRESSES)
+        val matcher = linkPattern(ctx).matcher(sp)
+        val hits = ArrayList<IntArray>()
+        while (matcher.find()) {
+            val a = matcher.start()
+            val b = trimLinkEnd(sp, a, matcher.end())
+            if (b <= a) continue
+            val text = sp.subSequence(a, b).toString()
+            // “报告.zip / 照片.jpg”更像文件名，不强行当域名；带路径的仍按链接处理。
+            if (!text.contains("://") && !text.contains("/") && !text.startsWith("www.", true)) {
+                val ext = text.substringAfterLast('.', "").lowercase()
+                if (ext in setOf("zip", "apk", "jpg", "jpeg", "png", "gif", "webp", "pdf", "docx", "xlsx", "pptx", "mp3", "mp4", "txt", "heic", "mov")) continue
+            }
+            hits.add(intArrayOf(a, b))
         }
+        for (h in hits) addWebSpan(sp, h[0], h[1], sp.subSequence(h[0], h[1]).toString(), ctx)
+        if (raw !is Spannable) tv.text = sp
         tv.movementMethod = LinkMovementMethod.getInstance()
         tv.highlightColor = Color.TRANSPARENT
     }

@@ -26,7 +26,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         db.execSQL(
             "CREATE TABLE sessions(" +
                 "account_id TEXT NOT NULL, peer_id TEXT NOT NULL, kind TEXT, name TEXT, avatar TEXT," +
-                " last_ts INTEGER DEFAULT 0, last_text TEXT, unread INTEGER DEFAULT 0, presence TEXT," +
+                " last_ts INTEGER DEFAULT 0, last_text TEXT, unread INTEGER DEFAULT 0, presence TEXT, status TEXT," +
                 " peer_read_ts INTEGER DEFAULT 0, extra TEXT, joined INTEGER DEFAULT 1," +
                 " PRIMARY KEY(account_id, peer_id))"
         )
@@ -37,6 +37,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
                 " kind TEXT, media_url TEXT, local_path TEXT, media_size INTEGER, state TEXT, read_by_peer INTEGER," +
                 " reply_to TEXT, reply_sender TEXT, reply_body TEXT, reply_kind TEXT, reply_media TEXT, extra TEXT)"
         )
+        createLive(db)
         db.execSQL("CREATE INDEX idx_msg ON messages(account_id, peer_id, ts)")
         db.execSQL("CREATE UNIQUE INDEX idx_msg_id ON messages(account_id, msg_id) WHERE msg_id <> ''")
         createReceipts(db)
@@ -54,6 +55,10 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE messages ADD COLUMN extra TEXT")
         }
+        if (oldVersion < 4) {
+            try { db.execSQL("ALTER TABLE sessions ADD COLUMN status TEXT") } catch (_: Exception) {}
+            createLive(db)
+        }
     }
 
     // ---------------- sessions ----------------
@@ -70,6 +75,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         v.put("last_text", s.lastText)
         v.put("unread", s.unread)
         v.put("presence", s.presence)
+        v.put("status", s.status)
         v.put("peer_read_ts", s.peerReadTs)
         v.put("extra", s.extra)
         v.put("joined", if (s.joined) 1 else 0)
@@ -128,6 +134,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         s.lastText = str(c, "last_text")
         s.unread = c.getInt(c.getColumnIndexOrThrow("unread"))
         s.presence = str(c, "presence")
+        s.status = str(c, "status")
         s.peerReadTs = c.getLong(c.getColumnIndexOrThrow("peer_read_ts"))
         s.extra = str(c, "extra")
         s.joined = c.getInt(c.getColumnIndexOrThrow("joined")) == 1
@@ -157,6 +164,54 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         )
     }
 
+    fun setPresenceStatus(accountId: String, peerId: String, presence: String, status: String) {
+        writableDatabase.execSQL(
+            "UPDATE sessions SET presence=?, status=? WHERE account_id=? AND peer_id=?",
+            arrayOf<Any>(presence, status, accountId, peerId)
+        )
+    }
+
+    /** 会话里某个成员的状态：Matrix/XMPP 都按会话+用户保存，重启后仍可显示最后一次已知值。 */
+    fun setMemberPresence(accountId: String, peerId: String, userId: String, presence: String, status: String, at: Long) {
+        val db = writableDatabase
+        val v = ContentValues()
+        v.put("account_id", accountId)
+        v.put("peer_id", peerId)
+        v.put("user_id", userId)
+        v.put("presence", presence)
+        v.put("status", status)
+        v.put("updated_at", at)
+        db.insertWithOnConflict("member_presence", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun memberPresence(accountId: String, peerId: String, userId: String): Array<String>? {
+        val c = readableDatabase.rawQuery(
+            "SELECT presence,status FROM member_presence WHERE account_id=? AND peer_id=? AND user_id=?",
+            arrayOf(accountId, peerId, userId)
+        )
+        try {
+            if (c.moveToFirst()) return arrayOf(str(c, "presence"), str(c, "status"))
+        } finally {
+            c.close()
+        }
+        return null
+    }
+
+    /** 群成员表一次取回，避免成员列表每行查一次 SQLite。 */
+    fun memberPresenceMap(accountId: String, peerId: String): HashMap<String, Array<String>> {
+        val out = HashMap<String, Array<String>>()
+        val c = readableDatabase.rawQuery(
+            "SELECT user_id,presence,status FROM member_presence WHERE account_id=? AND peer_id=?",
+            arrayOf(accountId, peerId)
+        )
+        try {
+            while (c.moveToNext()) out[str(c, "user_id")] = arrayOf(str(c, "presence"), str(c, "status"))
+        } finally {
+            c.close()
+        }
+        return out
+    }
+
     fun setPeerReadTs(accountId: String, peerId: String, ts: Long) {
         writableDatabase.execSQL(
             "UPDATE sessions SET peer_read_ts=? WHERE account_id=? AND peer_id=?",
@@ -165,6 +220,73 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         writableDatabase.execSQL(
             "UPDATE messages SET read_by_peer=1 WHERE account_id=? AND peer_id=? AND outgoing=1 AND ts<=?",
             arrayOf<Any>(accountId, peerId, ts)
+        )
+    }
+
+
+    // ---------------- 实时位置 ----------------
+
+    private fun createLive(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS live_locations(" +
+                "account_id TEXT NOT NULL, peer_id TEXT NOT NULL, live_id TEXT NOT NULL," +
+                " user_id TEXT NOT NULL, user_name TEXT, lat REAL, lon REAL, accuracy REAL," +
+                " updated_at INTEGER DEFAULT 0, expires_at INTEGER DEFAULT 0, active INTEGER DEFAULT 1," +
+                " PRIMARY KEY(account_id, peer_id, live_id, user_id))"
+        )
+        db.execSQL("CREATE TABLE IF NOT EXISTS member_presence(" +
+            "account_id TEXT NOT NULL, peer_id TEXT NOT NULL, user_id TEXT NOT NULL," +
+            " presence TEXT, status TEXT, updated_at INTEGER DEFAULT 0," +
+            " PRIMARY KEY(account_id, peer_id, user_id))")
+    }
+
+    fun upsertLive(accountId: String, peerId: String, liveId: String, userId: String, userName: String,
+                   lat: Double, lon: Double, accuracy: Double, updatedAt: Long, expiresAt: Long, active: Boolean) {
+        val v = ContentValues()
+        v.put("account_id", accountId); v.put("peer_id", peerId); v.put("live_id", liveId)
+        v.put("user_id", userId); v.put("user_name", userName)
+        v.put("lat", lat); v.put("lon", lon); v.put("accuracy", accuracy)
+        v.put("updated_at", updatedAt); v.put("expires_at", expiresAt)
+        v.put("active", if (active) 1 else 0)
+        writableDatabase.insertWithOnConflict("live_locations", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun stopLive(accountId: String, peerId: String, liveId: String, userId: String) {
+        writableDatabase.execSQL(
+            "UPDATE live_locations SET active=0, updated_at=? WHERE account_id=? AND peer_id=? AND live_id=? AND user_id=?",
+            arrayOf<Any>(System.currentTimeMillis(), accountId, peerId, liveId, userId)
+        )
+    }
+
+    fun liveLocations(accountId: String, peerId: String, activeOnly: Boolean = true): MutableList<LiveLocation> {
+        val out = ArrayList<LiveLocation>()
+        val where = if (activeOnly) " AND active=1 AND expires_at>?" else ""
+        val args = if (activeOnly) arrayOf(accountId, peerId, System.currentTimeMillis().toString())
+        else arrayOf(accountId, peerId)
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM live_locations WHERE account_id=? AND peer_id=?$where ORDER BY updated_at DESC", args
+        )
+        try {
+            while (c.moveToNext()) {
+                val x = LiveLocation()
+                x.accountId = str(c, "account_id"); x.peerId = str(c, "peer_id"); x.liveId = str(c, "live_id")
+                x.userId = str(c, "user_id"); x.userName = str(c, "user_name")
+                x.lat = c.getDouble(c.getColumnIndexOrThrow("lat"))
+                x.lon = c.getDouble(c.getColumnIndexOrThrow("lon"))
+                x.accuracy = c.getDouble(c.getColumnIndexOrThrow("accuracy"))
+                x.updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+                x.expiresAt = c.getLong(c.getColumnIndexOrThrow("expires_at"))
+                x.active = c.getInt(c.getColumnIndexOrThrow("active")) == 1
+                out.add(x)
+            }
+        } finally { c.close() }
+        return out
+    }
+
+    fun stopAllLive(accountId: String, peerId: String, userId: String) {
+        writableDatabase.execSQL(
+            "UPDATE live_locations SET active=0, updated_at=? WHERE account_id=? AND peer_id=? AND user_id=?",
+            arrayOf<Any>(System.currentTimeMillis(), accountId, peerId, userId)
         )
     }
 
@@ -572,7 +694,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
 
     companion object {
         private const val NAME = "weavechat.db"
-        private const val VERSION = 3
+        private const val VERSION = 4
 
         @Volatile
         private var instance: MsgStore? = null

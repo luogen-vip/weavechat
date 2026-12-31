@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>织语地图</title>
+  <link rel="stylesheet" href="leaflet.css">
+  <style>
+    html,body,#map { height:100%; margin:0; background:#e9e5dd; }
+    #map { position:absolute; inset:0; }
+    .leaflet-control-attribution { font: 10px/1.4 system-ui,sans-serif; background:rgba(255,255,255,.78); }
+    .pin { width:34px; height:44px; transform:translate(-17px,-40px); }
+    .pin .body { width:30px; height:30px; margin:4px auto 0; border-radius:50% 50% 50% 0;
+      transform:rotate(-45deg); background:#1b6ef3; border:2px solid #fff; box-shadow:0 2px 6px rgba(0,0,0,.28); }
+    .pin .dot { position:absolute; left:13px; top:13px; width:8px; height:8px; border-radius:50%; background:#fff; }
+    .pin .label { position:absolute; left:50%; top:-22px; transform:translateX(-50%); white-space:nowrap;
+      background:#111; color:#fff; font:11px/1.2 system-ui,sans-serif; padding:3px 6px; border-radius:6px; }
+    .pin.live .body { background:#e0472d; }
+    .pick .body { background:#111; }
+    .leaflet-container { font-family: system-ui,-apple-system,"Noto Sans CJK SC",sans-serif; }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<script src="leaflet.js"></script>
+<script>
+  var map = L.map('map', { zoomControl:false, attributionControl:true, preferCanvas:true })
+    .setView([20, 0], 2);
+  var tileErrors = 0;
+  var fallbackTile = false;
+  var tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
+  }).addTo(map);
+  tiles.on('tileerror', function() {
+    tileErrors++;
+    if (!fallbackTile && tileErrors >= 3) {
+      fallbackTile = true;
+      // 主瓦片站被限流时换德国 OSM 站；仍是同一套 OpenStreetMap 数据。
+      tiles.setUrl('https://tile.openstreetmap.de/{z}/{x}/{y}.png');
+      if (window.Android && Android.onTileFallback) Android.onTileFallback();
+    }
+  });
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+  L.control.scale({ imperial:false, position:'bottomleft' }).addTo(map);
+  var markers = L.layerGroup().addTo(map);
+  var pick = null;
+  var pickLabel = '';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  function icon(name, live, isPick) {
+    var cls = 'pin' + (live ? ' live' : '') + (isPick ? ' pick' : '');
+    var label = name ? '<div class="label">' + esc(name) + '</div>' : '';
+    return L.divIcon({
+      className: '',
+      html: '<div class="' + cls + '">' + label + '<div class="body"></div><div class="dot"></div></div>',
+      iconSize: [34,44], iconAnchor: [17,40]
+    });
+  }
+
+  window.showMarkers = function(json) {
+    var data = [];
+    try { data = JSON.parse(json || '[]'); } catch(e) {}
+    markers.clearLayers();
+    for (var i=0;i<data.length;i++) {
+      var p = data[i];
+      if (!p || p.lat == null || p.lon == null) continue;
+      var mk = L.marker([p.lat, p.lon], { icon: icon(p.name, !!p.live, false) }).addTo(markers);
+      (function(x){
+        mk.on('click', function(){
+          if (window.Android && Android.onMarkerClick) Android.onMarkerClick(String(x.id || ''), x.name || '', x.lat, x.lon);
+        });
+      })(p);
+    }
+  };
+
+  window.focusAt = function(lat, lon, z) {
+    if (lat == null || lon == null) return;
+    map.setView([lat, lon], z || 15, { animate:true });
+  };
+
+  window.setPick = function(lat, lon, label, z) {
+    pickLabel = label || '';
+    if (pick) markers.removeLayer(pick);
+    pick = L.marker([lat, lon], { icon: icon(pickLabel, false, true), zIndexOffset: 900 }).addTo(markers);
+    map.setView([lat, lon], z || Math.max(map.getZoom(), 15), { animate:true });
+  };
+
+  window.clearPick = function() {
+    if (pick) markers.removeLayer(pick);
+    pick = null;
+  };
+
+  map.on('click', function(e) {
+    var lat = e.latlng.lat, lon = e.latlng.lng;
+    window.setPick(lat, lon, '地图选点');
+    if (window.Android && Android.onMapPick) Android.onMapPick(lat, lon);
+  });
+
+  // 让 WebView 首帧就铺满，不被软键盘/分屏尺寸变化留下空白。
+  setTimeout(function(){ map.invalidateSize(true); }, 120);
+  window.addEventListener('resize', function(){ setTimeout(function(){ map.invalidateSize(true); }, 60); });
+</script>
+</body>
+</html>

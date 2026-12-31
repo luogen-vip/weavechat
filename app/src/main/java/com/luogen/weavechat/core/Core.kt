@@ -19,6 +19,7 @@ import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.ui4.InboxActivity
+import com.luogen.weavechat.ui4.MapActivity
 import com.luogen.weavechat.ui4.ThreadActivity
 import com.luogen.weavechat.util.ImageCache
 import java.io.File
@@ -36,6 +37,8 @@ class Core private constructor(private val app: Context) {
         }
         /** 后台失败/同步提示；没有页面在前台时自然没人接收，不能影响协议线程。 */
         fun onToast(text: String) {}
+        /** 会话里某个成员的状态发生变化（在线/离开/自定义状态）。 */
+        fun onPresenceChanged(accountId: String, peerId: String, userId: String, presence: String, status: String) {}
     }
 
     @JvmField val accounts: AccountStore = AccountStore(app)
@@ -250,7 +253,7 @@ class Core private constructor(private val app: Context) {
         db.insert(m)
         db.touchSession(a.id, s.peerId, "[" + title + "] " + cardName, m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
-        ensureBackend(a).sendText(s, text, m)
+        ensureBackend(a).sendCard(s, m)
         return m
     }
 
@@ -436,6 +439,105 @@ class Core private constructor(private val app: Context) {
         return m
     }
 
+    /** 发送一条位置消息；实时位置还会把 liveId/expiresAt 一起带给对方。 */
+    fun sendLocation(
+        a: Account, s: Session, lat: Double, lon: Double, name: String,
+        address: String, liveId: String = "", expiresAt: Long = 0L, accuracy: Double = 0.0
+    ): Msg {
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = s.peerId
+        m.body = address.ifEmpty { name.ifEmpty { "位置" } }
+        m.kind = "location"
+        m.ts = System.currentTimeMillis()
+        m.outgoing = true
+        m.state = "sending"
+        m.senderId = a.userId
+        m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
+        m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        val ex = org.json.JSONObject()
+        ex.put("location", true)
+        ex.put("lat", lat)
+        ex.put("lon", lon)
+        ex.put("accuracy", accuracy)
+        if (name.isNotEmpty()) ex.put("name", name)
+        if (address.isNotEmpty()) ex.put("address", address)
+        if (liveId.isNotEmpty()) {
+            ex.put("live", true)
+            ex.put("liveId", liveId)
+            ex.put("expiresAt", expiresAt)
+        }
+        m.extra = ex.toString()
+        db.insert(m)
+        db.touchSession(a.id, s.peerId, if (liveId.isEmpty()) "📍 " + m.body else "📍 正在共享实时位置", m.ts, false)
+        if (liveId.isNotEmpty()) {
+            db.upsertLive(a.id, s.peerId, liveId, a.userId, m.senderName, lat, lon, accuracy,
+                m.ts, expiresAt, true)
+        }
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendLocation(s, m)
+        return m
+    }
+
+    /** 收到实时位置更新：只改位置表，不重复插入聊天消息，卡片和地图会即时移动。 */
+    fun onLiveLocation(
+        accountId: String, peerId: String, liveId: String, userId: String, userName: String,
+        lat: Double, lon: Double, accuracy: Double, active: Boolean, expiresAt: Long
+    ) {
+        if (liveId.isEmpty()) return
+        val s = ensureSession(accountId, peerId, null, null)
+        db.upsertLive(accountId, peerId, liveId, userId, userName, lat, lon, accuracy,
+            System.currentTimeMillis(), expiresAt, active)
+        for (l in listeners) l.onMessagesChanged(accountId, peerId)
+        for (l in listeners) l.onSessionsChanged()
+    }
+
+    fun stopLiveLocation(a: Account, s: Session, liveId: String, userId: String, userName: String) {
+        db.stopLive(a.id, s.peerId, liveId, userId)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendLiveLocation(s, liveId, 0.0, 0.0, 0.0, false, 0L,
+            object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {}
+                override fun onErr(message: String) {}
+            })
+    }
+
+    fun activeLive(accountId: String, peerId: String): MutableList<LiveLocation> =
+        db.liveLocations(accountId, peerId, true)
+
+    /**
+     * 本地发起/推进实时位置共享。先写库让界面立刻看到，再发给对方；
+     * 发送失败不回滚本地位置，因为下一次定时更新还会重试，界面不会闪。
+     */
+    fun pushLiveLocation(
+        a: Account, s: Session, liveId: String, lat: Double, lon: Double, accuracy: Double,
+        active: Boolean, expiresAt: Long, cb: ChatBackend.Callback<String>? = null
+    ) {
+        db.upsertLive(a.id, s.peerId, liveId, a.userId, if (a.displayName.isEmpty()) a.shortName() else a.displayName,
+            lat, lon, accuracy, System.currentTimeMillis(), expiresAt, active)
+        for (l in listeners) l.onMessagesChanged(a.id, s.peerId)
+        ensureBackend(a).sendLiveLocation(s, liveId, lat, lon, accuracy, active, expiresAt,
+            object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) { cb?.onOk(value) }
+                override fun onErr(message: String) { cb?.onErr(message) }
+            })
+    }
+
+    /** 协议层把某个成员的最新状态交给这里统一入库、刷新界面。 */
+    fun onPresence(
+        accountId: String, peerId: String, userId: String,
+        presence: String, status: String, refresh: Boolean = true
+    ) {
+        if (userId.isEmpty()) return
+        db.setMemberPresence(accountId, peerId, userId, presence, status, System.currentTimeMillis())
+        val s = db.session(accountId, peerId)
+        if (s != null && !s.isGroup() && (s.peerId == userId || s.address() == userId)) {
+            db.setPresenceStatus(accountId, peerId, presence, status)
+        }
+        for (l in listeners) l.onPresenceChanged(accountId, peerId, userId, presence, status)
+        if (refresh) for (l in listeners) l.onSessionsChanged()
+    }
+
     /** 后端收到消息后统一走这里：入库、更新会话、通知界面。 */
     fun onIncoming(
         accountId: String,
@@ -450,16 +552,50 @@ class Core private constructor(private val app: Context) {
         // 同一个会话、同一个问题在两分钟内只保留一张投票卡片，后面的只绑定 event_id。
         // 名片以普通文本发出去，其他客户端也能看到并点开 matrix.to 链接；
         // 织语收到后还原成卡片，不依赖私有事件类型。
-        if (m.kind == "text" && m.body.startsWith("【个人名片】") || m.kind == "text" && m.body.startsWith("【群名片】")) {
-            val lines = m.body.split("\n")
-            if (lines.size >= 2) {
-                val type = if (m.body.startsWith("【个人名片】")) "user" else "room"
+        // 不能只认“第一行正好是【个人名片】”：回复引用、转发前缀、其他客户端加的空行
+        // 都会让原来的 startsWith 失效，最后只剩一行文字。这里同时看结构化元数据、标题位置和链接。
+        run {
+            val ex0 = try { org.json.JSONObject(m.extra ?: "") } catch (_: Exception) { org.json.JSONObject() }
+            val metaCard = ex0.optBoolean("card", false)
+            val idxUser = m.body.indexOf("【个人名片】")
+            val idxRoom = m.body.indexOf("【群名片】")
+            val idx = when {
+                idxUser >= 0 && (idxRoom < 0 || idxUser <= idxRoom) -> idxUser
+                idxRoom >= 0 -> idxRoom
+                else -> -1
+            }
+            if (metaCard || idx >= 0) {
+                val type = if (idxRoom >= 0 && (idxUser < 0 || idxRoom < idxUser)) "room"
+                else ex0.optString("cardType").ifEmpty { "user" }
+                val tail = if (idx >= 0) m.body.substring(idx) else m.body
+                val marker = if (type == "room" && tail.startsWith("【群名片】")) "【群名片】" else "【个人名片】"
+                val clean = tail.removePrefix(marker).trim()
+                val lines = clean.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                var name = ex0.optString("cardName")
+                var id = ex0.optString("cardId")
+                if (name.isEmpty()) name = lines.firstOrNull().orEmpty()
+                if (id.isEmpty()) {
+                    // 标准 matrix.to / xmpp: 链接最可靠；没有链接再取第二行。
+                    val link = Regex("(https://matrix\\.to/#/[^\\s]+|xmpp:[^\\s]+)").find(clean)?.value.orEmpty()
+                    id = when {
+                        link.startsWith("https://matrix.to/#/") -> java.net.URLDecoder.decode(
+                            link.removePrefix("https://matrix.to/#/"), "UTF-8"
+                        )
+                        link.startsWith("xmpp:") -> link.removePrefix("xmpp:")
+                        lines.size >= 2 -> lines[1]
+                        else -> ""
+                    }
+                }
+                // 去掉 matrix.to 链接和 ID 行，剩下的第一行才是名字；群名片常带房间别名。
+                if (name == id || name.startsWith("http") || name.startsWith("xmpp:")) {
+                    name = lines.firstOrNull { it != id && !it.startsWith("http") && !it.startsWith("xmpp:") }.orEmpty()
+                }
                 val ex = org.json.JSONObject()
                 ex.put("card", true)
                 ex.put("cardType", type)
-                ex.put("cardId", lines[1].trim())
-                ex.put("cardName", lines[0].removePrefix("【个人名片】").removePrefix("【群名片】").trim())
-                ex.put("cardAvatar", "")
+                ex.put("cardId", id)
+                ex.put("cardName", name.ifEmpty { id })
+                ex.put("cardAvatar", ex0.optString("cardAvatar"))
                 m.kind = "card"
                 m.extra = ex.toString()
             }
@@ -578,12 +714,20 @@ class Core private constructor(private val app: Context) {
         }
         nm.createNotificationChannel(ch)
 
-        val it = Intent(app, ThreadActivity::class.java)
+        val locEx = if (m.kind == "location") {
+            try { org.json.JSONObject(m.extra ?: "") } catch (_: Exception) { null }
+        } else null
+        val it = Intent(app, if (locEx != null) MapActivity::class.java else ThreadActivity::class.java)
         it.putExtra("account", accountId)
         it.putExtra("peer", s.peerId)
         it.putExtra("name", s.name)
         it.putExtra("kind", s.kind)
         it.putExtra("msgId", m.msgId)
+        if (locEx != null) {
+            it.putExtra("lat", locEx.optDouble("lat", Double.NaN))
+            it.putExtra("lon", locEx.optDouble("lon", Double.NaN))
+            it.putExtra("label", m.body)
+        }
         it.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         val pi = PendingIntent.getActivity(
             app, (accountId + s.peerId).hashCode(), it,
@@ -597,7 +741,7 @@ class Core private constructor(private val app: Context) {
             } else {
                 Notification.Builder(app)
             }
-            val who = if (s.isGroup() && !TextUtils.isEmpty(m.senderName)) m.senderName + "：" else ""
+            val who = if (!TextUtils.isEmpty(m.senderName)) m.senderName + " " else ""
             val acc = accounts.get(accountId)
             val mention = acc != null && s.isGroup() &&
                 (m.body.contains("@" + acc.shortName()) || m.body.contains("@所有人") ||
@@ -605,9 +749,34 @@ class Core private constructor(private val app: Context) {
             val whoMention = if (mention) {
                 (if (TextUtils.isEmpty(m.senderName)) "有人" else m.senderName) + " @了你 · "
             } else ""
-            val text = whoMention + who + preview
+            val action = when (m.kind) {
+                "image" -> if (isStickerMessage(m)) {
+                    if (try { org.json.JSONObject(m.extra ?: "").optBoolean("animated", false) } catch (_: Exception) { false })
+                        "发来一个动态贴纸" else "发来一个贴纸"
+                } else "发来一张图片"
+                "sticker" -> "发来一个表情贴纸"
+                "video" -> "发来一个视频"
+                "audio" -> "发来一段语音"
+                "file" -> "发来一个文件" + (if (m.body.isEmpty()) "" else "：" + m.body)
+                "poll" -> "发起了一个投票"
+                "card" -> "发来一张名片" + (if (previewCard(m).isEmpty()) "" else "：" + previewCard(m))
+                "location" -> if (isLiveMessage(m)) "开始共享实时位置" else "发来一个位置"
+                else -> preview
+            }
+            val text = whoMention + who + action
             val sessionTitle = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
-            val titleText = if ("poll" == m.kind) "投票 · " + sessionTitle else sessionTitle
+            val kindTitle = when (m.kind) {
+                "poll" -> "投票"
+                "card" -> "名片"
+                "location" -> if (isLiveMessage(m)) "实时位置" else "位置"
+                "audio" -> "语音"
+                "video" -> "视频"
+                "file" -> "文件"
+                "image" -> if (isStickerMessage(m)) "贴纸" else "图片"
+                "sticker" -> "贴纸"
+                else -> ""
+            }
+            val titleText = if (kindTitle.isEmpty()) sessionTitle else kindTitle + " · " + sessionTitle
             b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
                 .setContentTitle(titleText)
                 .setContentText(if (text.length > 120) text.substring(0, 120) + "…" else text)
@@ -734,6 +903,23 @@ class Core private constructor(private val app: Context) {
     fun allAccounts(): MutableList<Account> = ArrayList(accounts.accounts())
 
     companion object {
+        @JvmStatic
+        fun isStickerMessage(m: Msg): Boolean {
+            return try { org.json.JSONObject(m.extra ?: "").optBoolean("sticker", false) } catch (_: Exception) { false }
+        }
+
+        @JvmStatic
+        fun isLiveMessage(m: Msg): Boolean {
+            return try { org.json.JSONObject(m.extra ?: "").optBoolean("live", false) } catch (_: Exception) { false }
+        }
+
+        private fun previewCard(m: Msg): String {
+            return try {
+                val ex = org.json.JSONObject(m.extra ?: "")
+                ex.optString("cardName", m.body)
+            } catch (_: Exception) { m.body }
+        }
+
         const val ST_OFFLINE = 0
         const val ST_CONNECTING = 1
         const val ST_ONLINE = 2
@@ -757,13 +943,21 @@ class Core private constructor(private val app: Context) {
         @JvmStatic
         fun previewOf(m: Msg): String {
             return when (m.kind) {
-                "image" -> "[图片]"
+                "image" -> if (isStickerMessage(m)) {
+                    if (try { org.json.JSONObject(m.extra ?: "").optBoolean("animated", false) } catch (_: Exception) { false })
+                        "[动态贴纸]" else "[贴纸]"
+                } else "[图片]"
                 "video" -> "[视频]"
                 "audio" -> "[语音]"
                 "file" -> "[文件] " + m.body
                 "poll" -> "[投票] " + m.body
-                "location" -> "[位置] " + m.body
-                else -> m.body
+                "card" -> "[名片] " + previewCard(m)
+                "sticker" -> "[贴纸] " + m.body
+                "location" -> if (isLiveMessage(m)) "[实时位置] " + m.body else "[位置] " + m.body
+                else -> {
+                    if (m.kind == "image" && isStickerMessage(m)) "[贴纸]"
+                    else m.body
+                }
             }
         }
     }

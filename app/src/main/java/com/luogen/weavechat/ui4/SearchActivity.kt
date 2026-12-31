@@ -239,6 +239,7 @@ class SearchActivity : Activity() {
                 i.putExtra("name", hit.sessionName.ifEmpty { m.peerId })
                 i.putExtra("kind", hit.sessionKind.ifEmpty { "dm" })
                 i.putExtra("jumpTs", m.ts)
+                i.putExtra("msgId", if (m.msgId.isNotEmpty()) m.msgId else m.localId)
                 startActivity(i)
             }
         }

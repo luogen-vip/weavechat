@@ -33,6 +33,47 @@ interface ChatBackend {
 
     fun sendTyping(peerId: String, typing: Boolean)
 
+    /** 名片用普通文本 + 自定义元数据发送，其他客户端至少能看到 ID 和链接。 */
+    fun sendCard(s: Session, local: Msg) {
+        sendText(s, local.body, local)
+    }
+
+    /**
+     * 设置自己的在线状态和自定义状态。
+     * visibility: all（所有人可见）/ contacts（联系人/共同房间可见）/ none（不公开，仍可收发消息）。
+     * 协议没有对应能力时返回明确错误，界面不假装成功。
+     */
+    fun setStatus(presence: String, text: String, visibility: String, cb: Callback<String>) {
+        cb.onErr("当前协议不支持设置在线状态")
+    }
+
+    /** 主动查询某个用户公开的状态；对方不公开或服务器不允许时返回错误。 */
+    fun fetchPresence(userId: String, peerId: String, cb: Callback<Array<String>>) {
+        cb.onErr("当前协议不支持查看对方状态")
+    }
+
+    /**
+     * 位置消息：local.extra 里带 lat/lon/name/liveId 等结构化字段。
+     * 默认退回普通文本 geo:，支持原生位置消息的后端会覆盖。
+     */
+    fun sendLocation(s: Session, local: Msg) {
+        val ex = try { JSONObject(local.extra) } catch (_: Exception) { JSONObject() }
+        val lat = ex.optDouble("lat", Double.NaN)
+        val lon = ex.optDouble("lon", Double.NaN)
+        val geo = if (lat.isNaN() || lon.isNaN()) local.body else "geo:$lat,$lon?q=$lat,$lon"
+        sendText(s, geo, local)
+    }
+
+    /** 实时位置更新：active=false 表示停止共享。默认协议不支持时明确报错。 */
+    fun sendLiveLocation(
+        s: Session, liveId: String, lat: Double, lon: Double, accuracy: Double,
+        active: Boolean, expiresAt: Long, cb: Callback<String>
+    ) {
+        cb.onErr("当前协议不支持实时位置共享")
+    }
+
+    fun supportsLiveLocation(): Boolean = true
+
     /** eventId 是 Matrix 的消息事件 id；XMPP 传 null 表示「整个会话已读」。 */
     fun markRead(s: Session, eventId: String?)
     fun loadHistory(s: Session, limit: Int)

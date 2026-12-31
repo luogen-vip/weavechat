@@ -106,6 +106,7 @@ class MatrixBackend(
     private val roomHistory = ConcurrentHashMap<String, String>()
     private val myPowers = ConcurrentHashMap<String, Int>()
     private val roomCreators = ConcurrentHashMap<String, String>()
+    @Volatile private var statusPushedAt = 0L
     private val eventTs: MutableMap<String, Long> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Long>() {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 600
@@ -178,7 +179,7 @@ class MatrixBackend(
                     "\"ephemeral\":{\"limit\":50}}}"
                 val ub = (baseUrl() + "/_matrix/client/v3/sync").toHttpUrlOrNull()!!.newBuilder()
                     .addQueryParameter("timeout", "30000")
-                    .addQueryParameter("set_presence", "online")
+                    .addQueryParameter("set_presence", if (core.chatPrefs.statusVisibility(acc.id) == "none") "offline" else "online")
                     .addQueryParameter("filter", filter)
                 if (since.isNotEmpty()) ub.addQueryParameter("since", since)
                 val req = Request.Builder().url(ub.build()).get()
@@ -295,21 +296,24 @@ class MatrixBackend(
         val rooms = json.optJSONObject("rooms")
         val presence = json.optJSONArray("presence")
         if (presence != null && presence.length() > 0) {
-            // 服务端如果仍然塞 presence，只做一次会话表扫描，最后统一刷新一次；
-            // 绝不能每个事件都 sessions() + 逐条 UPDATE + refreshSessions()。
-            val byUser = HashMap<String, String>()
+            // 状态只对共同会话里的人可见；按会话一次性写入，最后只刷新一次列表。
+            val entries = ArrayList<Array<String>>()
             for (i in 0 until presence.length()) {
                 val ev = presence.optJSONObject(i) ?: continue
                 val p = ev.optString("presence")
-                byUser[ev.optString("sender")] =
-                    if ("online" == p) "online" else (if ("unavailable" == p) "away" else "offline")
+                val st = when (p) {
+                    "online" -> if (ev.optBoolean("currently_active", false)) "online" else "online"
+                    "unavailable" -> "away"
+                    else -> "offline"
+                }
+                entries.add(arrayOf(ev.optString("sender"), st, ev.optString("status_msg")))
             }
-            if (byUser.isNotEmpty()) {
+            if (entries.isNotEmpty()) {
                 var changed = false
                 for (s in core.db.sessions(acc.id)) {
-                    for ((uid, value) in byUser) {
-                        if (isPeerUser(s, uid) && value != s.presence) {
-                            core.db.setPresence(acc.id, s.peerId, value)
+                    for (e in entries) {
+                        if (isPeerUser(s, e[0])) {
+                            core.onPresence(acc.id, s.peerId, e[0], e[1], e[2], false)
                             changed = true
                         }
                     }
@@ -547,6 +551,14 @@ class MatrixBackend(
         return true
     }
 
+    private fun parseGeo(raw: String, ex: JSONObject) {
+        val r = Regex("geo:(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)")
+        val hit = r.find(raw) ?: return
+        ex.put("lat", hit.groupValues[1].toDoubleOrNull() ?: 0.0)
+        ex.put("lon", hit.groupValues[2].toDoubleOrNull() ?: 0.0)
+        ex.put("location", true)
+    }
+
     private fun fillFromContent(m: Msg, msgtype: String, c: JSONObject, senderName: String) {
         val body = c.optString("body")
         val info = c.optJSONObject("info")
@@ -572,6 +584,19 @@ class MatrixBackend(
         val ex = JSONObject()
         val html = c.optString("formatted_body")
         if (html.isNotEmpty()) ex.put("html", html)
+        val stickerMeta = c.optJSONObject("org.weavechat.sticker")
+        if (stickerMeta != null) {
+            ex.put("sticker", true)
+            ex.put("animated", stickerMeta.optBoolean("animated", false))
+            if (stickerMeta.has("asset")) ex.put("asset", stickerMeta.optString("asset"))
+        }
+        val cardMeta = c.optJSONObject("org.weavechat.card")
+        if (cardMeta != null) {
+            ex.put("card", true)
+            ex.put("cardName", cardMeta.optString("name"))
+            ex.put("cardId", cardMeta.optString("id"))
+            ex.put("cardAvatar", cardMeta.optString("avatar"))
+        }
         val filename = c.optString("filename")
         if (filename.isNotEmpty()) ex.put("filename", filename)
         val mime = c.optString("mimetype", info?.optString("mimetype").orEmpty())
@@ -593,6 +618,11 @@ class MatrixBackend(
             "m.sticker" -> {
                 m.kind = "image"
                 m.body = if (body.matches(Regex("(?i).*\\.(jpg|jpeg|png|gif|webp|heic|bmp)$"))) "" else body
+                // 动态贴纸在 Matrix 里是 image/webp，必须记住 animated，收到后才能继续播放。
+                val sx = JSONObject(m.extra ?: "{}")
+                sx.put("sticker", true)
+                sx.put("animated", mime.contains("webp", true) || filename.endsWith(".webp", true))
+                m.extra = sx.toString()
             }
             "m.file" -> {
                 m.kind = "file"
@@ -608,7 +638,29 @@ class MatrixBackend(
             }
             "m.location" -> {
                 m.kind = "location"
-                m.body = c.optString("geo_uri", body)
+                val loc = c.optJSONObject("org.weavechat.location")
+                val sx = JSONObject(m.extra ?: "{}")
+                sx.put("location", true)
+                if (loc != null) {
+                    sx.put("lat", loc.optDouble("lat", 0.0))
+                    sx.put("lon", loc.optDouble("lon", 0.0))
+                    sx.put("accuracy", loc.optDouble("accuracy", 0.0))
+                    sx.put("name", loc.optString("name"))
+                    sx.put("address", loc.optString("address"))
+                    if (loc.optBoolean("live", false)) {
+                        sx.put("live", true)
+                        sx.put("liveId", loc.optString("liveId"))
+                        sx.put("expiresAt", loc.optLong("expiresAt", 0L))
+                    }
+                    m.body = loc.optString("address", loc.optString("name", body))
+                } else {
+                    // 标准 m.location 的 body 常为空，只带 geo_uri；保留 geo: 文本，
+                    // 旧消息/其他客户端的位置才不会变成一条空白。
+                    val geoText = body.ifEmpty { c.optString("geo_uri") }
+                    parseGeo(geoText, sx)
+                    m.body = geoText
+                }
+                m.extra = sx.toString()
             }
             "m.emote" -> {
                 m.kind = "text"
@@ -622,6 +674,9 @@ class MatrixBackend(
                 m.kind = "text"
                 m.body = if (body.isEmpty()) "[$msgtype]" else body
             }
+        }
+        if (m.kind == "text" && (m.extra ?: "").contains("\"card\":true")) {
+            m.kind = "card"
         }
         val rel = c.optJSONObject("m.relates_to")
         val inReply = rel?.optJSONObject("m.in_reply_to")
@@ -751,6 +806,19 @@ class MatrixBackend(
                 core.dispatchMessages(acc.id, roomId)
                 continue
             }
+            if ("org.weavechat.live_location" == type) {
+                val live = content
+                val liveId = live.optString("live_id")
+                if (liveId.isNotEmpty() && sender != acc.userId) {
+                    core.onLiveLocation(
+                        acc.id, roomId, liveId, sender, senderName(roomId, sender),
+                        live.optDouble("lat", 0.0), live.optDouble("lon", 0.0),
+                        live.optDouble("accuracy", 0.0), live.optBoolean("active", true),
+                        live.optLong("expires_at", 0L)
+                    )
+                }
+                continue
+            }
             if (type.startsWith("m.call.")) {
                 if (sender != acc.userId) {
                     try { CallCenter.onCallEvent(acc.id, roomId, type, content, sender) } catch (_: Exception) {}
@@ -777,6 +845,16 @@ class MatrixBackend(
                 if (!fillPoll(m, type, content)) continue
             } else if ("m.sticker" == type) {
                 fillFromContent(m, "m.image", content, m.senderName)
+                // 标准 m.sticker 不一定带 org.weavechat.sticker；按 MIME/文件名补动画标记，
+                // 否则其他客户端发来的动态 WebP 又会被当成静态图片。
+                val sx = try { JSONObject(m.extra ?: "{}") } catch (_: Exception) { JSONObject() }
+                val info = content.optJSONObject("info")
+                val mime = content.optString("mimetype", info?.optString("mimetype").orEmpty())
+                val fn = content.optString("filename")
+                sx.put("sticker", true)
+                sx.put("animated", mime.contains("webp", true) || fn.endsWith(".webp", true) ||
+                    m.mediaUrl.contains(".webp", true))
+                m.extra = sx.toString()
                 if (m.body.isEmpty()) m.body = "贴纸"
             } else {
                 fillFromContent(m, content.optString("msgtype"), content, m.senderName)
@@ -1120,6 +1198,137 @@ class MatrixBackend(
         }
     }
 
+    /** 把「我」页保存的状态推给 Matrix；服务器只允许向共同房间的人暴露。 */
+    private fun pushStatus(strict: Boolean = false) {
+        val visibility = core.chatPrefs.statusVisibility(acc.id)
+        val presence = core.chatPrefs.myPresence(acc.id)
+        val text = core.chatPrefs.myStatus(acc.id)
+        try {
+            val body = JSONObject()
+            body.put("presence", if (visibility == "none") "offline" else if (presence == "away") "unavailable" else "online")
+            if (visibility != "none" && text.isNotEmpty()) body.put("status_msg", text)
+            raw("PUT", "/_matrix/client/v3/presence/" + enc(acc.userId) + "/status", body)
+            statusPushedAt = System.currentTimeMillis()
+        } catch (e: Exception) {
+            // 同步线程里失败不能影响收发消息；用户主动设置时把真实错误交回界面。
+            if (strict) throw e
+        }
+    }
+
+    override fun setStatus(presence: String, text: String, visibility: String, cb: ChatBackend.Callback<String>) {
+        core.chatPrefs.setMyStatus(acc.id, presence, text, visibility)
+        io.execute {
+            try {
+                pushStatus(true)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun fetchPresence(userId: String, peerId: String, cb: ChatBackend.Callback<Array<String>>) {
+        io.execute {
+            try {
+                val r = raw("GET", "/_matrix/client/v3/presence/" + enc(userId) + "/status", null)
+                val p = r.optString("presence")
+                val st = when (p) {
+                    "online" -> "online"
+                    "unavailable" -> "away"
+                    else -> "offline"
+                }
+                cb.onOk(arrayOf(st, r.optString("status_msg")))
+            } catch (e: Exception) {
+                val cached = core.db.memberPresence(acc.id, peerId, userId)
+                if (cached != null) cb.onOk(cached) else cb.onErr("对方没有公开状态")
+            }
+        }
+    }
+
+    override fun sendLocation(s: Session, local: Msg) {
+        io.execute {
+            try {
+                val ex = try { JSONObject(local.extra) } catch (_: Exception) { JSONObject() }
+                val lat = ex.optDouble("lat", Double.NaN)
+                val lon = ex.optDouble("lon", Double.NaN)
+                if (lat.isNaN() || lon.isNaN()) {
+                    core.db.markFailed(acc.id, local.localId)
+                    core.dispatchMessages(acc.id, s.peerId)
+                    return@execute
+                }
+                val body = JSONObject()
+                body.put("msgtype", "m.location")
+                body.put("body", (if (local.body.isEmpty()) ex.optString("name", "位置") else local.body) + "\ngeo:$lat,$lon")
+                body.put("geo_uri", "geo:$lat,$lon")
+                val meta = JSONObject()
+                meta.put("lat", lat); meta.put("lon", lon)
+                meta.put("name", ex.optString("name")); meta.put("address", ex.optString("address"))
+                meta.put("accuracy", ex.optDouble("accuracy", 0.0))
+                if (ex.optBoolean("live", false)) {
+                    meta.put("live", true); meta.put("liveId", ex.optString("liveId"))
+                    meta.put("expiresAt", ex.optLong("expiresAt", 0L))
+                }
+                body.put("org.weavechat.location", meta)
+                sendRoomContent(s, body, local, "m.location")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("位置发送失败：" + msg(e))
+            }
+        }
+    }
+
+    override fun sendLiveLocation(
+        s: Session, liveId: String, lat: Double, lon: Double, accuracy: Double,
+        active: Boolean, expiresAt: Long, cb: ChatBackend.Callback<String>
+    ) {
+        io.execute {
+            try {
+                val content = JSONObject()
+                content.put("live_id", liveId)
+                content.put("active", active)
+                content.put("lat", lat); content.put("lon", lon); content.put("accuracy", accuracy)
+                content.put("expires_at", expiresAt)
+                var type = "org.weavechat.live_location"
+                var send = content
+                if (isEncryptedRoom(s.peerId)) {
+                    val c = crypto ?: throw IOException("加密还没准备好")
+                    send = c.encryptForRoom(s.peerId, content, type)
+                    type = "m.room.encrypted"
+                }
+                val path = "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/send/" + enc(type) + "/" +
+                    enc("live" + System.currentTimeMillis())
+                raw("PUT", path, send)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    override fun sendCard(s: Session, local: Msg) {
+        io.execute {
+            try {
+                val body = JSONObject()
+                body.put("msgtype", "m.text")
+                body.put("body", local.body)
+                val ex = try { JSONObject(local.extra) } catch (_: Exception) { JSONObject() }
+                if (ex.optBoolean("card", false)) {
+                    val card = JSONObject()
+                    card.put("name", ex.optString("cardName"))
+                    card.put("id", ex.optString("cardId"))
+                    card.put("avatar", ex.optString("cardAvatar"))
+                    body.put("org.weavechat.card", card)
+                }
+                sendRoomContent(s, body, local, "m.text")
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("名片发送失败：" + msg(e))
+            }
+        }
+    }
+
     override fun sendEdit(s: Session, targetEventId: String, newBody: String, cb: ChatBackend.Callback<String>) {
         val c = JSONObject()
         c.put("msgtype", "m.text")
@@ -1167,6 +1376,16 @@ class MatrixBackend(
                 body.put("body", local.body.ifEmpty { file.name })
                 body.put("filename", file.name)
                 body.put("info", info)
+                val ex = try { JSONObject(local.extra ?: "") } catch (_: Exception) { JSONObject() }
+                if (ex.optBoolean("sticker", false)) {
+                    // 动态贴纸必须随事件带上 animated/mime，否则对方只能解出 WebP 第一帧。
+                    val st = JSONObject()
+                    st.put("sticker", true)
+                    st.put("animated", ex.optBoolean("animated", false))
+                    st.put("asset", ex.optString("asset"))
+                    st.put("mime", mime)
+                    body.put("org.weavechat.sticker", st)
+                }
                 val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
                 if (isEncryptedRoom(s.peerId)) {
                     // 加密房间：附件本体也用 AES-CTR 加密后再上传，密钥随事件一起被 Megolm 加密
@@ -1289,6 +1508,8 @@ class MatrixBackend(
                 body.put("msgtype", "m.audio")
                 body.put("body", local.body.ifEmpty { file.name })
                 body.put("filename", file.name)
+                val aex = try { JSONObject(local.extra ?: "") } catch (_: Exception) { JSONObject() }
+                if (aex.optLong("duration", 0L) > 0) info.put("duration", aex.optLong("duration", 0L))
                 body.put("info", info)
                 val upload = "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name)
                 if (isEncryptedRoom(s.peerId)) {

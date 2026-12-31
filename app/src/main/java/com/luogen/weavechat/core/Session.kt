@@ -10,7 +10,9 @@ class Session {
     @JvmField var lastTs: Long = 0
     @JvmField var lastText: String = ""
     @JvmField var unread: Int = 0
-    @JvmField var presence: String = ""   // online / away / offline / ""
+    @JvmField var presence: String = ""   // online / away / busy / offline / ""
+    /** 对方公开的自定义状态，例如「在开会」「路上」。 */
+    @JvmField var status: String = ""
     @JvmField var peerReadTs: Long = 0    // 对方已读到的时间点
     @JvmField var extra: String = ""
     @JvmField var joined: Boolean = true  // 群是否已加入（邀请中为 false）

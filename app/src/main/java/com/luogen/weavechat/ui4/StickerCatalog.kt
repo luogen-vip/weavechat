@@ -144,6 +144,22 @@ object StickerCatalog {
         Triple("kiwi", "🥝", "猕猴桃"),
     )
 
+    /** 2.6.0 新增 24 组：海洋、旅行、天空和派对主题，静态与动态各一套。 */
+    private val extra3 = listOf(
+        Triple("seal", "🦭", "海豹"), Triple("beaver", "🦫", "河狸"),
+        Triple("dodo", "🦤", "渡渡鸟"), Triple("feather", "🪶", "羽毛"),
+        Triple("lobster", "🦞", "龙虾"), Triple("crab", "🦀", "螃蟹"),
+        Triple("blowfish", "🐡", "河豚"), Triple("squid", "🦑", "鱿鱼"),
+        Triple("shell", "🐚", "贝壳"), Triple("coral", "🪸", "珊瑚"),
+        Triple("lotus", "🪷", "荷花"), Triple("volcano", "🌋", "火山"),
+        Triple("island", "🏝️", "海岛"), Triple("sunrise", "🌅", "日出"),
+        Triple("comet", "☄️", "彗星"), Triple("planet", "🪐", "行星"),
+        Triple("compass", "🧭", "指南针"), Triple("map", "🗺️", "地图"),
+        Triple("satellite", "🛰️", "卫星"), Triple("luggage", "🧳", "行李箱"),
+        Triple("backpack", "🎒", "背包"), Triple("sneaker", "👟", "球鞋"),
+        Triple("sunglasses", "🕶️", "墨镜"), Triple("disco", "🪩", "迪斯科球")
+    )
+
     val static: List<EmojiEntry> = listOf(
         s("smile", "😄", "开心", false, "开心 笑 笑脸"),
         s("heart", "❤️", "爱心", false, "爱心 喜欢 红心"),
@@ -170,7 +186,8 @@ object StickerCatalog {
         s("beer", "🍻", "干杯", false, "干杯 啤酒"),
         s("music", "🎵", "音乐", false, "音乐 音符")
     ) + extra.map { s("st-" + it.first, it.second, it.third, false, it.third + " sticker") } +
-        extra2.map { s("st-n-" + it.first, it.second, it.third, false, it.third + " sticker 新") }
+        extra2.map { s("st-n-" + it.first, it.second, it.third, false, it.third + " sticker 新") } +
+        extra3.map { s("st-n2-" + it.first, it.second, it.third, false, it.third + " sticker 2.6") }
 
     private val motions = listOf(
         "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
@@ -196,7 +213,8 @@ object StickerCatalog {
             base.keywords + " 动态 " + motions[i % motions.size]
         )
     } + extra.map { s("anim-st-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker") } +
-        extra2.map { s("anim-st-n-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 新") }
+        extra2.map { s("anim-st-n-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 新") } +
+        extra3.map { s("anim-st-n2-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 2.6") }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

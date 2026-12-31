@@ -120,6 +120,15 @@ class IconView(c: Context) : View(c) {
                 c.drawCircle(12f, 12f, 1.75f, p)
                 c.drawCircle(18.8f, 12f, 1.75f, p)
             }
+            Glyph.MAP -> {
+                path.addCircle(12f, 9f, 5.8f, Path.Direction.CW)
+                path.moveTo(7.7f, 12.7f)
+                path.lineTo(12f, 21f)
+                path.lineTo(16.3f, 12.7f)
+                c.drawPath(path, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(12f, 9f, 1.8f, p)
+            }
             Glyph.CHECK -> {
                 path.moveTo(4.5f, 12.6f)
                 path.lineTo(9.6f, 17.6f)

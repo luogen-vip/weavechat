@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.drawable.Drawable
+import android.graphics.ImageDecoder
+import android.os.Build
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
@@ -32,6 +35,10 @@ class ImageCache private constructor(ctx: Context) {
     private val pending = ConcurrentHashMap<String, MutableList<Cb>>()
     /** 最近解码失败的地址：失败不要每次滑动都重新下载，否则列表会被拖卡。 */
     private val failed = ConcurrentHashMap<String, Long>()
+    /** 动态 WebP 原始字节，避免每次复用行都重新走网络。 */
+    private val animBytes = object : LruCache<String, ByteArray>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
 
     init {
         val max = (Runtime.getRuntime().maxMemory() / 8).toInt()
@@ -95,6 +102,54 @@ class ImageCache private constructor(ctx: Context) {
                 val waiters = pending.remove(url)
                 if (waiters != null) for (c in waiters) c.onBitmap(result)
             }
+        }
+    }
+
+    /**
+     * 收到别人发来的动态贴纸时，ImageCache.load() 只会返回第一帧 Bitmap。
+     * 这里保留原始 WebP 字节并按系统能力解码成 AnimatedImageDrawable，聊天列表里也继续动。
+     */
+    fun animatedDrawable(accountId: String, url: String?, cb: (Drawable?) -> Unit) {
+        if (url.isNullOrEmpty() || Build.VERSION.SDK_INT < 28) {
+            cb(null)
+            return
+        }
+        val ready = animBytes.get(url)
+        if (ready != null) {
+            decodeAnimated(ready, cb)
+            return
+        }
+        pool.execute {
+            var raw: ByteArray? = null
+            try {
+                raw = open(accountId, url)?.use { it.readBytes() }
+            } catch (_: Throwable) {
+            }
+            val bytes = raw
+            if (bytes != null && bytes.isNotEmpty()) animBytes.put(url, bytes)
+            if (bytes == null) {
+                main.post { cb(null) }
+                return@execute
+            }
+            var d: Drawable? = null
+            try {
+                d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
+            } catch (_: Throwable) {
+            }
+            val out = d
+            main.post { cb(out) }
+        }
+    }
+
+    private fun decodeAnimated(bytes: ByteArray, cb: (Drawable?) -> Unit) {
+        pool.execute {
+            var d: Drawable? = null
+            try {
+                d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
+            } catch (_: Throwable) {
+            }
+            val out = d
+            main.post { cb(out) }
         }
     }
 

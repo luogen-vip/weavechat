@@ -796,10 +796,11 @@ class Ui4Test {
     @Test
     fun stickerCatalogMatchesDeclaredAssets() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        assertEquals(179, StickerCatalog.static.size)
-        assertEquals(187, StickerCatalog.animated.size)
-        assertEquals(179, StickerCatalog.static.map { it.asset }.distinct().size)
-        assertEquals(187, StickerCatalog.animated.map { it.asset }.distinct().size)
+        // 2.6.0 新增 24 组静态 + 24 组动态：179/187 -> 203/211。
+        assertEquals(203, StickerCatalog.static.size)
+        assertEquals(211, StickerCatalog.animated.size)
+        assertEquals(203, StickerCatalog.static.map { it.asset }.distinct().size)
+        assertEquals(211, StickerCatalog.animated.map { it.asset }.distinct().size)
         for (e in StickerCatalog.static + StickerCatalog.animated) {
             val path = e.asset.removePrefix("stickers/")
             app.assets.open("stickers/" + path).close()
@@ -1583,6 +1584,44 @@ class Ui4Test {
         assertEquals("local-short", store.findOutgoingEcho(acc, peer, "好", t)?.localId)
         assertEquals("local-long", store.findOutgoingEcho(acc, peer, "好吗", t + 1)?.localId)
         store.deleteMessages(acc, peer)
+    }
+
+    @Test
+    fun linkifyUsesIanaTldsAndSkipsFilenameLookalikes() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val tv = TextView(app)
+        tv.text = "看 example.ai、foo.gg 和 报告.zip"
+        Ui.linkify(tv, app)
+        val sp = tv.text as android.text.Spanned
+        val spans = sp.getSpans(0, sp.length, android.text.style.ClickableSpan::class.java)
+        assertEquals(2, spans.size)
+        val hits = spans.map { sp.subSequence(sp.getSpanStart(it), sp.getSpanEnd(it)).toString() }
+        assertTrue(hits.contains("example.ai"))
+        assertTrue(hits.contains("foo.gg"))
+        assertFalse(hits.any { it.endsWith(".zip") })
+    }
+
+    @Test
+    fun cardBodyWithQuoteAndBlankLinesStillBecomesCard() {
+        val h = ContextHolder()
+        val a = seed(h)
+        val core = Core.get(ApplicationProvider.getApplicationContext())
+        val m = Msg()
+        m.accountId = a.id
+        m.peerId = h.session!!.peerId
+        m.msgId = "card-test-" + System.currentTimeMillis()
+        m.senderId = "@card:matrix.org"
+        m.senderName = "卡片测试"
+        m.ts = System.currentTimeMillis()
+        m.kind = "text"
+        m.body = "> 回复上一条\n\n【个人名片】卡片测试\n@card:matrix.org\nhttps://matrix.to/#/%40card%3Amatrix.org"
+        core.onIncoming(a.id, h.session!!.peerId, m, "开源社区", "group", false)
+        val got = core.db.messages(a.id, h.session!!.peerId, 20).firstOrNull { it.msgId == m.msgId }
+        assertNotNull(got)
+        assertEquals("card", got!!.kind)
+        val ex = JSONObject(got.extra)
+        assertEquals("@card:matrix.org", ex.optString("cardId"))
+        assertEquals("卡片测试", ex.optString("cardName"))
     }
 
     private object Ui4TestDp {

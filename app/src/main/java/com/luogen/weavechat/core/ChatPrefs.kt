@@ -172,6 +172,37 @@ class ChatPrefs(ctx: Context) {
         sp.edit().putString("bg:history", arr.toString()).apply()
     }
 
+
+    // ---------------- 我的状态 ----------------
+
+    /** online / away / busy / invisible。默认在线。 */
+    fun myPresence(accountId: String): String =
+        sp.getString("me:presence:" + accountId, "online").orEmpty().ifEmpty { "online" }
+
+    fun myStatus(accountId: String): String = sp.getString("me:status:" + accountId, "").orEmpty()
+
+    /**
+     * 状态可见范围：all / contacts / none。
+     * Matrix 没有“仅联系人”这个服务器概念，实际按“共同房间可见”处理；XMPP 按花名册广播。
+     */
+    fun statusVisibility(accountId: String): String =
+        sp.getString("me:vis:" + accountId, "all").orEmpty().ifEmpty { "all" }
+
+    fun setMyStatus(accountId: String, presence: String, status: String, visibility: String) {
+        sp.edit()
+            .putString("me:presence:" + accountId, presence)
+            .putString("me:status:" + accountId, status.trim())
+            .putString("me:vis:" + accountId, visibility)
+            .apply()
+    }
+
+    /** 共享实时位置时使用的时间长度，0 表示不共享。 */
+    fun liveLocationMinutes(): Int = sp.getInt("live:minutes", 60)
+
+    fun setLiveLocationMinutes(v: Int) {
+        sp.edit().putInt("live:minutes", v.coerceIn(5, 480)).apply()
+    }
+
     fun callRingtone(): String = sp.getString("ring:call", "").orEmpty()
     fun setCallRingtone(uri: String) {
         if (uri.isBlank()) sp.edit().remove("ring:call").apply()

@@ -53,6 +53,7 @@ import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.util.Err
 import com.luogen.weavechat.util.Fmt
 import com.luogen.weavechat.util.ImageCache
+import com.luogen.weavechat.util.MapTiles
 import com.luogen.weavechat.util.Perf
 import java.io.File
 import java.io.FileOutputStream
@@ -112,6 +113,9 @@ class ThreadActivity : Activity(), Core.Listener {
     // 成员弹层：先开壳、再分批填行，网络慢也不会把主线程卡住。
     private var memberMentionMode = false
     private var memberRowsBox: LinearLayout? = null
+    private val memberStatus = HashMap<String, Array<String>>()
+    private var presenceFetchedAt = 0L
+    private var highlightKey: String? = null
     private var memberFooter: TextView? = null
     private var memberQuery: EditText? = null
     private var memberPending: MutableList<UserInfo> = ArrayList()
@@ -190,6 +194,7 @@ class ThreadActivity : Activity(), Core.Listener {
         session.kind = fresh.kind
         session.extra = fresh.extra
         session.presence = fresh.presence
+        session.status = fresh.status
         updateHeader()
     }
 
@@ -225,11 +230,18 @@ class ThreadActivity : Activity(), Core.Listener {
             setContentView(badPeer(peer))
             return
         }
-        session = core.db.session(account.id, peer) ?: core.ensureSession(
+        val existing = core.db.session(account.id, peer)
+        session = existing ?: core.ensureSession(
             account.id, peer,
             if (TextUtils.isEmpty(name)) peer else name!!,
             if (TextUtils.isEmpty(kind)) "dm" else kind!!
-        )
+        ).also {
+            // 新打开的私聊/房间要立刻排到聊天列表顶部；否则 last_ts=0 会被压到最后，
+            // 用户会以为“私聊了但列表里没有”，只能等对方回复才浮上来。
+            core.db.touchSession(account.id, peer, if (it.isGroup()) "新房间" else "新对话",
+                System.currentTimeMillis(), false)
+            core.refreshSessions()
+        }
         backend = core.ensureBackend(account)
         peerAddress = session.address()
         if (!backend.isConnected()) core.connect(account)
@@ -258,12 +270,13 @@ class ThreadActivity : Activity(), Core.Listener {
             }
         }
         val jumpMsgId = intent.getStringExtra("msgId")
-        if (!TextUtils.isEmpty(jumpMsgId)) {
-            list.postDelayed({ jumpToMessage(jumpMsgId) }, 700)
-        }
         val jumpTs = intent.getLongExtra("jumpTs", 0L)
         if (jumpTs > 0) {
-            list.postDelayed({ loadAround(jumpTs) }, 260)
+            // 搜索命中必须按“时间窗口 + 精确消息 ID”一次加载，不能先滚到附近、
+            // 再从当前窗口里找 ID；目标不在窗口时会被误判成“旧消息找不到”。
+            list.postDelayed({ loadAround(jumpTs, jumpMsgId) }, 260)
+        } else if (!TextUtils.isEmpty(jumpMsgId)) {
+            list.postDelayed({ jumpToMessage(jumpMsgId) }, 700)
         }
         if (b != null) {
             restoringDraft = true
@@ -1125,14 +1138,29 @@ class ThreadActivity : Activity(), Core.Listener {
         avatar.setOnClickListener {
             if (session.isGroup()) showMembers() else showInfo()
         }
+        if (!session.isGroup() && core.stateOf(account.id) == Core.ST_ONLINE &&
+            System.currentTimeMillis() - presenceFetchedAt > 30_000L
+        ) {
+            presenceFetchedAt = System.currentTimeMillis()
+            backend.fetchPresence(session.peerId, session.peerId, object : ChatBackend.Callback<Array<String>> {
+                override fun onOk(value: Array<String>) {
+                    runOnUiThread {
+                        session.presence = value[0]
+                        session.status = if (value.size > 1) value[1] else ""
+                        core.db.setPresenceStatus(account.id, session.peerId, session.presence, session.status)
+                        updateHeader()
+                    }
+                }
+                override fun onErr(message: String) {}
+            })
+        }
         if (core.stateOf(account.id) != Core.ST_ONLINE) {
             subtitle.text = "离线 · 消息会在连上之后发出"
-        } else if ("online" == session.presence) {
-            subtitle.text = "在线"
         } else if (session.isGroup()) {
             subtitle.text = "群聊 · " + session.peerId
         } else {
-            subtitle.text = if (core.chatPrefs.remark(account.id, session.peerId).isNotEmpty())
+            val p = PresenceText.full(session.presence, session.status)
+            subtitle.text = if (p.isNotEmpty()) p else if (core.chatPrefs.remark(account.id, session.peerId).isNotEmpty())
                 realName + " · " + peerAddress else peerAddress
         }
     }
@@ -1232,12 +1260,25 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     /** 从搜索结果跳进会话：只取目标附近一页，不把几千条历史全部铺开。 */
-    private fun loadAround(ts: Long) {
+    private fun loadAround(ts: Long, focusId: String? = null) {
         val around = core.db.messagesAround(account.id, session.peerId, ts, 120)
         if (around.isEmpty()) return
         adapter.set(around)
-        val idx = around.indexOfFirst { it.ts >= ts }
+        val byId = if (focusId.isNullOrEmpty()) -1 else around.indexOfFirst {
+            it.msgId == focusId || it.localId == focusId
+        }
+        val idx = if (byId >= 0) byId else around.indexOfFirst { it.ts >= ts }
         val target = if (idx >= 0) idx else around.size - 1
+        if (!focusId.isNullOrEmpty() && byId >= 0) {
+            highlightKey = focusId
+            adapter.notifyDataSetChanged()
+            list.postDelayed({
+                if (highlightKey == focusId) {
+                    highlightKey = null
+                    adapter.notifyDataSetChanged()
+                }
+            }, 2600L)
+        }
         list.post {
             (list.layoutManager as? LinearLayoutManager)
                 ?.scrollToPositionWithOffset(target, Ui.dp(this, 90f))
@@ -1281,6 +1322,15 @@ class ThreadActivity : Activity(), Core.Listener {
         core.db.clearUnread(account.id, session.peerId)
     }
 
+    private fun openLocation() {
+        val i = Intent(this, MapActivity::class.java)
+        i.putExtra("account", account.id)
+        i.putExtra("peer", session.peerId)
+        i.putExtra("name", session.name)
+        i.putExtra("kind", session.kind)
+        startActivity(i)
+    }
+
     private fun openAttachSheet() {
         val s = Sheet.of(this).title("添加内容")
         s.note("所有按钮都是协议真实能力，不做只能看不能用的假入口。")
@@ -1289,6 +1339,7 @@ class ThreadActivity : Activity(), Core.Listener {
         s.item(Glyph.IMAGE, "拍照", Theme.INK) { takePhoto() }
         s.item(Glyph.IMAGE, "录视频", Theme.INK) { recordVideo() }
         s.item(Glyph.PLUS, "发送文件", Theme.INK) { pickFile() }
+        s.item(Glyph.MAP, "位置 / 实时共享", Theme.ACCENT) { openLocation() }
         if (backend.supportsPolls()) {
             s.item(Glyph.HASH, "发起投票", Theme.INK) { openPollComposer() }
         }
@@ -1349,6 +1400,59 @@ class ThreadActivity : Activity(), Core.Listener {
             pendingVideoUri = null
             Ui.notice(this, "这台手机没有可用的录像应用")
         }
+    }
+
+    private fun captionThenSendMany(uris: List<Uri>, kind: String) {
+        if (uris.isEmpty()) return
+        val s = Sheet.of(this).title("发送 " + uris.size + " 张图片")
+        s.note("按你选择的顺序逐张发送，不会合并成一条；每张都可以带同一段说明。")
+        val f = Ui.field(this, "标题 / 说明（可不填）", "例如：今天的照片")
+        s.custom(f.box)
+        val original = booleanArrayOf(false)
+        val og = Ui.SwitchRow(this, "原图", "不勾选会逐张压到 1600px 并去掉拍摄信息", false, original)
+        og.onChange { original[0] = it }
+        s.custom(og)
+        val send = Ui.primary(this, "发送 " + uris.size + " 张", Runnable {
+            val caption = f.value()
+            s.dismiss()
+            sendChosenMany(uris, kind, caption, original[0])
+        })
+        s.custom(send)
+        s.item(null, "不写说明，直接发送", Theme.SUB, Runnable {
+            s.dismiss()
+            sendChosenMany(uris, kind, "", original[0])
+        })
+        s.cancelRow().show()
+    }
+
+    private fun sendChosenMany(uris: List<Uri>, kind: String, caption: String, original: Boolean) {
+        Thread {
+            val ready = ArrayList<File>()
+            var failed = 0
+            for (u in uris) {
+                try {
+                    val name = displayName(u, if (kind == "image") "image.jpg" else "file")
+                    var f = copyToCache(u, name + "_" + System.currentTimeMillis())
+                    if (kind == "image" && !original) {
+                        val small = compressImageForSend(f)
+                        if (small != null && small.exists()) {
+                            if (small.absolutePath != f.absolutePath) f.delete()
+                            f = small
+                        }
+                    }
+                    ready.add(f)
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            runOnUiThread {
+                for (f in ready) {
+                    core.sendImage(account, session, Uri.fromFile(f), "image/*", caption)
+                }
+                if (failed > 0) Ui.notice(this, failed.toString() + " 张图片读不出来，其余已发送")
+                reload(true)
+            }
+        }.start()
     }
 
     private fun captionThenSend(uri: Uri, kind: String) {
@@ -1841,8 +1945,11 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun pickImage() {
-        val i = Intent(Intent.ACTION_GET_CONTENT)
+        // 系统相册本身支持多选；ACTION_OPEN_DOCUMENT + ALLOW_MULTIPLE 比 GET_CONTENT 更稳定。
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
         i.type = "image/*"
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         startActivityForResult(i, REQ_IMAGE)
     }
 
@@ -1902,8 +2009,22 @@ class ThreadActivity : Activity(), Core.Listener {
             if (res == RESULT_OK && f != null && File(f.path!!).exists()) captionThenSend(f, "video")
             return
         }
-        val uri = data?.data ?: return
         if (res != RESULT_OK) return
+        if (req == REQ_IMAGE) {
+            val clip = data?.clipData
+            if (clip != null && clip.itemCount > 0) {
+                // 有的相册只回 clipData、不回 data.data；只选一张时也要按单张流程走。
+                if (clip.itemCount == 1) {
+                    captionThenSend(clip.getItemAt(0).uri, "image")
+                } else {
+                    val list = ArrayList<Uri>()
+                    for (i in 0 until clip.itemCount) list.add(clip.getItemAt(i).uri)
+                    captionThenSendMany(list, "image")
+                }
+                return
+            }
+        }
+        val uri = data?.data ?: return
         if (req == REQ_VIDEO) {
             captionThenSend(uri, "video")
             return
@@ -2074,7 +2195,8 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         if (topic.isNotEmpty()) lines.append("\n简介：").append(topic)
         if (session.isGroup()) lines.append("\n成员：正在读取…")
-        if (!TextUtils.isEmpty(session.presence)) lines.append("\n状态：").append(session.presence)
+        val presenceLine = PresenceText.full(session.presence, session.status)
+        if (presenceLine.isNotEmpty()) lines.append("\n状态：").append(presenceLine)
         val note = Ui.text(this, lines.toString(), 12f, Theme.SUB)
         note.setLineSpacing(Ui.dp(this, 3f).toFloat(), 1f)
         note.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 10f))
@@ -2149,13 +2271,17 @@ class ThreadActivity : Activity(), Core.Listener {
      * 分享和转发一样，必须由用户点“发送”才真正发出。
      */
     private fun pickShareTarget(cardType: String, cardId: String, cardName: String, cardAvatar: String) {
-        val targets = core.db.sessions(account.id).filter { it.joined }
-        if (targets.isEmpty()) {
+        val allTargets = core.db.sessions(account.id).filter { it.joined }
+        if (allTargets.isEmpty()) {
             Ui.notice(this, "还没有可以分享的会话")
             return
         }
+        // 当前正在聊的会话置顶并标明，避免在一长串同名会话里选错。
+        val current = allTargets.firstOrNull { it.peerId == session.peerId }
+        val targets = if (current == null) allTargets
+        else listOf(current) + allTargets.filter { it.peerId != session.peerId }
         val sheet = Sheet.of(this).title(if (cardType == "room") "分享群名片" else "分享个人名片")
-        sheet.note("选择要发给谁，可以选多个；不会自动发到当前会话。")
+        sheet.note("选择要发给谁，可以选多个；当前会话已置顶并标注，但不会自动选中。")
         val picked = LinkedHashSet<String>()
         for (t in targets) {
             val row = Ui.row(this)
@@ -2172,7 +2298,13 @@ class ThreadActivity : Activity(), Core.Listener {
             val id = Ui.mono(this, t.peerId, 9f, Theme.SUB)
             id.maxLines = 2
             col.addView(id)
-            col.addView(Ui.mono(this, if (t.isGroup()) "群聊/房间" else "私聊", 9f, Theme.SUB))
+            val isCurrent = t.peerId == session.peerId
+            col.addView(Ui.mono(
+                this,
+                (if (t.isGroup()) "群聊/房间" else "私聊") + if (isCurrent) " · 当前会话" else "",
+                9f,
+                if (isCurrent) Theme.ACCENT else Theme.SUB
+            ))
             row.addView(col, clp)
             Ui.tap(row) {
                 if (picked.contains(t.peerId)) picked.remove(t.peerId) else picked.add(t.peerId)
@@ -2745,6 +2877,8 @@ class ThreadActivity : Activity(), Core.Listener {
 
         val rows = Ui.col(this)
         memberRowsBox = rows
+        memberStatus.clear()
+        memberStatus.putAll(core.db.memberPresenceMap(account.id, session.peerId))
         root.addView(rows)
 
         val foot = Ui.text(this, "", 11f, Theme.SUB)
@@ -2941,6 +3075,16 @@ class ThreadActivity : Activity(), Core.Listener {
         id.isSingleLine = true
         id.ellipsize = TextUtils.TruncateAt.MIDDLE
         col.addView(id)
+        val ps = memberStatus[u.id] ?: core.db.memberPresence(account.id, session.peerId, u.id)
+        if (ps != null) {
+            val line = PresenceText.full(ps[0], ps[1])
+            if (line.isNotEmpty()) {
+                val st = Ui.text(this, line, 10f, PresenceText.color(ps[0]))
+                st.maxLines = 1
+                st.ellipsize = TextUtils.TruncateAt.END
+                col.addView(st)
+            }
+        }
         row.addView(Ui.icon(this, Glyph.CHEVRON, Theme.SUB, 16f))
         Ui.tap(row, action)
         return row
@@ -3187,8 +3331,15 @@ class ThreadActivity : Activity(), Core.Listener {
         for (i in adapter.data.indices) {
             val m = adapter.data[i]
             if (id == m.msgId || id == m.localId) {
-                list.scrollToPosition(i)
-                Ui.notice(this, "已定位到原消息")
+                highlightKey = id
+                adapter.notifyDataSetChanged()
+                (list.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(i, Ui.dp(this, 90f))
+                list.postDelayed({
+                    if (highlightKey == id) {
+                        highlightKey = null
+                        adapter.notifyDataSetChanged()
+                    }
+                }, 2600L)
                 return
             }
         }
@@ -3196,8 +3347,7 @@ class ThreadActivity : Activity(), Core.Listener {
         val key = id ?: ""
         val target = core.db.byMsgId(account.id, key) ?: core.db.byLocalId(account.id, key)
         if (target != null) {
-            loadAround(target.ts)
-            Ui.notice(this, "已跳到原消息")
+            loadAround(target.ts, key)
             return
         }
         Ui.notice(this, "这条旧消息不在本机记录里")
@@ -3511,7 +3661,13 @@ class ThreadActivity : Activity(), Core.Listener {
             val tid = Ui.mono(this, t.peerId, 9f, Theme.SUB)
             tid.maxLines = 2
             col.addView(tid)
-            col.addView(Ui.mono(this, if (t.isGroup()) "群聊/房间" else "私聊", 9f, Theme.SUB))
+            val isCurrent = t.peerId == session.peerId
+            col.addView(Ui.mono(
+                this,
+                (if (t.isGroup()) "群聊/房间" else "私聊") + if (isCurrent) " · 当前会话" else "",
+                9f,
+                if (isCurrent) Theme.ACCENT else Theme.SUB
+            ))
             row.addView(col, clp)
             Ui.tap(row) {
                 if (picked.contains(t.peerId)) picked.remove(t.peerId) else picked.add(t.peerId)
@@ -4007,6 +4163,10 @@ class ThreadActivity : Activity(), Core.Listener {
         val audioSeek: android.widget.SeekBar
         val audioTime: TextView
         val fileBox: LinearLayout
+        val locationBox: LinearLayout
+        val locationMap: ImageView
+        val locationTitle: TextView
+        val locationMeta: TextView
         val caption: TextView
         val extraBox: LinearLayout
         val av: Ui.Avatar
@@ -4221,6 +4381,48 @@ class ThreadActivity : Activity(), Core.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ))
 
+            locationBox = LinearLayout(this@ThreadActivity)
+            locationBox.orientation = LinearLayout.VERTICAL
+            locationBox.setPadding(
+                Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 4f),
+                Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 6f)
+            )
+            locationBox.background = Theme.panel(this@ThreadActivity, Theme.SURF, Theme.LINE, 14f, 1.4f, 3f)
+            locationBox.visibility = View.GONE
+            locationMap = ImageView(this@ThreadActivity)
+            locationMap.scaleType = ImageView.ScaleType.CENTER_CROP
+            locationMap.background = Theme.panel(this@ThreadActivity, Theme.BG, Theme.LINE, 10f, 1f, 0f)
+            locationBox.addView(
+                locationMap,
+                LinearLayout.LayoutParams(
+                    minOf((resources.displayMetrics.widthPixels * 0.64f).toInt(), Ui.dp(this@ThreadActivity, 248f)),
+                    Ui.dp(this@ThreadActivity, 132f)
+                )
+            )
+            locationTitle = Ui.title(this@ThreadActivity, "位置", 12.5f, Theme.INK)
+            locationTitle.maxLines = 2
+            locationTitle.ellipsize = TextUtils.TruncateAt.END
+            locationTitle.setPadding(Ui.dp(this@ThreadActivity, 8f), Ui.dp(this@ThreadActivity, 6f), Ui.dp(this@ThreadActivity, 8f), 0)
+            locationBox.addView(locationTitle)
+            locationMeta = Ui.mono(this@ThreadActivity, "", 9f, Theme.SUB)
+            locationMeta.maxLines = 1
+            locationMeta.ellipsize = TextUtils.TruncateAt.END
+            locationMeta.setPadding(Ui.dp(this@ThreadActivity, 8f), Ui.dp(this@ThreadActivity, 2f), Ui.dp(this@ThreadActivity, 8f), 0)
+            locationBox.addView(locationMeta)
+            val locActions = Ui.row(this@ThreadActivity)
+            locActions.setPadding(Ui.dp(this@ThreadActivity, 8f), Ui.dp(this@ThreadActivity, 5f), Ui.dp(this@ThreadActivity, 8f), 0)
+            val openMap = Ui.text(this@ThreadActivity, "查看地图", 10.5f, Theme.ACCENT)
+            openMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 2f))
+            locActions.addView(openMap)
+            val extMap = Ui.text(this@ThreadActivity, "外部地图", 10.5f, Theme.SUB)
+            extMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), 0, Ui.dp(this@ThreadActivity, 2f))
+            locActions.addView(extMap)
+            locationBox.addView(locActions)
+            content.addView(locationBox, LinearLayout.LayoutParams(
+                minOf((resources.displayMetrics.widthPixels * 0.72f).toInt(), Ui.dp(this@ThreadActivity, 264f)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+
             extraBox = LinearLayout(this@ThreadActivity)
             extraBox.orientation = LinearLayout.VERTICAL
             extraBox.setPadding(0, Ui.dp(this@ThreadActivity, 4f), 0, 0)
@@ -4263,6 +4465,11 @@ class ThreadActivity : Activity(), Core.Listener {
             // 双保险：只要发送者是自己，就一定画在右侧，绝不因为同步/回显字段错误跑到别人那边
             val out = m.outgoing || account.userId == m.senderId
             val bubble = Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId)
+            val hl = !highlightKey.isNullOrEmpty() &&
+                (m.msgId == highlightKey || m.localId == highlightKey)
+            row.background = if (hl) Theme.panel(
+                this@ThreadActivity, Theme.alpha(Theme.ACCENT, 0.12f), Theme.ACCENT, 8f, 1.4f, 0f
+            ) else null
             val newDay = pos == 0 || !sameDay(adapter.data[pos - 1].ts, m.ts)
             dayRow.visibility = if (newDay) View.VISIBLE else View.GONE
             day.text = if (newDay) dayLabel(m.ts) else ""
@@ -4346,6 +4553,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val file = "file" == m.kind
             val poll = "poll" == m.kind
             val card = "card" == m.kind
+            val location = "location" == m.kind
             val msgKey = keyOf(m)
             val ex = extraOf(m)
             val isSticker = ex?.optBoolean("sticker", false) == true
@@ -4362,7 +4570,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
             }
             image.tag = msgKey
-            body.visibility = if (img || poll || card || (video && showMedia) || audio || file) View.GONE else View.VISIBLE
+            body.visibility = if (img || poll || card || location || (video && showMedia) || audio || file) View.GONE else View.VISIBLE
             mediaBox.visibility = if (showMedia) View.VISIBLE else View.GONE
             image.visibility = if (showMedia) View.VISIBLE else View.GONE
             play.visibility = if (video && showMedia) View.VISIBLE else View.GONE
@@ -4370,6 +4578,10 @@ class ThreadActivity : Activity(), Core.Listener {
             fileBox.visibility = if (file) View.VISIBLE else View.GONE
             if (audio) bindInlineAudio(m, this)
             if (file) bindFileCard(m, this)
+            if (location) bindLocation(m, this) else {
+                locationBox.visibility = View.GONE
+                locationMap.tag = null
+            }
             if (isSticker || m.kind == "sticker") {
                 // 表情贴纸本身就是完整图案，再套一层彩泡会像“图片缩略图”，也会压小图案。
                 body.background = null
@@ -4426,6 +4638,33 @@ class ThreadActivity : Activity(), Core.Listener {
                             if (isSticker) fitSticker(image)
                         } else {
                             image.setImageBitmap(null)
+                        }
+                    }
+                } else if (img && ex?.optBoolean("animated", false) == true &&
+                    TextUtils.isEmpty(m.localPath) && Build.VERSION.SDK_INT >= 28
+                ) {
+                    // 别人发来的动态贴纸：ImageCache 的普通 load() 只有第一帧，
+                    // 这里取原始 WebP 解码成 AnimatedImageDrawable，收到后也继续动。
+                    val url = m.mediaUrl
+                    image.setImageDrawable(null)
+                    ImageCache.get(this@ThreadActivity).animatedDrawable(account.id, url) { d ->
+                        if (image.tag != msgKey) return@animatedDrawable
+                        if (d != null) {
+                            if (d is AnimatedImageDrawable) {
+                                d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                                d.start()
+                            }
+                            image.setImageDrawable(d)
+                            if (isSticker) fitSticker(image)
+                        } else {
+                            // 解码失败时退回首帧，至少不是空白。
+                            ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
+                                if (bmp != null && image.tag == msgKey) {
+                                    image.setImageBitmap(bmp)
+                                    fitImage(image, bmp)
+                                    if (isSticker) fitSticker(image)
+                                }
+                            }
                         }
                     }
                 } else if (img) {
@@ -4612,6 +4851,72 @@ class ThreadActivity : Activity(), Core.Listener {
         }
     }
 
+
+    private fun bindLocation(m: Msg, h: H) {
+        val ex = extraOf(m) ?: JSONObject()
+        val lat = ex.optDouble("lat", Double.NaN)
+        val lon = ex.optDouble("lon", Double.NaN)
+        if (lat.isNaN() || lon.isNaN() || lat == 0.0 && lon == 0.0) {
+            // 老客户端只发 geo: 文本时，至少把坐标和原文显示出来，不画假地图。
+            h.locationBox.visibility = View.VISIBLE
+            h.locationMap.visibility = View.GONE
+            h.locationTitle.text = m.body.ifEmpty { "位置" }
+            h.locationMeta.text = "缺少可用的经纬度"
+            return
+        }
+        h.locationBox.visibility = View.VISIBLE
+        h.locationMap.visibility = View.VISIBLE
+        val name = ex.optString("name").ifEmpty { m.body.ifEmpty { "位置" } }
+        val address = ex.optString("address").ifEmpty { name }
+        h.locationTitle.text = if (address == name) name else address
+        val live = ex.optBoolean("live", false)
+        val liveId = ex.optString("liveId")
+        val mine = m.outgoing || account.userId == m.senderId
+        val active = if (live && liveId.isNotEmpty()) {
+            core.db.liveLocations(account.id, session.peerId, false).firstOrNull {
+                it.liveId == liveId && it.userId == m.senderId
+            }
+        } else null
+        val fresh = active != null && active.active && active.expiresAt > System.currentTimeMillis()
+        h.locationMeta.text = if (live) {
+            val who = if (mine) "你" else (if (m.senderName.isEmpty()) "对方" else m.senderName)
+            when {
+                fresh -> "实时共享中 · " + who + " · " + Fmt.chatTime(active.updatedAt)
+                active != null -> "共享已结束"
+                else -> "实时位置 · 等待更新"
+            }
+        } else {
+            String.format(java.util.Locale.US, "%.5f, %.5f", lat, lon)
+        }
+        val key = "map:" + lat + "," + lon + "," + h.locationMap.width
+        h.locationMap.tag = key
+        val w = h.locationMap.layoutParams.width.coerceAtLeast(Ui.dp(this, 180f))
+        MapTiles.preview(this, lat, lon, w, Ui.dp(this, 132f), 15) { bmp ->
+            if (h.locationMap.tag == key) {
+                if (bmp != null) h.locationMap.setImageBitmap(bmp) else h.locationMap.setImageBitmap(null)
+            }
+        }
+        h.locationBox.setOnClickListener {
+            openMap(m, lat, lon, name)
+        }
+        h.locationBox.setOnLongClickListener {
+            msgMenu(m)
+            true
+        }
+    }
+
+    private fun openMap(m: Msg, lat: Double, lon: Double, name: String) {
+        val i = Intent(this, MapActivity::class.java)
+        i.putExtra("account", account.id)
+        i.putExtra("peer", session.peerId)
+        i.putExtra("name", session.name)
+        i.putExtra("kind", session.kind)
+        i.putExtra("msgId", m.msgId.ifEmpty { m.localId })
+        i.putExtra("lat", lat)
+        i.putExtra("lon", lon)
+        i.putExtra("label", name)
+        startActivity(i)
+    }
 
     private fun fitSticker(iv: ImageView) {
         val side = Ui.dp(this, 152f)
@@ -5630,6 +5935,19 @@ class ThreadActivity : Activity(), Core.Listener {
             refreshHandler.postDelayed(refreshRunnable, 100)
             refreshHandler.removeCallbacks(headerRunnable)
             refreshHandler.postDelayed(headerRunnable, 120)
+        }
+    }
+
+    override fun onPresenceChanged(accountId: String, peerId: String, userId: String, presence: String, status: String) {
+        if (accountId != account.id || peerId != session.peerId) return
+        runOnUiThread {
+            memberStatus[userId] = arrayOf(presence, status)
+            if (session.peerId == userId || session.address() == userId) {
+                session.presence = presence
+                session.status = status
+                updateHeader()
+            }
+            if (memberRowsBox != null) resetMemberBatch()
         }
     }
 

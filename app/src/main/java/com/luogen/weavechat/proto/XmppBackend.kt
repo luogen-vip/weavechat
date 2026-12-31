@@ -422,13 +422,9 @@ class XmppBackend(
             override fun presenceChanged(presence: Presence) {
                 val from = presence.from ?: return
                 val peer = from.asEntityBareJidIfPossible().toString()
-                val st = if (presence.isAvailable) {
-                    if (presence.mode == Presence.Mode.away || presence.mode == Presence.Mode.xa) "away" else "online"
-                } else {
-                    "offline"
-                }
-                core.db.setPresence(acc.id, peer, st)
-                core.refreshSessions()
+                val st = xmppState(presence)
+                val text = presence.status ?: ""
+                core.onPresence(acc.id, peer, peer, st, text)
             }
         })
         syncRoster()
@@ -516,6 +512,7 @@ class XmppBackend(
         }
         core.refreshSessions()
         core.setState(acc.id, Core.ST_ONLINE, "已连接")
+        try { applyStatus() } catch (_: Exception) {}
     }
 
     private fun syncRoster() {
@@ -578,6 +575,15 @@ class XmppBackend(
         if (geo != null) {
             msg.kind = "location"
             msg.body = geo
+            // 其他客户端的标准 geo: 文本也解析出坐标，位置卡片和地图跳转才可用。
+            val hit = Regex("geo:(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)").find(geo)
+            if (hit != null) {
+                val ex = JSONObject()
+                ex.put("location", true)
+                ex.put("lat", hit.groupValues[1].toDoubleOrNull() ?: 0.0)
+                ex.put("lon", hit.groupValues[2].toDoubleOrNull() ?: 0.0)
+                msg.extra = ex.toString()
+            }
         } else if (media != null) {
             msg.kind = mediaKind(media)
             msg.mediaUrl = media
@@ -694,6 +700,192 @@ class XmppBackend(
         }
     }
 
+    private fun xmppState(p: Presence): String {
+        if (!p.isAvailable) return "offline"
+        return when (p.mode) {
+            Presence.Mode.away, Presence.Mode.xa -> "away"
+            Presence.Mode.dnd -> "busy"
+            else -> "online"
+        }
+    }
+
+    private fun presenceMode(state: String): Presence.Mode = when (state) {
+        "away" -> Presence.Mode.away
+        "busy" -> Presence.Mode.dnd
+        "offline", "invisible" -> Presence.Mode.available
+        else -> Presence.Mode.available
+    }
+
+    /** 把「我」页保存的状态真正广播给花名册和已加入的群。 */
+    private fun applyStatus() {
+        val c = con ?: return
+        val presence = core.chatPrefs.myPresence(acc.id)
+        val text = core.chatPrefs.myStatus(acc.id)
+        val visibility = core.chatPrefs.statusVisibility(acc.id)
+        val p = Presence(
+            if (visibility == "none" || presence == "invisible") Presence.Type.unavailable
+            else Presence.Type.available
+        )
+        if (p.type == Presence.Type.available) {
+            p.mode = presenceMode(presence)
+            if (text.isNotEmpty()) p.status = text
+        }
+        try { c.sendStanza(p) } catch (_: Exception) {}
+        // MUC 的在线状态只对房间成员可见；逐个房间更新，否则群里永远显示加入时的旧状态。
+        if (p.type == Presence.Type.available) {
+            for ((room, muc) in mucs) {
+                try {
+                    if (muc.isJoined) muc.changeAvailabilityStatus(text, presenceMode(presence))
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    override fun setStatus(presence: String, text: String, visibility: String, cb: ChatBackend.Callback<String>) {
+        core.chatPrefs.setMyStatus(acc.id, presence, text, visibility)
+        io.execute {
+            try {
+                val conn = con
+                if (conn == null || !conn.isConnected) throw IOException("当前离线，状态已保存，连上后会广播")
+                applyStatus()
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun fetchPresence(userId: String, peerId: String, cb: ChatBackend.Callback<Array<String>>) {
+        val cached = core.db.memberPresence(acc.id, peerId, userId)
+        try {
+            val roster = Roster.getInstanceFor(con)
+            val jid = JidCreate.entityBareFrom(userId)
+            if (roster.getEntry(jid) != null) {
+                val p = roster.getPresence(jid)
+                cb.onOk(arrayOf(xmppState(p), p.status ?: ""))
+                return
+            }
+        } catch (_: Exception) {
+        }
+        // 群里看到过的状态可以直接复用；没共享过就明确返回“没有公开状态”。
+        if (cached != null) cb.onOk(cached) else cb.onErr("对方没有公开状态")
+    }
+
+    private fun sendLocationMessage(s: Session, local: Msg): Boolean {
+        val ex = try { JSONObject(local.extra) } catch (_: Exception) { JSONObject() }
+        val lat = ex.optDouble("lat", Double.NaN)
+        val lon = ex.optDouble("lon", Double.NaN)
+        if (lat.isNaN() || lon.isNaN()) return false
+        val m = Message()
+        m.type = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+        m.body = (if (local.body.isEmpty()) "位置" else local.body) + "\ngeo:$lat,$lon"
+        m.stanzaId = local.localId
+        val geo = StandardExtensionElement.builder("geoloc", "http://jabber.org/protocol/geoloc")
+            .addElement(StandardExtensionElement.builder("lat", "http://jabber.org/protocol/geoloc").setText(lat.toString()).build())
+            .addElement(StandardExtensionElement.builder("lon", "http://jabber.org/protocol/geoloc").setText(lon.toString()).build())
+            .build()
+        m.addExtension(geo)
+        val payload = JSONObject()
+        payload.put("t", "location")
+        payload.put("lat", lat)
+        payload.put("lon", lon)
+        payload.put("name", ex.optString("name"))
+        payload.put("address", ex.optString("address"))
+        payload.put("accuracy", ex.optDouble("accuracy", 0.0))
+        if (ex.optBoolean("live", false)) {
+            payload.put("live", true)
+            payload.put("liveId", ex.optString("liveId"))
+            payload.put("expiresAt", ex.optLong("expiresAt", 0L))
+        }
+        m.addExtension(StandardExtensionElement.builder("weavechat", NS_WEAVE).setText(payload.toString()).build())
+        if (s.isGroup()) joinMuc(s.peerId, false).sendMessage(m)
+        else chatFor(s.peerId).sendMessage(m)
+        return true
+    }
+
+    override fun sendLocation(s: Session, local: Msg) {
+        io.execute {
+            try {
+                if (!sendLocationMessage(s, local)) {
+                    // 坐标坏了就退回普通文本，至少不把消息吞掉。
+                    sendText(s, local.body, local)
+                } else {
+                    core.db.updateState(acc.id, local.localId, local.localId, "ok")
+                    core.dispatchMessages(acc.id, s.peerId)
+                }
+            } catch (e: Exception) {
+                core.db.markFailed(acc.id, local.localId)
+                core.dispatchMessages(acc.id, s.peerId)
+                core.toast("位置发送失败：" + shortMsg(e))
+            }
+        }
+    }
+
+    override fun sendLiveLocation(
+        s: Session, liveId: String, lat: Double, lon: Double, accuracy: Double,
+        active: Boolean, expiresAt: Long, cb: ChatBackend.Callback<String>
+    ) {
+        io.execute {
+            try {
+                val m = Message()
+                m.type = if (s.isGroup()) Message.Type.groupchat else Message.Type.chat
+                m.stanzaId = "live" + System.currentTimeMillis()
+                val o = JSONObject()
+                o.put("t", if (active) "live" else "livestop")
+                o.put("liveId", liveId)
+                o.put("lat", lat)
+                o.put("lon", lon)
+                o.put("accuracy", accuracy)
+                o.put("expiresAt", expiresAt)
+                m.addExtension(StandardExtensionElement.builder("weavechat", NS_WEAVE).setText(o.toString()).build())
+                if (s.isGroup()) joinMuc(s.peerId, false).sendMessage(m)
+                else chatFor(s.peerId).sendMessage(m)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    /**
+     * 把本地消息的结构化类型带给对方。没有这些元数据，别的客户端只能看到
+     * 一个 OOB 文件链接，于是动态贴纸变静态图、语音变普通文件、名片变一段文字。
+     */
+    private fun attachKindMeta(m: Message, local: Msg, url: String) {
+        val ex = try { JSONObject(local.extra ?: "") } catch (_: Exception) { JSONObject() }
+        val t = when (local.kind) {
+            "image" -> if (ex.optBoolean("sticker", false)) "sticker" else ""
+            "audio" -> "audio"
+            "file" -> "file"
+            "card" -> "card"
+            else -> ""
+        }
+        if (t.isEmpty()) return
+        val o = JSONObject()
+        o.put("t", t)
+        o.put("url", url)
+        o.put("name", local.body.ifEmpty { ex.optString("name") })
+        o.put("size", local.mediaSize)
+        when (t) {
+            "sticker" -> {
+                o.put("sticker", true)
+                o.put("animated", ex.optBoolean("animated", false))
+                o.put("mime", ex.optString("mime"))
+                o.put("asset", ex.optString("asset"))
+            }
+            "audio" -> o.put("duration", ex.optLong("duration", 0L))
+            "file" -> o.put("mime", ex.optString("mime"))
+            "card" -> {
+                o.put("card", true)
+                o.put("cardType", ex.optString("cardType", "user"))
+                o.put("cardId", ex.optString("cardId"))
+                o.put("cardName", ex.optString("cardName"))
+                o.put("cardAvatar", ex.optString("cardAvatar"))
+            }
+        }
+        m.addExtension(StandardExtensionElement.builder("weavechat", NS_WEAVE).setText(o.toString()).build())
+    }
+
     override fun sendImage(s: Session, file: File, local: Msg) {
         io.execute {
             try {
@@ -710,6 +902,7 @@ class XmppBackend(
                     .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
                     .build()
                 m.addExtension(oob)
+                attachKindMeta(m, local, url.toString())
                 if (s.isGroup()) {
                     joinMuc(s.peerId, false).sendMessage(m)
                 } else {
@@ -742,6 +935,7 @@ class XmppBackend(
                     .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
                     .build()
                 m.addExtension(oob)
+                attachKindMeta(m, local, url.toString())
                 if (s.isGroup()) joinMuc(s.peerId, false).sendMessage(m)
                 else chatFor(s.peerId).sendMessage(m)
                 core.db.updateState(acc.id, local.localId, local.localId, "ok")
@@ -770,6 +964,7 @@ class XmppBackend(
                     .addElement(StandardExtensionElement.builder("url", NS_OOB).setText(url.toString()).build())
                     .build()
                 m.addExtension(oob)
+                attachKindMeta(m, local, url.toString())
                 if (s.isGroup()) joinMuc(s.peerId, false).sendMessage(m)
                 else chatFor(s.peerId).sendMessage(m)
                 core.db.updateState(acc.id, local.localId, local.localId, "ok")
@@ -1102,6 +1297,18 @@ class XmppBackend(
         val jid = JidCreate.entityBareFrom(room)
         val muc = MultiUserChatManager.getInstanceFor(con).getMultiUserChat(jid)
         if (mucBound[muc] == null) {
+        muc.addParticipantListener { p ->
+            try {
+                val from = p.from ?: return@addParticipantListener
+                val nick = from.resourceOrEmpty.toString()
+                var real = from.asEntityBareJidIfPossible()?.toString().orEmpty()
+                val occ = muc.getOccupant(from.asEntityFullJidIfPossible())
+                if (occ?.jid != null) real = occ.jid.toString()
+                if (real.isEmpty()) real = from.toString()
+                core.onPresence(acc.id, room, real, xmppState(p), p.status ?: "")
+            } catch (_: Exception) {
+            }
+        }
         muc.addMessageListener { m ->
             val nick0 = if (m.from == null) "" else m.from.getResourceOrEmpty().toString()
             val full0 = if (m.from == null) room else m.from.toString()
@@ -1182,6 +1389,79 @@ class XmppBackend(
         if (t.isEmpty()) return true
         val target = o.optString("target")
         when (t) {
+            "location" -> {
+                val sid = stanzaId(m)
+                if (core.db.exists(acc.id, sid)) return true
+                val msg = Msg()
+                msg.accountId = acc.id
+                msg.peerId = peer
+                msg.msgId = sid
+                msg.senderId = sender
+                msg.senderName = if (nick.isNotEmpty()) nick else displayFor(sender)
+                msg.ts = System.currentTimeMillis()
+                msg.outgoing = false
+                msg.state = "ok"
+                msg.kind = "location"
+                msg.body = o.optString("address", o.optString("name", "位置"))
+                val ex = JSONObject()
+                ex.put("location", true)
+                ex.put("lat", o.optDouble("lat", 0.0))
+                ex.put("lon", o.optDouble("lon", 0.0))
+                ex.put("accuracy", o.optDouble("accuracy", 0.0))
+                ex.put("name", o.optString("name"))
+                ex.put("address", o.optString("address"))
+                if (o.optBoolean("live", false)) {
+                    ex.put("live", true)
+                    ex.put("liveId", o.optString("liveId"))
+                    ex.put("expiresAt", o.optLong("expiresAt", 0L))
+                }
+                msg.extra = ex.toString()
+                core.onIncoming(acc.id, peer, msg, if (group) peer else displayFor(peer),
+                    if (group) "group" else "dm", !core.isOpen(acc.id, peer))
+            }
+            "live", "livestop" -> {
+                val liveId = o.optString("liveId")
+                if (liveId.isNotEmpty()) {
+                    core.onLiveLocation(
+                        acc.id, peer, liveId, sender,
+                        if (nick.isNotEmpty()) nick else displayFor(sender),
+                        o.optDouble("lat", 0.0), o.optDouble("lon", 0.0),
+                        o.optDouble("accuracy", 0.0), t == "live", o.optLong("expiresAt", 0L)
+                    )
+                }
+            }
+            "sticker", "audio", "file" -> {
+                val sid = stanzaId(m)
+                if (core.db.exists(acc.id, sid)) return true
+                val msg = Msg()
+                msg.accountId = acc.id
+                msg.peerId = peer
+                msg.msgId = sid
+                msg.senderId = sender
+                msg.senderName = if (nick.isNotEmpty()) nick else displayFor(sender)
+                msg.ts = System.currentTimeMillis()
+                msg.outgoing = false
+                msg.state = "ok"
+                msg.mediaUrl = o.optString("url")
+                msg.mediaSize = o.optLong("size", 0L)
+                val ex = JSONObject()
+                if (t == "sticker") {
+                    msg.kind = "image"
+                    msg.body = o.optString("name")
+                    ex.put("sticker", true)
+                    ex.put("animated", o.optBoolean("animated", false))
+                    ex.put("mime", o.optString("mime", "image/webp"))
+                    ex.put("asset", o.optString("asset"))
+                } else {
+                    msg.kind = t
+                    msg.body = o.optString("name")
+                    if (t == "audio") ex.put("duration", o.optLong("duration", 0L))
+                    ex.put("mime", o.optString("mime"))
+                }
+                msg.extra = ex.toString()
+                core.onIncoming(acc.id, peer, msg, if (group) peer else displayFor(peer),
+                    if (group) "group" else "dm", !core.isOpen(acc.id, peer))
+            }
             "poll" -> {
                 val sid = stanzaId(m)
                 if (core.db.exists(acc.id, sid)) return true

@@ -6,6 +6,8 @@ class UserInfo {
     @JvmField var name: String = ""
     @JvmField var avatar: String = ""
     @JvmField var presence: String = ""
+    /** 对方公开的自定义状态。 */
+    @JvmField var status: String = ""
     @JvmField var friend: Boolean = false
 
     /** 群成员权限：创建者 / 管理员 / 普通成员 */
