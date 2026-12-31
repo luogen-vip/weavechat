@@ -1393,6 +1393,248 @@ object EmojiCatalog {
 🪯|坎达|khanda
 🛜|无线|wireless
 """
+    ) + pack(
+        FACE, """
+🥹|感动|touched
+🫠|融化|melting
+🫥|隐身|dotted
+🫡|敬礼|salute
+🫢|惊讶捂嘴|gasp
+🫣|偷看|peek
+🫤|斜嘴|meh
+🥸|伪装|disguise
+🤭|偷笑|giggle
+🤫|嘘|quiet
+🤥|说谎|liar
+🤨|挑眉|skeptic
+🧐|单片眼镜|monocle
+🤓|书呆子|nerd
+😶‍🌫️|茫然|fog
+😮‍💨|叹气|sigh
+😵‍💫|晕头转向|dizzy
+🥴|醉|woozy
+🤪|疯狂|zany
+😜|眨眼吐舌|wink tongue
+😝|眯眼吐舌|squint tongue
+🤤|流口水|drool
+😪|困|sleepy
+🥱|打哈欠|yawn
+🤧|打喷嚏|sneeze
+🥵|热|hot
+🥶|冷|cold
+😱|惊恐|scream
+😨|害怕|fear
+😰|冷汗|anxious
+😥|失望|disappointed
+😓|汗|sweat
+🤩|星星眼|starstruck
+🥳|派对脸|party
+🫨|震动|shaking
+"""
+    ) + pack(
+        GESTURE, """
+🫰|比心|finger heart
+🫱|右手|right hand
+🫲|左手|left hand
+🫳|手掌向下|palm down
+🫴|手掌向上|palm up
+🫵|指你|point you
+🫶|双手比心|heart hands
+🤌|捏|pinched
+🤏|一点点|small
+🫸|推|push
+🫷|挡|stop
+🫂|拥抱|hug
+🙌|举手|raise hands
+👐|张开手|open hands
+🤲|掌心向上|palms up
+"""
+    ) + pack(
+        SYMBOL, """
+🫧|泡泡|bubbles
+🩷|粉心|pink heart
+🩵|浅蓝心|light blue heart
+🩶|灰心|grey heart
+🩶|灰心|grey heart
+❤️‍🔥|燃烧的心|heart on fire
+❤️‍🩹|修复的心|mending heart
+💖|闪亮爱心|sparkling heart
+💗|成长爱心|growing heart
+💓|心跳|beating heart
+💞|旋转爱心|revolving hearts
+💕|两颗心|two hearts
+💔|心碎|broken heart
+❣️|心叹号|heart exclamation
+💟|心形装饰|heart decoration
+♥️|红桃|heart suit
+♦️|方块|diamond suit
+♠️|黑桃|spade suit
+♣️|梅花|club suit
+"""
+    ) + pack(
+        ANIMAL, """
+🪼|水母|jellyfish
+🪻|风信子|hyacinth
+🪾|枯树|leafless tree
+🫎|驼鹿|moose
+🫏|驴|donkey
+🪿|鹅|goose
+🪤|老鼠夹|mousetrap
+🪳|蟑螂|cockroach
+🪰|苍蝇|fly
+🪱|蚯蚓|worm
+🦠|微生物|microbe
+🐦‍⬛|黑鸟|black bird
+🦭|海豹|seal
+🦫|河狸|beaver
+🦤|渡渡鸟|dodo
+🪶|羽毛|feather
+"""
+    ) + pack(
+        FOOD, """
+🫐|蓝莓|blueberries
+🫒|橄榄|olive
+🫑|甜椒|bell pepper
+🫓|饼|flatbread
+🫔|塔马利|tamale
+🫕|奶酪锅|fondue
+🫖|茶壶|teapot
+🧋|奶茶|bubble tea
+🧃|果汁盒|juice box
+🧉|马黛茶|mate
+🧊|冰块|ice
+🫘|豆子|beans
+🫛|豌豆荚|pea pod
+🫚|姜|ginger
+🥮|月饼|mooncake
+🍡|团子|dango
+🍧|刨冰|shaved ice
+🥠|幸运饼干|fortune cookie
+🥡|外卖盒|takeout box
+"""
+    ) + pack(
+        ACTIVITY, """
+🪅|皮纳塔|piñata
+🪩|镜面球|mirror ball
+🪆|套娃|nesting dolls
+🎊|彩球|confetti ball
+🎐|风铃|wind chime
+🎏|鲤鱼旗|carp streamer
+🎑|月见|moon viewing
+🎎|人偶|dolls
+🎋|七夕竹|tanabata tree
+🎍|门松|pine decoration
+"""
+    ) + pack(
+        OBJECT, """
+🪞|镜子|mirror
+🪟|窗户|window
+🪣|桶|bucket
+🪥|牙刷|toothbrush
+🪦|墓碑|headstone
+🪨|石头|rock
+🪪|证件|id card
+🪫|低电量|low battery
+🪬|护身符|hamsa
+🪭|折扇|folding fan
+🪮|梳子|hair pick
+🛜|无线|wireless
+"""
+    ) + pack(
+        NATURE, """
+🪴|盆栽|potted plant
+🪵|木头|wood
+🪸|珊瑚|coral
+🪹|空巢|empty nest
+🪺|鸟巢|nest with eggs
+🍀|四叶草|four leaf clover
+🍃|叶子|leaf
+🌿|香草|herb
+🌱|幼苗|seedling
+🌾|稻穗|rice
+🌺|木槿|hibiscus
+🌻|向日葵|sunflower
+🌼|花|blossom
+🌷|郁金香|tulip
+"""
+    ) + pack(
+        TRAVEL, """
+🛝|滑梯|playground slide
+🛞|车轮|wheel
+🛟|救生圈|ring buoy
+🛠️|工具|tools
+🛢️|油桶|oil drum
+🛣️|高速路|motorway
+🛤️|铁路|railway
+🛥️|摩托艇|motor boat
+🛳️|客轮|passenger ship
+🚤|快艇|speedboat
+🛶|独木舟|canoe
+🚁|直升机|helicopter
+🛸|飞碟|flying saucer
+🚡|缆车|aerial tramway
+🚠|索道|mountain cableway
+"""
+    ) + pack(
+        WEATHER, """
+🌤️|晴间多云|mostly sunny
+🌥️|多云|cloudy
+🌦️|阵雨|sun shower
+🌧️|下雨|rain
+🌨️|下雪|snow
+🌩️|雷暴|thunder
+🌪️|龙卷风|tornado
+🌫️|雾|fog
+🌬️|风|wind
+⛅|晴转云|partly cloudy
+🌚|新月脸|new moon face
+🌝|满月脸|full moon face
+🌞|太阳脸|sun face
+"""
+    ) + pack(
+        FESTIVAL, """
+🎆|烟花|fireworks
+🎇|火花|sparkler
+🧨|鞭炮|firecracker
+🎃|南瓜灯|jack o lantern
+🎄|圣诞树|christmas tree
+🧧|红包|red envelope
+🎊|彩球|confetti
+🎉|庆祝|party popper
+🪅|皮纳塔|piñata
+🪩|镜面球|disco ball
+"""
+    ) + pack(
+        MUSIC, """
+🎙️|麦克风|studio mic
+🎚️|推子|level slider
+🎛️|旋钮|control knobs
+🎼|乐谱|score
+🎷|萨克斯|saxophone
+🎺|小号|trumpet
+🪕|班卓琴|banjo
+🥁|鼓|drum
+📯|号角|postal horn
+🔔|铃|bell
+"""
+    ) + pack(
+        SPORTS, """
+🏅|奖牌|medal
+🏏|板球|cricket
+🏐|排球|volleyball
+🏑|曲棍球|field hockey
+🏒|冰球|ice hockey
+🏓|乒乓球|ping pong
+🏸|羽毛球|badminton
+🥊|拳击|boxing
+🥋|道服|martial arts
+🥅|球门|goal net
+⛳|高尔夫|golf
+⛸️|滑冰|ice skate
+🛷|雪橇|sled
+🥌|冰壶|curling
+🎿|滑雪|ski
+"""
     )
 
     fun tab(t: Int): List<EmojiEntry> = all.filter { it.tab == t }

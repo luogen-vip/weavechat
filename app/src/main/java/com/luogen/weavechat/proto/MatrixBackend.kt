@@ -2441,6 +2441,27 @@ class MatrixBackend(
         }
     }
 
+    /**
+     * Matrix 没有“群昵称”这个独立字段；房间内显示名就是本账号在这个房间的
+     * m.room.member 状态事件里的 displayname，和账号全局资料分开。
+     */
+    override fun setRoomNickname(roomId: String, nickname: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val path = "/_matrix/client/v3/rooms/" + enc(roomId) +
+                    "/state/m.room.member/" + enc(acc.userId)
+                // 先取当前成员事件再改：只 PUT displayname 会把头像、成员状态等字段覆盖掉。
+                val b = try { raw("GET", path, null) } catch (_: Exception) { JSONObject() }
+                if (b.optString("membership").isEmpty()) b.put("membership", "join")
+                b.put("displayname", nickname.trim())
+                raw("PUT", path, b)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
     override fun clearAvatar(cb: ChatBackend.Callback<String>) {
         io.execute {
             try {

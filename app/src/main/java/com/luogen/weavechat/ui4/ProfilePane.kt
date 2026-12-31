@@ -19,8 +19,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.VCardInfo
 import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
+import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.util.ImageCache
 import com.luogen.weavechat.util.Perf
 import java.io.File
@@ -774,6 +776,12 @@ class ProfilePane(
         box.addView(nick.box)
         val s = Sheet.of(act).title("编辑资料").custom(box)
         editSheet = s
+        if (account.isXmpp()) {
+            s.item(Glyph.INFO, "完整名片（简介 / 电话 / 地址…）", Theme.INK) {
+                s.dismiss()
+                editVCard()
+            }
+        }
         s.item(Glyph.CHECK, "保存昵称", Theme.ACCENT) {
             val n = nick.value()
             if (n.isEmpty()) {
@@ -796,6 +804,107 @@ class ProfilePane(
             })
         }
         s.cancelRow().show()
+    }
+
+    /** XMPP vCard（XEP-0054）完整编辑：简介、电话、组织、地址等都能写回服务器。 */
+    private fun editVCard() {
+        val act = context as Activity
+        val b = core.ensureBackend(account)
+        if (b !is XmppBackend) return
+        Thread({
+            try {
+                val v = b.loadVCard()
+                act.runOnUiThread { showVCardEditor(v) }
+            } catch (e: Exception) {
+                act.runOnUiThread { Ui.notice(act, "读取 XMPP 名片失败：" + (e.message ?: "网络错误")) }
+            }
+        }, "vcard-load").start()
+    }
+
+    private fun showVCardEditor(v: VCardInfo) {
+        val act = context as Activity
+        val box = Ui.col(context)
+        box.setPadding(Ui.dp(context, 20f), 0, Ui.dp(context, 20f), Ui.dp(context, 4f))
+        val fields = ArrayList<Pair<String, Ui.Field>>()
+        fun add(key: String, label: String, hint: String, value: String) {
+            val f = Ui.field(context, label, hint)
+            f.setText(value)
+            box.addView(f.box)
+            fields.add(key to f)
+        }
+        add("nickname", "昵称", "在这个账号上显示的名字", v.nickname)
+        add("fullName", "全名", "例如：罗根", v.fullName)
+        add("firstName", "名", "First name", v.firstName)
+        add("lastName", "姓", "Last name", v.lastName)
+        add("middleName", "中间名", "Middle name", v.middleName)
+        add("organization", "公司 / 组织", "例如：织语工作室", v.organization)
+        add("organizationUnit", "部门", "例如：开发", v.organizationUnit)
+        add("title", "职位", "例如：开发者", v.title)
+        add("role", "角色", "例如：维护者", v.role)
+        add("email", "邮箱", "name@example.com", v.email)
+        add("phone", "电话", "可选", v.phone)
+        add("url", "网站", "https://…", v.url)
+        add("birthday", "生日", "例如：2010-06-05", v.birthday)
+        add("description", "个人简介", "写一段介绍自己的话", v.description)
+        add("note", "签名 / 备注", "短签名", v.note)
+        add("country", "国家", "CTRY", v.country)
+        add("region", "省 / 州", "REGION", v.region)
+        add("locality", "城市", "LOCALITY", v.locality)
+        add("pcode", "邮政编码", "PCODE", v.pcode)
+        add("street", "街道地址", "STREET", v.street)
+        val sh = Sheet.of(act).title("XMPP 名片").custom(box)
+        sh.note("这些字段来自 XEP-0054 vcard-temp；保存后会写到服务器，别的 XMPP 客户端也能看到。留空表示不填。")
+        sh.item(Glyph.CHECK, "保存完整名片", Theme.ACCENT) {
+            val nv = VCardInfo()
+            nv.jid = v.jid
+            for ((k, f) in fields) {
+                val x = f.value().trim()
+                when (k) {
+                    "nickname" -> nv.nickname = x
+                    "fullName" -> nv.fullName = x
+                    "firstName" -> nv.firstName = x
+                    "lastName" -> nv.lastName = x
+                    "middleName" -> nv.middleName = x
+                    "organization" -> nv.organization = x
+                    "organizationUnit" -> nv.organizationUnit = x
+                    "title" -> nv.title = x
+                    "role" -> nv.role = x
+                    "email" -> nv.email = x
+                    "phone" -> nv.phone = x
+                    "url" -> nv.url = x
+                    "birthday" -> nv.birthday = x
+                    "description" -> nv.description = x
+                    "note" -> nv.note = x
+                    "country" -> nv.country = x
+                    "region" -> nv.region = x
+                    "locality" -> nv.locality = x
+                    "pcode" -> nv.pcode = x
+                    "street" -> nv.street = x
+                }
+            }
+            if (nv.nickname.isEmpty()) {
+                Ui.notice(act, "昵称不能空着")
+                return@item
+            }
+            val xb = core.ensureBackend(account)
+            if (xb !is XmppBackend) return@item
+            xb.saveVCard(nv, null, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    act.runOnUiThread {
+                        account.displayName = nv.nickname
+                        core.accounts.save(account)
+                        sh.dismiss()
+                        Ui.notice(act, "XMPP 名片已保存")
+                        host.recreateAll()
+                    }
+                }
+
+                override fun onErr(message: String) {
+                    act.runOnUiThread { Ui.notice(act, "名片保存失败：" + message) }
+                }
+            })
+        }
+        sh.cancelRow().show()
     }
 
     /** Inbox 把选好的图交回来，这里先本地预览，再上传头像 */

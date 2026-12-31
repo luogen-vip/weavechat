@@ -10,6 +10,7 @@ import com.luogen.weavechat.core.Msg
 import com.luogen.weavechat.core.RoomInfo
 import com.luogen.weavechat.core.Session
 import com.luogen.weavechat.core.UserInfo
+import com.luogen.weavechat.core.VCardInfo
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -2006,7 +2007,13 @@ class XmppBackend(
                             off += n
                         }
                     }
-                    vc.setAvatar(bytes, "image/jpeg")
+                    val mime = when (avatar.extension.lowercase()) {
+                        "png" -> "image/png"
+                        "webp" -> "image/webp"
+                        "gif" -> "image/gif"
+                        else -> "image/jpeg"
+                    }
+                    vc.setAvatar(bytes, mime)
                 }
                 vm.saveVCard(vc)
                 if (displayName.isNotEmpty()) acc.displayName = displayName
@@ -2015,6 +2022,120 @@ class XmppBackend(
                     com.luogen.weavechat.util.ImageCache.get(app).invalidate(acc.avatarUrl)
                 }
                 core.accounts.save(acc)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    /** 读取完整 XMPP vCard；传 jid 读别人，不传读自己。 */
+    fun loadVCard(jid: String? = null): VCardInfo {
+        val vc = if (jid.isNullOrBlank()) {
+            VCardManager.getInstanceFor(con).loadVCard()
+        } else {
+            VCardManager.getInstanceFor(con).loadVCard(JidCreate.entityBareFrom(jid))
+        }
+        val v = VCardInfo()
+        v.jid = jid ?: acc.userId
+        v.nickname = vc.nickName.orEmpty()
+        v.fullName = vc.getField("FN").orEmpty()
+        v.firstName = vc.firstName.orEmpty()
+        v.lastName = vc.lastName.orEmpty()
+        v.middleName = vc.middleName.orEmpty()
+        v.organization = vc.organization.orEmpty()
+        v.organizationUnit = vc.organizationUnit.orEmpty()
+        v.title = vc.getField("TITLE").orEmpty()
+        v.role = vc.getField("ROLE").orEmpty()
+        v.email = vc.emailHome.orEmpty()
+        v.phone = vc.getPhoneHome("VOICE").orEmpty()
+        v.url = vc.getField("URL").orEmpty()
+        v.birthday = vc.getField("BDAY").orEmpty()
+        v.note = vc.getField("NOTE").orEmpty()
+        v.description = vc.getField("DESC").orEmpty()
+        v.street = vc.getAddressFieldHome("STREET").orEmpty()
+        v.locality = vc.getAddressFieldHome("LOCALITY").orEmpty()
+        v.region = vc.getAddressFieldHome("REGION").orEmpty()
+        v.pcode = vc.getAddressFieldHome("PCODE").orEmpty()
+        v.country = vc.getAddressFieldHome("CTRY").orEmpty()
+        return v
+    }
+
+    /** 保存完整 vCard；头像传 null 时保持原头像不变。 */
+    fun saveVCard(info: VCardInfo, avatar: File?, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val vm = VCardManager.getInstanceFor(con)
+                val vc = vm.loadVCard()
+                var fn = info.fullName.trim()
+                if (fn.isEmpty()) {
+                    fn = listOf(info.firstName, info.middleName, info.lastName)
+                        .filter { it.isNotBlank() }.joinToString(" ").trim()
+                }
+                if (fn.isEmpty()) fn = info.nickname.trim().ifEmpty { acc.displayName }
+                var nick = info.nickname.trim()
+                if (nick.isEmpty()) nick = fn
+                vc.nickName = nick
+                vc.setField("FN", fn)
+                vc.firstName = info.firstName
+                vc.lastName = info.lastName
+                vc.middleName = info.middleName
+                vc.organization = info.organization
+                vc.organizationUnit = info.organizationUnit
+                vc.setField("TITLE", info.title)
+                vc.setField("ROLE", info.role)
+                vc.emailHome = info.email
+                vc.setPhoneHome("VOICE", info.phone)
+                vc.setField("URL", info.url)
+                vc.setField("BDAY", info.birthday)
+                vc.setField("NOTE", info.note)
+                vc.setField("DESC", info.description)
+                vc.setAddressFieldHome("STREET", info.street)
+                vc.setAddressFieldHome("LOCALITY", info.locality)
+                vc.setAddressFieldHome("REGION", info.region)
+                vc.setAddressFieldHome("PCODE", info.pcode)
+                vc.setAddressFieldHome("CTRY", info.country)
+                if (avatar != null && avatar.exists()) {
+                    val bytes = ByteArray(avatar.length().toInt())
+                    FileInputStream(avatar).use { input ->
+                        var off = 0
+                        while (off < bytes.size) {
+                            val n = input.read(bytes, off, bytes.size - off)
+                            if (n < 0) break
+                            off += n
+                        }
+                    }
+                    val mime = when (avatar.extension.lowercase()) {
+                        "png" -> "image/png"
+                        "webp" -> "image/webp"
+                        "gif" -> "image/gif"
+                        else -> "image/jpeg"
+                    }
+                    vc.setAvatar(bytes, mime)
+                }
+                vm.saveVCard(vc)
+                if (nick.isNotEmpty()) acc.displayName = nick
+                if (avatar != null) {
+                    acc.avatarUrl = "vcard:" + acc.userId
+                    com.luogen.weavechat.util.ImageCache.get(app).invalidate(acc.avatarUrl)
+                }
+                core.accounts.save(acc)
+                cb.onOk("")
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }
+    }
+
+    override fun setRoomNickname(roomId: String, nickname: String, cb: ChatBackend.Callback<String>) {
+        io.execute {
+            try {
+                val muc = mucs[roomId] ?: throw IllegalStateException("还没有加入这个群")
+                val nn = nickname.trim()
+                if (nn.isEmpty()) throw IllegalArgumentException("昵称不能为空")
+                muc.changeNickname(Resourcepart.from(nn))
+                // 改完必须同步本机记录的“我在这个群的昵称”，否则自己后面的群消息会被当成别人。
+                mucNicks[roomId] = nn
                 cb.onOk("")
             } catch (e: Exception) {
                 cb.onErr(shortMsg(e))

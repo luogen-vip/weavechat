@@ -53,6 +53,7 @@ import com.luogen.weavechat.core.UserInfo
 import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
+import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.util.BubbleImage
 import com.luogen.weavechat.util.Err
 import com.luogen.weavechat.util.Fmt
@@ -2418,6 +2419,37 @@ class ThreadActivity : Activity(), Core.Listener {
         s.cancelRow().show()
     }
 
+    /** 只改这个房间/群里的显示名，不影响账号总昵称。 */
+    private fun editRoomNickname() {
+        val f = Ui.field(this, "本群昵称", "只在这个群/房间里显示")
+        f.setText(account.displayName)
+        val sh = Sheet.of(this).title("本群昵称").custom(f.box)
+        sh.note(
+            if (account.isMatrix())
+                "Matrix 会写这个房间的 m.room.member displayname；你的账号资料不会被改。"
+            else
+                "XMPP 会通过 MUC 改你的房间内昵称（muc#roomnick）；账号 vCard 不会被改。"
+        )
+        sh.item(Glyph.CHECK, "保存", Theme.ACCENT) {
+            val n = f.value().trim()
+            if (n.isEmpty()) {
+                Ui.notice(this, "昵称不能空着")
+                return@item
+            }
+            sh.dismiss()
+            backend.setRoomNickname(session.peerId, n, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, "本群昵称已更新"); reload(false) }
+                }
+
+                override fun onErr(message: String) {
+                    runOnUiThread { Ui.notice(this@ThreadActivity, "修改失败：" + Err.friendly(message)) }
+                }
+            })
+        }
+        sh.cancelRow().show()
+    }
+
     /** Matrix 的加密是房间级，不能单方面“关掉”；XMPP 才能按会话选自动/必须/明文。 */
     private fun refreshEncryptionBanner() {
         if (::session.isInitialized) updateHeader()
@@ -2516,6 +2548,21 @@ class ThreadActivity : Activity(), Core.Listener {
         note.setLineSpacing(Ui.dp(this, 3f).toFloat(), 1f)
         note.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 10f))
         s.custom(note)
+        if (account.isXmpp() && !session.isGroup()) {
+            val xb = backend as? XmppBackend
+            if (xb != null) {
+                Thread({
+                    try {
+                        val vc = xb.loadVCard(session.peerId)
+                        runOnUiThread {
+                            val extra = vc.lines()
+                            if (extra.isNotEmpty()) note.text = note.text.toString() + "\n\n" + extra
+                        }
+                    } catch (_: Exception) {
+                    }
+                }, "vcard-peer").start()
+            }
+        }
         if (session.isGroup()) {
             backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
                 override fun onOk(value: List<UserInfo>) {
@@ -3526,6 +3573,25 @@ class ThreadActivity : Activity(), Core.Listener {
         id.setPadding(0, Ui.dp(this, 4f), 0, 0)
         info.addView(id)
         s.custom(head)
+
+        if (account.isXmpp() && !u.id.contains("/")) {
+            val vnote = Ui.text(this, "正在读取 XMPP 名片…", 11.5f, Theme.SUB)
+            vnote.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 10f))
+            s.custom(vnote)
+            val xb = backend as? XmppBackend
+            if (xb != null) {
+                Thread({
+                    try {
+                        val vc = xb.loadVCard(u.id)
+                        runOnUiThread {
+                            vnote.text = if (vc.lines().isEmpty()) "这个账号没有公开更多名片信息" else vc.lines()
+                        }
+                    } catch (_: Exception) {
+                        runOnUiThread { vnote.text = "读取名片失败，可能对方服务器不支持 vCard" }
+                    }
+                }, "vcard-member").start()
+            }
+        }
 
         if (account.userId != u.id) {
             s.item(Glyph.SEND, "私聊 " + (if (TextUtils.isEmpty(u.name)) u.id else u.name), Theme.INK) {
@@ -5888,8 +5954,8 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         val reactions = ex?.optJSONObject("reactions")
         if (reactions != null && reactions.length() > 0) {
-            val row = Ui.row(this)
-            row.gravity = if (out) Gravity.END else Gravity.START
+            val row = FlowRow(this)
+            row.alignEnd = out
             row.setPadding(0, Ui.dp(this, 2f), 0, 0)
             val keys = reactions.keys()
             while (keys.hasNext()) {
