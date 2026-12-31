@@ -717,6 +717,26 @@ class DiscoverPane(
         return true
     }
 
+    /** 把搜索结果/房间发成名片消息给最近会话，不用先加好友。 */
+    private fun shareCard(id: String, name: String, room: Boolean) {
+        val act = context as? android.app.Activity ?: return
+        val targets = core.db.sessions(account.id).filter { !it.isGroup() }.take(8)
+        if (targets.isEmpty()) {
+            Ui.notice(act, "还没有可以发名片的私聊会话")
+            return
+        }
+        val sh = Sheet.of(act).title(if (room) "分享群名片" else "分享个人名片")
+        sh.note(name + "\n" + id)
+        for (t in targets) {
+            sh.item(Glyph.CHAT, (if (t.name.isEmpty()) t.peerId else t.name), Theme.INK) {
+                sh.dismiss()
+                core.sendCard(account, t, if (room) "room" else "user", id, name, "")
+                Ui.notice(act, "名片已发给 " + (if (t.name.isEmpty()) t.peerId else t.name))
+            }
+        }
+        sh.cancelRow().show()
+    }
+
     /** 点头像先看资料，而不是直接开聊。 */
     private fun profileSheet(id: String, name: String, room: Boolean) {
         val act = context as? android.app.Activity ?: return
@@ -733,6 +753,10 @@ class DiscoverPane(
                 sh.dismiss()
                 if (r != null) join(r) else addJoin(id, name, "按地址加入")
             }
+        }
+        sh.item(Glyph.SEND, if (room) "分享群名片…" else "分享个人名片…", Theme.INK) {
+            sh.dismiss()
+            shareCard(id, name, room)
         }
         sh.item(Glyph.COPY, if (room) "复制房间地址" else "复制账号 ID", Theme.INK) {
             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
