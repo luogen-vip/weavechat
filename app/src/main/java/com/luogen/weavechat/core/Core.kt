@@ -78,9 +78,29 @@ class Core private constructor(private val app: Context) {
     }
 
     fun connectAll() {
+        val all = accounts.notifyOtherAccounts()
+        val cur = accounts.currentId()
         for (a in accounts.accounts()) {
-            if (a.autoConnect) connect(a)
+            // “账号消息关联”关闭时只连接当前账号；其他账号的消息先留在服务器，
+            // 切回去时再同步，不会因为没连接就丢消息。
+            if (a.autoConnect && (all || a.id == cur)) connect(a)
         }
+    }
+
+    /** 切换“账号消息关联”：关闭后只接收当前账号，其他账号断开但保留登录态。 */
+    fun setReceiveOtherAccounts(v: Boolean) {
+        accounts.setNotifyOtherAccounts(v)
+        val cur = accounts.currentId()
+        for (a in accounts.accounts()) {
+            if (a.id == cur) {
+                if (a.autoConnect) connect(a)
+            } else if (v) {
+                if (a.autoConnect) connect(a)
+            } else {
+                disconnect(a.id)
+            }
+        }
+        syncLinkService()
     }
 
     fun connect(a: Account) {
@@ -112,9 +132,16 @@ class Core private constructor(private val app: Context) {
     /** 退出最后一个账号后停掉常驻服务，别让通知栏一直挂着“保持连接”。 */
     fun syncLinkService() {
         try {
-            val any = accounts.accounts().any { it.autoConnect }
+            val all = accounts.notifyOtherAccounts()
+            val cur = accounts.currentId()
+            val any = accounts.accounts().any { it.autoConnect && (all || it.id == cur) }
             val i = android.content.Intent(app, com.luogen.weavechat.service.LinkService::class.java)
-            if (!any) app.stopService(i)
+            if (any) {
+                if (android.os.Build.VERSION.SDK_INT >= 26) app.startForegroundService(i)
+                else app.startService(i)
+            } else {
+                app.stopService(i)
+            }
         } catch (_: Exception) {
         }
     }

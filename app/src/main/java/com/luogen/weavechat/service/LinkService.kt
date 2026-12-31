@@ -18,7 +18,11 @@ class LinkService : Service() {
         // startForegroundService 要求 5 秒内必须 startForeground，所以先起通知再判断。
         startForeground(1, build())
         val core = Core.get(this)
-        val list = core.accounts.accounts().filter { it.autoConnect }
+        val all = core.accounts.notifyOtherAccounts()
+        val current = core.accounts.currentId()
+        val list = core.accounts.accounts().filter {
+            it.autoConnect && (all || it.id == current)
+        }
         if (list.isEmpty()) {
             // 没有账号时不能留一条“正在后台保持连接”的常驻通知，也不能让系统一直拉起。
             stopForeground(STOP_FOREGROUND_REMOVE)

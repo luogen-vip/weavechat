@@ -932,18 +932,18 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         s.custom(rows)
         s.item(
             Glyph.BELL,
-            "其他账号的新消息通知：" + (if (core.accounts.notifyOtherAccounts()) "开" else "关"),
+            "账号消息关联：" + (if (core.accounts.notifyOtherAccounts()) "开" else "关"),
             Theme.INK
         ) {
             val next = !core.accounts.notifyOtherAccounts()
-            core.accounts.setNotifyOtherAccounts(next)
+            core.setReceiveOtherAccounts(next)
             Ui.notice(
                 this,
-                if (next) "其他已登录账号收到消息也会弹通知，标题会写明账号"
-                else "已关闭其他账号通知；消息仍会同步，只有当前账号弹通知"
+                if (next) "已开启：所有已登录账号都会接收消息，标题会写明账号"
+                else "已关闭：只接收当前账号，其他账号先断开并保留登录，切回去会继续同步"
             )
         }
-        s.note("只影响通知，不会把别的账号退出登录。点通知进入聊天时，标题会标出账号名。")
+        s.note("关闭关联后只接收当前账号消息；其他账号不会被退出登录，切过去时会重新连接并补收服务器上的消息。")
         s.item(Glyph.PLUS, "添加另一个账号", Theme.ACCENT) {
             val i = Intent(this, SignInActivity::class.java)
             i.putExtra("add", true)
@@ -954,8 +954,13 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
     private fun switchAccount(a: Account) {
         if (a.id == account.id) return
+        val old = account
+        // 关闭“账号消息关联”时只保留一个连接，切号必须先断开旧账号；
+        // 否则旧账号仍会在后台收消息，和开关的承诺不一致。
+        if (!core.accounts.notifyOtherAccounts()) core.disconnect(old.id)
         core.accounts.setCurrent(a.id)
         core.connect(a)
+        core.syncLinkService()
         applyAccount(a)
         Ui.notice(this, "已切到 " + a.shortName())
     }
