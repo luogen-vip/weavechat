@@ -420,9 +420,19 @@ class ThreadActivity : Activity(), Core.Listener {
                 Ui.dp(this, 14f), Ui.dp(this, 10f),
                 Ui.dp(this, 8f), Ui.dp(this, 10f)
             )
-            val t = Ui.text(this, "这是别人拉你进的群，加入后才能收发消息", 12f, Theme.INK)
+            val rule = backend.joinRuleOf(session.peerId)
+            val t = Ui.text(
+                this,
+                when (rule) {
+                    "knock" -> "这个群需要申请，管理员批准后才能收发消息"
+                    "invite" -> "这个群仅限邀请，只有成员能拉人进来"
+                    "restricted" -> "这个群只允许空间成员加入"
+                    else -> "这是别人拉你进的群，加入后才能收发消息"
+                },
+                12f, Theme.INK
+            )
             invite.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val j = Ui.pill(this, "加入", true, null)
+            val j = Ui.pill(this, if (rule == "knock") "申请加入" else "加入", true, null)
             j.setOnClickListener {
                 // 点下去必须立刻有反馈：网络慢时按钮变“正在加入…”，不会再像没反应。
                 j.text = "正在加入…"
@@ -434,7 +444,7 @@ class ThreadActivity : Activity(), Core.Listener {
                             j.text = "加入"
                             j.isEnabled = true
                             if (value.startsWith("knock:")) {
-                                // 申请制房间：keep the button disabled，避免连点重复提交。
+                                // 申请制房间：保持禁用，避免连点重复提交。
                                 j.text = "已申请"
                                 j.isEnabled = false
                                 Ui.notice(this@ThreadActivity, "已提交加入申请，等管理员批准")

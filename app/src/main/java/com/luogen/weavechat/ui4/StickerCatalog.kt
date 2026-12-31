@@ -378,6 +378,40 @@ object StickerCatalog {
         Triple("shuijiao", "😴", "睡觉")
     )
 
+    /** 2.7.9 新增的 30 组日常对话贴纸：静态 PNG 与动态 WebP 各一套。 */
+    private val extra7 = listOf(
+        Triple("zaima", "🙋", "在吗"),
+        Triple("mangma", "🤔", "忙吗"),
+        Triple("zaoshang", "🌞", "早上好"),
+        Triple("wananshuijiao", "🌛", "晚安啦"),
+        Triple("chilema", "🍜", "吃了吗"),
+        Triple("heshui", "💧", "喝水"),
+        Triple("xiuxi", "🛋️", "休息"),
+        Triple("daojia", "🏠", "到家"),
+        Triple("lushang", "🚶", "路上"),
+        Triple("mashangdao", "🏃", "马上到"),
+        Triple("dengwo", "⏳", "等我"),
+        Triple("xianzou", "👋", "先走"),
+        Triple("xiexiela", "🙏", "谢谢啦"),
+        Triple("bukeqi", "😊", "不客气"),
+        Triple("duibuqi", "😔", "对不起"),
+        Triple("meiguanxi", "🤗", "没关系"),
+        Triple("keyi", "👌", "可以"),
+        Triple("buxing", "🙅", "不行"),
+        Triple("shaodengya", "⌛", "稍等一下"),
+        Triple("haodeya", "✅", "好的呀"),
+        Triple("shoudaola", "📩", "收到啦"),
+        Triple("mingbai", "💡", "明白了"),
+        Triple("taihaole", "🤩", "太好了"),
+        Triple("zhendema", "❓", "真的吗"),
+        Triple("hahaha", "😂", "哈哈哈"),
+        Triple("wuwu", "😭", "呜呜"),
+        Triple("jiayouya", "💪", "加油鸭"),
+        Triple("baobaoni", "🤗", "抱抱你"),
+        Triple("xiangni", "💭", "想你"),
+        Triple("zaijian", "👋", "再见")
+    )
+
     val static: List<EmojiEntry> = listOf(
         s("smile", "😄", "开心", false, "开心 笑 笑脸"),
         s("heart", "❤️", "爱心", false, "爱心 喜欢 红心"),
@@ -408,7 +442,8 @@ object StickerCatalog {
         extra3.map { s("st-n2-" + it.first, it.second, it.third, false, it.third + " sticker 2.6") } +
         extra4.map { s("st-n3-" + it.first, it.second, it.third, false, it.third + " sticker 2.7") } +
         extra5.map { s("st-n5-" + it.first, it.second, it.third, false, it.third + " sticker 2.7.2") } +
-        extra6.map { s("n6-" + it.first, it.second, it.third, false, it.third + " 常用语 sticker 2.7.8") }
+        extra6.map { s("n6-" + it.first, it.second, it.third, false, it.third + " 常用语 sticker 2.7.8") } +
+        extra7.map { s("n7-" + it.first, it.second, it.third, false, it.third + " 常用语 sticker 2.7.9") }
 
     private val motions = listOf(
         "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
@@ -438,7 +473,8 @@ object StickerCatalog {
         extra3.map { s("anim-st-n2-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 2.6") } +
         extra4.map { s("anim-st-n3-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 2.7") } +
         extra5.map { s("anim-st-n5-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 2.7.2") } +
-        extra6.map { s("anim-n6-" + it.first, it.second, it.third + " 动", true, it.third + " 常用语 动态 sticker 2.7.8") }
+        extra6.map { s("anim-n6-" + it.first, it.second, it.third + " 动", true, it.third + " 常用语 动态 sticker 2.7.8") } +
+        extra7.map { s("anim-n7-" + it.first, it.second, it.third + " 动", true, it.third + " 常用语 动态 sticker 2.7.9") }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

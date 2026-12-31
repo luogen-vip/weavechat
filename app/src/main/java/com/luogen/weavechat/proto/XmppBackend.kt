@@ -1383,7 +1383,13 @@ class XmppBackend(
                 if (password.isNotEmpty()) saveRoomPassword(room, password)
                 cb.onOk(room)
             } catch (e: Exception) {
-                cb.onErr(shortMsg(e))
+                val m = shortMsg(e)
+                cb.onErr(
+                    if (m.contains("registration-required", true) || m.contains("forbidden", true) ||
+                        m.contains("members only", true) || m.contains("not allowed", true)
+                    ) "这个群只允许成员加入，需要群主或管理员邀请，不能直接申请"
+                    else m
+                )
             }
         }
     }
@@ -1972,7 +1978,14 @@ class XmppBackend(
                 core.refreshSessions()
                 cb.onOk(roomId)
             } catch (e: Exception) {
-                cb.onErr(shortMsg(e))
+                val m = shortMsg(e)
+                // XMPP 没有 Matrix 的 knock；members-only 群只能由群主/管理员邀请。
+                cb.onErr(
+                    if (m.contains("registration-required", true) || m.contains("forbidden", true) ||
+                        m.contains("members only", true) || m.contains("not allowed", true)
+                    ) "这个群只允许成员加入，需要群主或管理员邀请，不能直接申请"
+                    else m
+                )
             }
         }
     }

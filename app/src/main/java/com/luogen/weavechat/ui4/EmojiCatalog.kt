@@ -1635,6 +1635,215 @@ object EmojiCatalog {
 🥌|冰壶|curling
 🎿|滑雪|ski
 """
+    ) + pack(
+        FACE, """
+🥰|爱心眼|smiling face with hearts
+😍|花痴|heart eyes
+🤩|星星眼|star eyes
+😘|飞吻|kiss
+😗|亲亲|kissing
+😙|微笑亲吻|kissing smiling eyes
+😚|闭眼亲吻|kissing closed eyes
+🫦|咬唇|biting lip
+🫧|泡泡|bubbles
+🫨|震惊|shaking face
+🥹|感动|touched
+🫠|融化|melting
+🫡|敬礼|salute
+🫢|惊讶|gasp
+🫣|偷看|peek
+"""
+    ) + pack(
+        GESTURE, """
+🫶|比心|heart hands
+🫰|手指比心|finger heart
+🤟|爱你|love you gesture
+🤘|摇滚|rock on
+🤙|打电话|call me
+🫳|放下|palm down
+🫴|托起|palm up
+🤌|捏|pinched fingers
+🤏|一点点|pinch
+🫵|指你|point at viewer
+"""
+    ) + pack(
+        ANIMAL, """
+🦔|刺猬|hedgehog
+🦦|水獭|otter
+🦥|树懒|sloth
+🦫|河狸|beaver
+🦣|猛犸|mammoth
+🦬|野牛|bison
+🦌|鹿|deer
+🦙|羊驼|llama
+🦒|长颈鹿|giraffe
+🦓|斑马|zebra
+🦘|袋鼠|kangaroo
+🦡|獾|badger
+🦤|渡渡鸟|dodo
+🦩|火烈鸟|flamingo
+🦚|孔雀|peacock
+🦜|鹦鹉|parrot
+🦢|天鹅|swan
+🦭|海豹|seal
+🪼|水母|jellyfish
+🪸|珊瑚|coral
+"""
+    ) + pack(
+        FOOD, """
+🥯|贝果|bagel
+🥨|椒盐卷饼|pretzel
+🥐|可颂|croissant
+🥖|法棍|baguette
+🥪|三明治|sandwich
+🥙|口袋饼|stuffed flatbread
+🌯|卷饼|burrito
+🫔|玉米粽|tamale
+🥘|海鲜饭|paella
+🫕|奶酪锅|fondue
+🍲|火锅|pot of food
+🍛|咖喱饭|curry rice
+🍜|拉面|ramen
+🍝|意面|spaghetti
+🍠|烤红薯|roasted sweet potato
+🥟|饺子|dumpling
+🍤|炸虾|fried shrimp
+🍣|寿司|sushi
+🍱|便当|bento
+🍙|饭团|rice ball
+"""
+    ) + pack(
+        ACTIVITY, """
+🎪|马戏团|circus
+🎭|戏剧|theater
+🎨|画画|art
+🖌️|画笔|paintbrush
+🖍️|蜡笔|crayon
+🧵|缝纫|thread
+🧶|毛线|yarn
+🎲|骰子|dice
+♟️|棋子|chess pawn
+🎯|靶心|bullseye
+"""
+    ) + pack(
+        OBJECT, """
+🪞|镜子|mirror
+🪟|窗|window
+🪑|椅子|chair
+🪒|剃刀|razor
+🪜|梯子|ladder
+🪝|挂钩|hook
+🪚|锯|saw
+🪛|螺丝刀|screwdriver
+🪓|斧头|axe
+🛜|无线|wireless
+🪫|低电量|low battery
+🔋|电池|battery
+💡|灯泡|light bulb
+🔑|钥匙|key
+🔒|锁|lock
+"""
+    ) + pack(
+        NATURE, """
+🪷|荷花|lotus
+🪻|风信子|hyacinth
+🪴|盆栽|potted plant
+🪨|石头|rock
+🪵|木头|wood
+🌋|火山|volcano
+🏔️|雪山|snow mountain
+🏕️|露营|camping
+🌅|日出|sunrise
+🌄|山间日出|sunrise over mountains
+🌠|流星|shooting star
+🌌|银河|galaxy
+🪐|行星|planet
+☄️|彗星|comet
+🌊|海浪|wave
+"""
+    ) + pack(
+        TRAVEL, """
+🚏|公交站|bus stop
+🚇|地铁|metro
+🚈|轻轨|light rail
+🚝|单轨|monorail
+🚞|登山铁路|mountain railway
+🚟|悬挂铁路|suspension railway
+🚠|缆车|cable car
+🚡|索道|aerial tramway
+🛖|小屋|hut
+🏕️|帐篷|tent
+🏖️|海滩|beach
+🏝️|海岛|island
+🏜️|沙漠|desert
+🏞️|国家公园|national park
+🛤️|铁轨|railway track
+"""
+    ) + pack(
+        WEATHER, """
+🌡️|温度|thermometer
+🌬️|风|wind
+🌪️|龙卷风|tornado
+🌫️|雾|fog
+🌩️|雷|lightning cloud
+⛈️|雷雨|thunderstorm
+🌦️|太阳雨|sun shower
+🌥️|阴天|overcast
+🌤️|晴间云|mostly sunny
+🫧|泡泡|bubbles
+"""
+    ) + pack(
+        FESTIVAL, """
+🎍|门松|pine decoration
+🎋|七夕竹|tanabata tree
+🎑|月见|moon viewing
+🎐|风铃|wind chime
+🎏|鲤鱼旗|carp streamer
+🎎|雏人形|japanese dolls
+🏮|红灯笼|red lantern
+🧧|红包|red envelope
+🪔|油灯|diya lamp
+🎆|烟花|fireworks
+"""
+    ) + pack(
+        MUSIC, """
+🎼|乐谱|sheet music
+🎙️|录音|studio microphone
+🎚️|调音|level slider
+🎛️|控制台|control knobs
+📻|收音机|radio
+💿|光盘|cd
+📀|DVD|dvd
+🎬|场记板|clapper
+🎤|话筒|microphone
+🎧|耳机|headphones
+"""
+    ) + pack(
+        SPORTS, """
+🏅|奖牌|medal
+🏆|奖杯|trophy
+🥇|金牌|gold medal
+🥈|银牌|silver medal
+🥉|铜牌|bronze medal
+🏏|板球|cricket
+🏐|排球|volleyball
+🏑|曲棍球|field hockey
+🏒|冰球|ice hockey
+🏓|乒乓球|ping pong
+"""
+    ) + pack(
+        SYMBOL, """
+🫧|泡泡|bubbles
+🩷|粉心|pink heart
+🩵|浅蓝心|light blue heart
+🩶|灰心|grey heart
+🪿|鹅|goose
+🪮|梳子|hair pick
+🪭|折扇|folding fan
+🪯|坎达|khanda
+🛜|无线|wireless
+♾️|无限|infinity
+"""
     )
 
     fun tab(t: Int): List<EmojiEntry> = all.filter { it.tab == t }

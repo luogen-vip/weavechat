@@ -875,11 +875,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     }
 
     private fun accountMenu() {
+        // 当前账号第一，上次使用的账号第二，其余按最近使用时间倒序。
+        val ordered = core.accounts.ordered(account.id)
         val all = core.accounts.accounts()
-        // 当前账号永远排第一：账号多了以后不能把正在用的那个压到列表中间。
-        val ordered = ArrayList<Account>()
-        all.firstOrNull { it.id == account.id }?.let { ordered.add(it) }
-        for (a in all) if (a.id != account.id) ordered.add(a)
         val s = Sheet.of(this).title("账号").group(all.size.toString() + " 个已登录")
 
         val rows = Ui.col(this)
@@ -1238,6 +1236,10 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         }
         if (req == 2011) {
             profile?.onImportPicked(data?.data)
+            return
+        }
+        if (req == 2020) {
+            profile?.onRecoverySavePicked(data?.data)
             return
         }
         if (req == 2001 && res == RESULT_OK && data != null && profile != null) {

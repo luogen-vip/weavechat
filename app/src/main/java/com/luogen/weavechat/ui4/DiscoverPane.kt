@@ -589,10 +589,33 @@ class DiscoverPane(
         status.text = list.size.toString() + " 个房间"
         for (r in list) {
             val sub = (if (r.topic.isEmpty()) r.id else r.topic) +
-                (if (r.members > 0) " · " + r.members + " 人" else "")
+                (if (r.members > 0) " · " + r.members + " 人" else "") +
+                when (r.joinRule) {
+                    "knock" -> " · 需申请"
+                    "invite" -> " · 仅邀请"
+                    "restricted" -> " · 仅空间成员"
+                    else -> ""
+                }
             val rn = if (r.name.isEmpty()) r.id else r.name
-            addRow(r.avatar, seed(r.id), rn, sub, if (r.joined) "进入" else "加入", r.joined,
-                { profileSheet(r.id, rn, true) }, { join(r) })
+            val action = when {
+                r.joined -> "进入"
+                r.joinRule == "knock" -> "申请加入"
+                r.joinRule == "invite" || r.joinRule == "restricted" -> "仅邀请"
+                else -> "加入"
+            }
+            val run = Runnable {
+                if (!r.joined && (r.joinRule == "invite" || r.joinRule == "restricted")) {
+                    Ui.notice(
+                        context as android.app.Activity,
+                        if (r.joinRule == "restricted") "这个房间只允许空间成员加入，先加入它的空间"
+                        else "这个房间只能由管理员邀请，不能直接申请"
+                    )
+                } else {
+                    join(r)
+                }
+            }
+            addRow(r.avatar, seed(r.id), rn, sub, action, r.joined,
+                { profileSheet(r.id, rn, true) }, run)
         }
     }
 
@@ -642,6 +665,15 @@ class DiscoverPane(
         }
         backend.joinRoom(r.id, password, object : ChatBackend.Callback<String> {
             override fun onOk(value: String) {
+                if (value.startsWith("knock:")) {
+                    // 申请制房间只提交了 knock，不能当成已加入、也不能打开空房间。
+                    post {
+                        joining.remove(r.id)
+                        status.text = "已提交加入申请，等管理员批准"
+                        Ui.notice(context as android.app.Activity, "已提交申请，管理员批准后会在消息页出现这个房间")
+                    }
+                    return
+                }
                 val peer = if (value.isEmpty()) r.id else value
                 val s: Session = core.ensureSession(
                     account.id, peer,

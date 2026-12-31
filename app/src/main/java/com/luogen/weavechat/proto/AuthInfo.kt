@@ -28,6 +28,12 @@ class AuthInfo {
     @JvmField var loginUrl: String = ""
     @JvmField var registerUrl: String = ""
 
+    /** 账号网页管理：改密码、看设备、注销账号的地址；没有网页管理时为空 */
+    @JvmField var accountUrl: String = ""
+
+    /** 重置密码 / 重置账户的地址；没有独立页面时为空 */
+    @JvmField var resetUrl: String = ""
+
     /** 网页地址是探测确认过的；false 表示只是兜底猜测 */
     @JvmField var webVerified: Boolean = false
 

@@ -47,7 +47,12 @@ object AuthDiscovery {
             }
             var auth = wk.optJSONObject("m.authentication")
             if (auth == null) auth = wk.optJSONObject("org.matrix.msc2965.authentication")
-            if (auth != null) a.issuer = auth.optString("issuer", "")
+            if (auth != null) {
+                a.issuer = auth.optString("issuer", "")
+                // MSC2965 / 新版 MAS 会直接给出账号管理页；这是最准的来源，
+                // 比在 issuer 后面猜 /account 可靠。
+                a.accountUrl = auth.optString("account", "")
+            }
         }
 
         val ver = getJson(a.baseUrl + "/_matrix/client/versions")
@@ -77,25 +82,45 @@ object AuthDiscovery {
         // 网页地址：优先用服务器自己声明的认证页（MAS 的 issuer / 它自己的 Element）
         // 绝不再往任意域名后面硬拼 #/register —— 那会跳到营销页
         if (a.issuer.isNotEmpty()) {
-            val p = probePage(a.issuer)
+            val issuer = trimSlash(a.issuer)
+            val p = probePage(issuer)
             if (p != null) {
                 a.webVerified = true
+                // 有 MAS issuer 就说明支持浏览器授权，即使 /login 的 flows 没列出来。
+                a.sso = true
                 if (looksLikeWebClient(p.html)) {
                     val root = trimSlash(p.url)
                     a.loginUrl = "$root/#/login"
                     a.registerUrl = "$root/#/register"
+                    // Element 的设置页就是账号管理；重置密码是 #/forgot_password。
+                    if (a.accountUrl.isEmpty()) a.accountUrl = "$root/#/settings"
+                    a.resetUrl = "$root/#/forgot_password"
                 } else {
+                    // MAS / 自定义登录页：issuer 本身就是登录入口，注册在 /register。
                     a.loginUrl = p.url
-                    val regPage = probePage(trimSlash(p.url) + "/register")
+                    if (a.accountUrl.isEmpty()) a.accountUrl = issuer
+                    val regPage = probePage(issuer + "/register")
                     a.registerUrl = regPage?.url ?: p.url
+                    a.resetUrl = firstPage(
+                        issuer + "/recover",
+                        issuer + "/reset",
+                        issuer + "/forgot_password",
+                        issuer + "/account/recover"
+                    ) ?: ""
                 }
-                a.sso = true
             }
             // MAS 的账号注册在 /account/register，比 Element 的 #/register 更准
-            val mas = probePage(trimSlash(a.issuer) + "/account/register")
+            val mas = probePage(issuer + "/account/register")
             if (mas != null) {
-                a.registerUrl = trimSlash(a.issuer) + "/account/register"
+                a.registerUrl = mas.url
                 a.webVerified = true
+            }
+            if (a.accountUrl.isEmpty()) {
+                a.accountUrl = firstPage(issuer + "/account", issuer + "/account/account") ?: ""
+            }
+            // 有些 MAS 的 /recover 就是重置密码；没有就再试常见的重置路径。
+            if (a.resetUrl.isEmpty()) {
+                a.resetUrl = firstPage(issuer + "/recover", issuer + "/reset") ?: ""
             }
         }
         if (a.loginUrl.isEmpty()) {
@@ -104,8 +129,37 @@ object AuthDiscovery {
                 val root = trimSlash(base.url)
                 a.loginUrl = "$root/#/login"
                 a.registerUrl = "$root/#/register"
+                if (a.accountUrl.isEmpty()) a.accountUrl = "$root/#/settings"
+                a.resetUrl = "$root/#/forgot_password"
                 a.webVerified = true
             }
+        }
+
+        // 自建服务器可能把 Element 放在 /element、/chat 之类的子路径：只在
+        // 主页确实探测到 Element 时才拼 #/；否则留空，让界面提示去服务器主页，
+        // 不给一个看起来像账号页的 404。
+        if (a.loginUrl.isEmpty() && a.baseUrl.isNotEmpty()) {
+            val rootUrl = trimSlash(a.baseUrl)
+            val sub = firstPage(rootUrl + "/element/", rootUrl + "/chat/", rootUrl + "/app/")
+            if (sub != null) {
+                val root = trimSlash(sub)
+                a.loginUrl = "$root/#/login"
+                a.registerUrl = "$root/#/register"
+                if (a.accountUrl.isEmpty()) a.accountUrl = "$root/#/settings"
+                a.resetUrl = "$root/#/forgot_password"
+                a.webVerified = true
+            }
+        }
+
+        // 已核对过的服务器：网络探测失败或被墙时仍然给出正确地址，而不是退到营销页。
+        val known = ServerLinks.knownMatrix(host)
+        if (known != null) {
+            if (known.login.isNotEmpty()) a.loginUrl = known.login
+            if (known.register.isNotEmpty()) a.registerUrl = known.register
+            if (known.manage.isNotEmpty()) a.accountUrl = known.manage
+            if (known.reset.isNotEmpty()) a.resetUrl = known.reset
+            if (known.note.isNotEmpty()) a.note = known.note
+            a.webVerified = true
         }
 
         if (a.registerUrl.isEmpty() && a.registerNeedsWeb && a.baseUrl.isNotEmpty()) {
@@ -113,7 +167,7 @@ object AuthDiscovery {
             if (root != null) a.registerUrl = root.url
         }
 
-        a.note = describe(a)
+        if (a.note.isEmpty()) a.note = describe(a)
         return a
     }
 
@@ -130,8 +184,8 @@ object AuthDiscovery {
     /** 一些服务器确实有公开的网页注册页，写死在这里比乱猜靠谱。 */
     private val XMPP_WEB = linkedMapOf(
         "jabber.org" to "https://register.jabber.org/",
-        "xmpp.jp" to "https://www.xmpp.jp/register",
-        "jabber.fr" to "https://jabber.fr/inscription",
+        "xmpp.jp" to "https://www.xmpp.jp/signup?lang=zh-cn",
+        "jabber.fr" to "https://jabber.fr/inscription/",
         "jabber.de" to "https://www.jabber.de/registrieren"
     )
 
@@ -147,17 +201,30 @@ object AuthDiscovery {
             return a
         }
 
-        val known = XMPP_WEB[host.lowercase()]
+        // 已核对过的服务器：注册、账号管理、重置地址一起给出，不再只给注册页。
+        val known = ServerLinks.knownXmpp(host)
         if (known != null) {
-            val ok = probeHtml(known)
-            if (ok != null) {
-                a.registerUrl = ok
-                a.loginUrl = ok
+            a.loginUrl = known.login
+            a.registerUrl = known.register
+            a.accountUrl = known.manage
+            a.resetUrl = known.reset
+            a.note = known.note
+            a.webVerified = true
+        }
+
+        // 已核对过的服务器有明确结论：没有网页注册就留空，别再把主页当注册页。
+        val knownXmpp = known != null
+        if (!knownXmpp && a.registerUrl.isEmpty()) {
+            val fixed = XMPP_WEB[host.lowercase()]
+            val probe = fixed?.let { probeHtml(it) }
+            if (probe != null) {
+                a.registerUrl = probe
+                if (a.loginUrl.isEmpty()) a.loginUrl = probe
                 a.webVerified = true
             }
         }
 
-        if (a.registerUrl.isEmpty()) {
+        if (!knownXmpp && a.registerUrl.isEmpty()) {
             val candidates = arrayOf(
                 "https://$host/register",
                 "https://$host/signup",
@@ -168,25 +235,43 @@ object AuthDiscovery {
                 val ok = probeHtml(u)
                 if (ok != null) {
                     a.registerUrl = ok
-                    a.loginUrl = ok
+                    if (a.loginUrl.isEmpty()) a.loginUrl = ok
                     a.webVerified = true
                     break
                 }
             }
         }
 
-        if (a.registerUrl.isEmpty()) {
+        if (a.accountUrl.isEmpty()) {
+            a.accountUrl = firstPage(
+                "https://$host/account",
+                "https://$host/accounts",
+                "https://$host/manage",
+                "https://$host/settings"
+            ) ?: ""
+        }
+        if (a.resetUrl.isEmpty()) {
+            a.resetUrl = firstPage(
+                "https://$host/reset",
+                "https://$host/recover",
+                "https://$host/forgot_password"
+            ) ?: ""
+        }
+
+        if (!knownXmpp && (a.registerUrl.isEmpty() || a.loginUrl.isEmpty())) {
             val root = probeHtml("https://$host/")
             if (root != null) {
-                a.registerUrl = root
-                a.loginUrl = root
+                if (a.registerUrl.isEmpty()) a.registerUrl = root
+                if (a.loginUrl.isEmpty()) a.loginUrl = root
+                if (a.accountUrl.isEmpty()) a.accountUrl = root
+                if (a.resetUrl.isEmpty()) a.resetUrl = root
             }
         }
 
         // XMPP 正常都允许客户端登录，注册要看服务器；具体能不能注册由 XEP-0077 在真正注册时判断
         a.password = true
         a.registerClient = true
-        a.note = describe(a)
+        if (a.note.isEmpty()) a.note = describe(a)
         return a
     }
 
@@ -270,6 +355,15 @@ object AuthDiscovery {
     }
 
     private fun probeHtml(url: String): String? = probePage(url)?.url
+
+    /** 依次探测多个候选地址，返回第一个真实 HTML 页的最终地址。 */
+    private fun firstPage(vararg urls: String): String? {
+        for (u in urls) {
+            val p = probePage(u) ?: continue
+            return p.url
+        }
+        return null
+    }
 
     private fun get(url: String): Response? {
         return try {

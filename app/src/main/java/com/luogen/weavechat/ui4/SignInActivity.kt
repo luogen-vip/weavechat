@@ -276,6 +276,12 @@ class SignInActivity : Activity() {
         two.addView(web, l2)
         card.addView(two)
 
+        val reset = Ui.text(this, "忘记密码 / 重置账户", 12f, Theme.ACCENT)
+        reset.gravity = Gravity.CENTER
+        reset.setPadding(0, Ui.dp(this, 12f), 0, 0)
+        Ui.tap(reset) { openResetWeb() }
+        card.addView(reset)
+
         page.addView(Ui.spacer(this, 10f))
         cap = Ui.text(this, "", 11.5f, Theme.SUB)
         cap.setLineSpacing(Ui.dp(this, 3f).toFloat(), 1f)
@@ -863,6 +869,29 @@ class SignInActivity : Activity() {
                 url, register,
                 if (register) "已打开这台服务器的注册页" else "已打开这台服务器的登录页，拿到令牌会自动回传"
             )
+        }
+    }
+
+    /** 忘记密码 / 重置账户：打开这台服务器自己的恢复页，而不是统一跳到 Element 公共页 */
+    private fun openResetWeb() {
+        val srv = serverField.value()
+        if (srv.isEmpty()) {
+            serverField.error()
+            fail("先填服务器域名")
+            return
+        }
+        resolve {
+            val au = auth
+            val url = when {
+                au == null -> "https://" + Addr.host(srv) + "/"
+                au.resetUrl.isNotEmpty() -> au.resetUrl
+                au.accountUrl.isNotEmpty() -> au.accountUrl
+                else -> "https://" + Addr.host(srv) + "/"
+            }
+            if (au == null || (au.resetUrl.isEmpty() && au.accountUrl.isEmpty())) {
+                Ui.notice(this, "没有探测到这台服务器的重置页，先打开服务器主页找「忘记密码 / 重置」")
+            }
+            openPage(url, false, "已打开这台服务器的账号恢复页")
         }
     }
 

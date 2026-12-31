@@ -7,11 +7,13 @@ import com.luogen.weavechat.core.Session
 import org.json.JSONArray
 import org.json.JSONObject
 import org.matrix.rustcomponents.sdk.crypto.ConfirmVerificationResult
+import org.matrix.rustcomponents.sdk.crypto.BackupRecoveryKey
 import org.matrix.rustcomponents.sdk.crypto.DecryptionException
 import org.matrix.rustcomponents.sdk.crypto.DeviceLists
 import org.matrix.rustcomponents.sdk.crypto.EncryptionSettings
 import org.matrix.rustcomponents.sdk.crypto.EventEncryptionAlgorithm
 import org.matrix.rustcomponents.sdk.crypto.HistoryVisibility
+import org.matrix.rustcomponents.sdk.crypto.MegolmV1BackupKey
 import org.matrix.rustcomponents.sdk.crypto.OlmMachine
 import org.matrix.rustcomponents.sdk.crypto.OutgoingVerificationRequest
 import org.matrix.rustcomponents.sdk.crypto.Request
@@ -125,6 +127,21 @@ internal class MatrixCrypto private constructor(
         } catch (_: Exception) {
         }
         pump()
+        maybeBackup()
+    }
+
+    /// 备份启用后，定期把新产生的房间密钥补传到服务器；不能只靠用户手动点一次。
+    private var lastBackupTry = 0L
+    private fun maybeBackup() {
+        if (System.currentTimeMillis() - lastBackupTry < 15_000L) return
+        lastBackupTry = System.currentTimeMillis()
+        try {
+            if (!machine.backupEnabled()) return
+            val req = machine.backupRoomKeys() ?: return
+            sendOne(req)
+        } catch (e: Exception) {
+            lastError = "房间密钥备份失败：" + e.message
+        }
     }
 
     /** 发消息前调用：确保房间密钥已分发给所有成员设备，然后返回 m.room.encrypted 的 content。 */
@@ -186,6 +203,84 @@ internal class MatrixCrypto private constructor(
 
     /** 最近一次解密失败的原因；为空表示没有失败过。 */
     fun lastDecryptError(): String = lastDecryptError
+
+    // ---------------- 恢复密钥 / 密钥备份 ----------------
+
+    /**
+     * 当前本机保存的恢复密钥；没有返回 null。
+     * 这里只读取加密库里已经保存的 key，不凭空生成随机字符串冒充恢复密钥。
+     */
+    @Synchronized
+    fun recoveryInfo(): Array<String>? {
+        val b = machine.getBackupKeys() ?: return null
+        return arrayOf(b.recoveryKey().toBase58(), b.backupVersion(), if (machine.backupEnabled()) "1" else "0")
+    }
+
+    /**
+     * 创建恢复密钥并真正启用服务器 key backup：
+     * 1. 生成新的 BackupRecoveryKey；
+     * 2. 用它派生 megolm v1 公钥，并用本机设备密钥给 auth_data 签名；
+     * 3. POST /room_keys/version 在服务器建一个备份版本；
+     * 4. enableBackupV1 + saveRecoveryKey，之后把本机已有的房间密钥上传。
+     *
+     * 返回 [恢复密钥(base58), 备份版本]。
+     */
+    @Synchronized
+    @Throws(Exception::class)
+    fun createRecoveryKey(): Array<String> {
+        val existing = machine.getBackupKeys()
+        if (existing != null) {
+            // 已经有恢复密钥就不再覆盖——覆盖会让旧备份永远解不开。
+            return arrayOf(existing.recoveryKey().toBase58(), existing.backupVersion())
+        }
+
+        val key = BackupRecoveryKey()
+        val pubKey: MegolmV1BackupKey = key.megolmV1PublicKey()
+
+        // auth_data 的签名对象是 {"public_key": ...}。Matrix 要求 canonical JSON；
+        // 这里只有一个字段，toString() 的顺序就是确定的。
+        val auth = JSONObject().put("public_key", pubKey.publicKey)
+        val signatures = machine.sign(auth.toString())
+        if (signatures != null && signatures.isNotEmpty()) {
+            val sigJson = JSONObject()
+            for ((user, byKey) in signatures) {
+                val one = JSONObject()
+                for ((keyId, sig) in byKey) one.put(keyId, sig)
+                sigJson.put(user, one)
+            }
+            auth.put("signatures", sigJson)
+        }
+
+        val body = JSONObject()
+            .put("algorithm", "m.megolm_backup.v1.curve25519-aes-sha2")
+            .put("auth_data", auth)
+        val resp = backend.api("POST", "/_matrix/client/v3/room_keys/version", body)
+        val version = resp.optString("version", "")
+        if (version.isEmpty()) throw IOException("服务器没有返回备份版本号")
+
+        machine.enableBackupV1(pubKey, version)
+        machine.saveRecoveryKey(key, version)
+        // 立刻把本机已有的房间密钥传上去；传不完的留到下次 sync 再补。
+        try {
+            val req = machine.backupRoomKeys()
+            if (req != null) {
+                sendOne(req)
+                pump()
+            }
+        } catch (_: Exception) {
+            // 版本已经建好、key 已保存；上传失败不该让用户以为恢复密钥没创建。
+        }
+        return arrayOf(key.toBase58(), version)
+    }
+
+    /** 手动把当前房间密钥备份到服务器；返回是否发出了上传请求。 */
+    @Synchronized
+    fun backupNow(): Boolean {
+        val req = machine.backupRoomKeys() ?: return false
+        val ok = sendOne(req)
+        pump()
+        return ok
+    }
 
     /** 释放 Rust 加密核心；重建本地 store 前必须先调用，否则文件仍被打开。 */
     fun close() {
@@ -301,6 +396,14 @@ internal class MatrixCrypto private constructor(
                     "/" + MatrixBackend.encSeg(r.requestId)
                 body = JSONObject(r.content)
                 type = RequestType.ROOM_MESSAGE
+            }
+            is Request.KeysBackup -> {
+                method = "PUT"
+                path = "/_matrix/client/v3/room_keys/keys?version=" + MatrixBackend.encSeg(r.version)
+                // KeysBackup.rooms 是 {roomId: {sessions: ...}}；/room_keys/keys
+                // 的外层必须是 {"rooms": ...}，直接发 rooms 会 M_MISSING_PARAM。
+                body = JSONObject().put("rooms", JSONObject(r.rooms))
+                type = RequestType.KEYS_BACKUP
             }
             is Request.SignatureUpload -> {
                 method = "POST"

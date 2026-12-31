@@ -1766,20 +1766,93 @@ class MatrixBackend(
         }
     }
 
-    /** 账号网页管理入口：Element 的设置页，能改密码、看设备、注销账号。 */
+    /** 读取本机已保存的恢复密钥；null 表示还没创建。 */
+    fun recoveryInfo(cb: ChatBackend.Callback<Array<String>>) {
+        io.execute {
+            try {
+                val c = crypto ?: throw IOException("加密核心还没加载")
+                val info = c.recoveryInfo()
+                if (info == null) cb.onOk(emptyArray<String>()) else cb.onOk(info)
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    /** 创建恢复密钥并启用服务器密钥备份。返回 [恢复密钥, 备份版本]。 */
+    fun createRecoveryKey(cb: ChatBackend.Callback<Array<String>>) {
+        io.execute {
+            try {
+                val c = crypto ?: throw IOException("加密核心还没加载")
+                cb.onOk(c.createRecoveryKey())
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    /** 手动把房间密钥备份到服务器；返回是否已上传。 */
+    fun backupNow(cb: ChatBackend.Callback<Boolean>) {
+        io.execute {
+            try {
+                val c = crypto ?: throw IOException("加密核心还没加载")
+                cb.onOk(c.backupNow())
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
+
+    /** 账号网页管理入口：优先已核对的服务器地址；未知服务器打开服务器主页，不跳到 Element 公共页。 */
     fun accountManagementUrl(): String {
-        val host = acc.host()
-        if (!acc.isMatrix()) return "https://$host"
-        // Matrix 账号管理在网页客户端里，homeserver 域名本身通常只是营销页。
-        // 注意：账号的 host 可能是 homeserver（如 mozilla.modular.im），不是网页客户端域名。
-        // 以前直接拼 https://host/#/settings，modular.im 会 404。
-        return when {
-            host.contains("mozilla", true) -> "https://chat.mozilla.org/account/account"
-            host.equals("matrix.org", true) -> "https://app.element.io/#/settings"
-            host.endsWith(".modular.im", true) -> "https://app.element.io/#/settings"
-            host.endsWith("knoten.chat", true) -> "https://knoten.chat/account/account"
-            else -> "https://app.element.io/#/settings"
-        }    }
+        val known = ServerLinks.knownMatrix(acc.host())
+        if (known != null && known.manage.isNotEmpty()) return known.manage
+        return "https://" + acc.host() + "/"
+    }
+
+    /** 重置密码 / 重置账户入口；没有独立页面的服务器退到账号管理页。 */
+    fun resetAccountUrl(): String {
+        val known = ServerLinks.knownMatrix(acc.host())
+        if (known != null) {
+            if (known.reset.isNotEmpty()) return known.reset
+            if (known.manage.isNotEmpty()) return known.manage
+        }
+        val manage = accountManagementUrl()
+        return manage
+    }
+
+    /**
+     * 探测这台服务器真正的网页登录 / 注册 / 账号管理 / 重置地址。
+     * 已知服务器直接返回核对过的地址；未知服务器走 .well-known + MAS issuer + Element 探测。
+     */
+    fun webLinks(cb: ChatBackend.Callback<Array<String>>) {
+        io.execute {
+            try {
+                val host = acc.host()
+                val known = ServerLinks.knownMatrix(host)
+                if (known != null) {
+                    cb.onOk(arrayOf(known.login, known.register, known.manage, known.reset, known.note))
+                    return@execute
+                }
+                val info = AuthDiscovery.matrix(acc.server)
+                val note = if (info.accountUrl.isEmpty() && info.loginUrl.isEmpty()) {
+                    if (info.note.isNotEmpty()) info.note
+                    else "没有探测到这台服务器自己的网页入口"
+                } else info.note
+                cb.onOk(
+                    arrayOf(
+                        info.loginUrl,
+                        info.registerUrl,
+                        info.accountUrl,
+                        info.resetUrl,
+                        note
+                    )
+                )
+            } catch (e: Exception) {
+                cb.onErr(msg(e))
+            }
+        }
+    }
 
     /** 设备列表的验证标记。服务器 /devices 本身不带信任状态，要从加密库按用户查。 */
     fun deviceTrust(userId: String): Map<String, Boolean> = crypto?.deviceTrust(userId) ?: HashMap()
@@ -1983,7 +2056,33 @@ class MatrixBackend(
                     cb.onErr("请输入房间地址，如 #room:server.org 或 !id:server.org")
                     return@execute
                 }
-                val r = raw("POST", path, JSONObject())
+                val r = try {
+                    raw("POST", path, JSONObject())
+                } catch (joinError: Exception) {
+                    // 公开房间直接加入；knock / restricted 房间会 403，改走 /knock 提交申请。
+                    // 不能一律当成“进不去”，也不能把申请当成已加入。
+                    try {
+                        // /rooms/{roomId}/knock 只认房间 ID；用户搜的是别名时先解析。
+                        var knockId = id
+                        if (id.startsWith("#")) {
+                            try {
+                                val dir = raw("GET", "/_matrix/client/v3/directory/room/" + enc(id), null)
+                                val rid = dir.optString("room_id", "")
+                                if (rid.isNotEmpty()) knockId = rid
+                            } catch (_: Exception) {
+                            }
+                        }
+                        raw(
+                            "POST",
+                            "/_matrix/client/v3/rooms/" + enc(knockId) + "/knock",
+                            JSONObject()
+                        )
+                        cb.onOk("knock:" + id)
+                        return@execute
+                    } catch (_: Exception) {
+                        throw joinError
+                    }
+                }
                 val roomId = r.optString("room_id")
                 core.ensureSession(acc.id, roomId, shortId(roomId), "group")
                 cb.onOk(roomId)
@@ -2013,6 +2112,9 @@ class MatrixBackend(
                         ri.topic = o.optString("topic")
                         ri.avatar = o.optString("avatar_url")
                         ri.members = o.optInt("num_joined_members")
+                        // 公共目录里有的房间是 public，有的要 knock 申请，有的是 restricted/invite。
+                        // 不读 join_rule 就会把“需要批准”的房间当成直接可进。
+                        ri.joinRule = o.optString("join_rule", "")
                         list.add(ri)
                     }
                 }
@@ -3187,6 +3289,11 @@ class MatrixBackend(
             if (s.startsWith("http")) {
                 while (s.endsWith("/")) s = s.substring(0, s.length - 1)
                 return s
+            }
+            // envs.net 不是独立 Matrix homeserver，它的 Matrix 房间挂在 matrix.org；
+            // 直接连 envs.net 会 403，这里按公开资料转到 matrix.org。
+            if (s.equals("envs.net", true) || s.equals("matrix.envs.net", true)) {
+                return "https://matrix.org"
             }
             // 有些域名的裸域会 301 到 www，手机网络/IPv6 下这一跳偶尔失败，直接两个都试
             val hosts = if (s.startsWith("www.")) arrayOf(s) else arrayOf(s, "www.$s")

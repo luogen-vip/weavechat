@@ -31,6 +31,9 @@ class Account {
     @JvmField var cryptoPass: String = ""
     @JvmField var autoConnect: Boolean = true
 
+    /** 上次切换到这个账号的时间；账号列表用它把上一次用的排第二。 */
+    @JvmField var lastUsed: Long = 0L
+
     // 已经加密过的密文和它对应的明文；明文没变就复用密文，不必每次保存都再进一遍系统密钥库。
     private val cipherCache = HashMap<String, String>()
     private val plainCache = HashMap<String, String>()
@@ -113,6 +116,7 @@ class Account {
             o.put("oauthTokenEndpoint", oauthTokenEndpoint)
             o.put("cryptoPass", enc("cryptoPass", cryptoPass))
             o.put("autoConnect", autoConnect)
+            o.put("lastUsed", lastUsed)
         } catch (_: JSONException) {
         }
         return o
@@ -142,6 +146,7 @@ class Account {
             a.oauthTokenEndpoint = o.optString("oauthTokenEndpoint")
             a.cryptoPass = a.dec("cryptoPass", o.optString("cryptoPass"))
             a.autoConnect = o.optBoolean("autoConnect", true)
+            a.lastUsed = o.optLong("lastUsed", 0L)
             return a
         }
     }

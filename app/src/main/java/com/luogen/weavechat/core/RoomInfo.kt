@@ -8,4 +8,7 @@ class RoomInfo {
     @JvmField var avatar: String = ""
     @JvmField var members: Int = 0
     @JvmField var joined: Boolean = false
+
+    /** Matrix join_rule：public / knock / invite / restricted；目录没给时为空。 */
+    @JvmField var joinRule: String = ""
 }

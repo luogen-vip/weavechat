@@ -98,6 +98,7 @@ class AccountStore(ctx: Context) {
                 if (acc.refreshToken.isEmpty()) acc.refreshToken = old.refreshToken
                 if (acc.cryptoPass.isEmpty()) acc.cryptoPass = old.cryptoPass
                 if (acc.deviceId.isEmpty()) acc.deviceId = old.deviceId
+                if (acc.lastUsed <= 0L) acc.lastUsed = old.lastUsed
                 list[i] = acc
                 replaced = true
                 break
@@ -105,6 +106,20 @@ class AccountStore(ctx: Context) {
         }
         if (!replaced) list.add(acc)
         write(dedupe(list))
+    }
+
+    /**
+     * 账号列表顺序：当前账号第一，上一次使用过的账号第二，其余按最近使用时间倒序。
+     * 不能只按存储顺序，否则切到另一个账号后，上一次用的那个会被压到列表中间。
+     */
+    fun ordered(currentId: String?): MutableList<Account> = synchronized(LOCK) {
+        val list = loadLocked().sortedByDescending { it.lastUsed }.toMutableList()
+        val current = currentId?.let { cid -> list.firstOrNull { it.id == cid } }
+        if (current != null) {
+            list.remove(current)
+            list.add(0, current)
+        }
+        list
     }
 
     fun remove(id: String) = synchronized(LOCK) {
@@ -124,6 +139,15 @@ class AccountStore(ctx: Context) {
 
     fun setCurrent(id: String) {
         sp.edit().putString(K_CURRENT, id).apply()
+        if (id.isEmpty()) return
+        synchronized(LOCK) {
+            val list = loadLocked()
+            val a = list.firstOrNull { it.id == id }
+            if (a != null) {
+                a.lastUsed = System.currentTimeMillis()
+                write(list)
+            }
+        }
     }
 
     fun current(): Account? {

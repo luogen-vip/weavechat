@@ -21,6 +21,8 @@ import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.VCardInfo
 import com.luogen.weavechat.proto.ChatBackend
+import com.luogen.weavechat.proto.AuthDiscovery
+import com.luogen.weavechat.proto.ServerLinks
 import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.util.ImageCache
@@ -551,8 +553,8 @@ class ProfilePane(
 
     private fun rebuildAccounts(box: LinearLayout) {
         box.removeAllViews()
-        // 当前账号永远排第一，切换账号后也立即回到顶部。
-        val all = core.accounts.accounts().sortedBy { if (it.id == account.id) 0 else 1 }
+        // 当前账号第一，上次使用的账号第二，其余按最近使用时间排。
+        val all = core.accounts.ordered(account.id)
         for (a in all) {
             val r = Ui.row(context)
             r.setPadding(
@@ -652,14 +654,14 @@ class ProfilePane(
             i.putExtra("account", account.id)
             context.startActivity(i)
         }
-        row(box, Glyph.INFO, "账号网页管理", "在浏览器里改资料、密码、设备与注销账号") {
-            val b = core.ensureBackend(account)
-            val url = if (b is MatrixBackend) b.accountManagementUrl()
-                else "https://" + account.host()
-            val i = Intent(context, WebActivity::class.java)
-            i.putExtra("url", url)
-            i.putExtra("title", "账号管理")
-            context.startActivity(i)
+        if (account.isMatrix()) {
+            row(
+                box, Glyph.LOCK, "恢复密钥",
+                "创建、查看、复制；换机或重装后用它解密历史消息"
+            ) { showRecoveryKey() }
+        }
+        row(box, Glyph.INFO, "账号网页入口", "登录、注册、改密码、看设备、重置账户都在服务器自己的页面") {
+            showAccountWeb()
         }
     }
 
@@ -668,6 +670,176 @@ class ProfilePane(
         DataTransfer.import(context as Activity, core, account, uri) { ns, nm ->
             Ui.notice(context as Activity, "导入了 $ns 个会话、$nm 条消息")
             host.onSwitched(account)
+        }
+    }
+
+    // ---------------- 服务器网页入口 / 恢复密钥 ----------------
+
+    private var pendingSaveKey: String? = null
+
+    /** 列出这台服务器真正的登录、注册、账号管理、重置入口，再让用户选。 */
+    private fun showAccountWeb() {
+        val act = context as? Activity ?: return
+        val b = core.ensureBackend(account)
+        if (b is MatrixBackend) {
+            Ui.notice(act, "正在探测这台服务器的网页入口…")
+            b.webLinks(object : ChatBackend.Callback<Array<String>> {
+                override fun onOk(value: Array<String>) {
+                    post { showWebSheet(value) }
+                }
+
+                override fun onErr(message: String) {
+                    post { Ui.notice(act, "探测失败：" + message) }
+                }
+            })
+            return
+        }
+        val known = ServerLinks.knownXmpp(account.host())
+        if (known != null) {
+            showWebSheet(arrayOf(known.login, known.register, known.manage, known.reset, known.note))
+            return
+        }
+        Ui.notice(act, "正在探测这台服务器的网页入口…")
+        Thread {
+            val au = AuthDiscovery.xmpp(account.server)
+            post {
+                showWebSheet(
+                    arrayOf(
+                        au.loginUrl, au.registerUrl, au.accountUrl, au.resetUrl, au.note
+                    )
+                )
+            }
+        }.start()
+    }
+
+    private fun showWebSheet(v: Array<String>) {
+        val act = context as? Activity ?: return
+        val login = v.getOrNull(0).orEmpty()
+        val register = v.getOrNull(1).orEmpty()
+        val manage = v.getOrNull(2).orEmpty()
+        val reset = v.getOrNull(3).orEmpty()
+        val note = v.getOrNull(4).orEmpty()
+        val s = Sheet.of(act).title("账号网页入口")
+        if (note.isNotEmpty()) s.note(note)
+        if (login.isNotEmpty()) s.item(Glyph.CHEVRON, "网页登录", Theme.ACCENT) { openWeb(login, "网页登录") }
+        if (register.isNotEmpty()) s.item(Glyph.CHEVRON, "网页注册", Theme.ACCENT) { openWeb(register, "网页注册") }
+        if (manage.isNotEmpty()) s.item(Glyph.CHEVRON, "账号管理（改密码 / 设备 / 注销）", Theme.INK) {
+            openWeb(manage, "账号管理")
+        }
+        if (reset.isNotEmpty()) s.item(Glyph.CHEVRON, "重置密码 / 重置账户", Theme.INK) {
+            openWeb(reset, "重置账户")
+        }
+        if (login.isEmpty() && register.isEmpty() && manage.isEmpty() && reset.isEmpty()) {
+            s.note("没有找到可用的网页入口，请打开服务器主页或联系管理员。")
+        }
+        s.cancelRow().show()
+    }
+
+    private fun openWeb(url: String, title: String) {
+        val act = context as? Activity ?: return
+        val i = Intent(act, WebActivity::class.java)
+        i.putExtra("url", url)
+        i.putExtra("title", title)
+        act.startActivity(i)
+    }
+
+    private fun showRecoveryKey() {
+        val b = core.ensureBackend(account)
+        if (b !is MatrixBackend) return
+        b.recoveryInfo(object : ChatBackend.Callback<Array<String>> {
+            override fun onOk(value: Array<String>) {
+                post {
+                    if (value.isEmpty()) createRecoverySheet(b)
+                    else showRecoverySheet(value, b)
+                }
+            }
+
+            override fun onErr(message: String) {
+                post { Ui.notice(context as Activity, "读取恢复密钥失败：" + message) }
+            }
+        })
+    }
+
+    private fun createRecoverySheet(b: MatrixBackend) {
+        val act = context as? Activity ?: return
+        Sheet.of(act).title("还没有恢复密钥")
+            .note(
+                "恢复密钥用来在换手机、重装或清数据后解密已备份的历史消息。" +
+                    "它只显示在本机一次，请保存到安全的地方；丢了只能用服务器重置账户重新开始。"
+            )
+            .item(Glyph.LOCK, "创建恢复密钥并开始备份", Theme.ACCENT) {
+                Ui.notice(act, "正在创建并上传密钥备份…")
+                b.createRecoveryKey(object : ChatBackend.Callback<Array<String>> {
+                    override fun onOk(value: Array<String>) {
+                        post {
+                            Ui.notice(act, "恢复密钥已创建，本机密钥已开始备份")
+                            showRecoverySheet(value, b)
+                        }
+                    }
+
+                    override fun onErr(message: String) {
+                        post { Ui.notice(act, "创建恢复密钥失败：" + message) }
+                    }
+                })
+            }
+            .cancelRow().show()
+    }
+
+    private fun showRecoverySheet(v: Array<String>, b: MatrixBackend) {
+        val act = context as? Activity ?: return
+        val key = v.getOrNull(0).orEmpty()
+        val version = v.getOrNull(1).orEmpty()
+        val enabled = v.getOrNull(2) == "1"
+        if (key.isEmpty()) {
+            createRecoverySheet(b)
+            return
+        }
+        Sheet.of(act).title("恢复密钥")
+            .note(
+                "这是这台账号的恢复密钥（备份版本 $version，" +
+                    (if (enabled) "已启用备份" else "备份尚未启用") + "）。\n\n" + key +
+                    "\n\n只给信任的人看。拿到它的人可以解密你的聊天备份。"
+            )
+            .item(Glyph.COPY, "一键复制恢复密钥", Theme.ACCENT) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("recovery key", key))
+                Ui.notice(act, "恢复密钥已复制")
+            }
+            .item(Glyph.INBOX, "保存到文件", Theme.INK) {
+                pendingSaveKey = key
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, "weavechat-recovery-key-" + account.shortName() + ".txt")
+                }
+                act.startActivityForResult(i, 2020)
+            }
+            .item(Glyph.LOCK, "立即备份当前聊天密钥", Theme.INK) {
+                b.backupNow(object : ChatBackend.Callback<Boolean> {
+                    override fun onOk(value: Boolean) {
+                        post { Ui.notice(act, if (value) "已发出密钥备份" else "没有需要备份的新密钥") }
+                    }
+
+                    override fun onErr(message: String) {
+                        post { Ui.notice(act, "备份失败：" + message) }
+                    }
+                })
+            }
+            .cancelRow().show()
+    }
+
+    /** 用户在系统文件选择器里选好位置后，把恢复密钥写成文本。 */
+    fun onRecoverySavePicked(uri: android.net.Uri?) {
+        val key = pendingSaveKey ?: return
+        pendingSaveKey = null
+        if (uri == null) return
+        try {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write((key + "\n").toByteArray(Charsets.UTF_8))
+            }
+            Ui.notice(context as Activity, "恢复密钥已保存到文件")
+        } catch (e: Exception) {
+            Ui.notice(context as Activity, "保存失败：" + e.message)
         }
     }
 
