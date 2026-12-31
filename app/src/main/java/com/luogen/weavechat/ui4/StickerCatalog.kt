@@ -21,6 +21,30 @@ object StickerCatalog {
         "stickers/" + key + (if (animated) ".webp" else ".png")
     )
 
+    /** 新增的 60 张透明贴纸：白色描边 + 轻投影，静态与动态各一套。 */
+    private val extra = listOf(
+        Triple("owl", "🦉", "猫头鹰"), Triple("fox", "🦊", "狐狸"), Triple("penguin", "🐧", "企鹅"),
+        Triple("bee", "🐝", "蜜蜂"), Triple("butterfly", "🦋", "蝴蝶"), Triple("turtle", "🐢", "乌龟"),
+        Triple("whale", "🐳", "鲸鱼"), Triple("dolphin", "🐬", "海豚"), Triple("octopus", "🐙", "章鱼"),
+        Triple("dinosaur", "🦖", "恐龙"), Triple("squirrel", "🐿️", "松鼠"), Triple("deer", "🦌", "小鹿"),
+        Triple("hedgehog", "🦔", "刺猬"), Triple("rabbit", "🐰", "兔子"), Triple("tiger", "🐯", "老虎"),
+        Triple("lion", "🦁", "狮子"), Triple("frog", "🐸", "青蛙"), Triple("unicorn", "🦄", "独角兽"),
+        Triple("boba", "🧋", "奶茶"), Triple("sushi", "🍣", "寿司"), Triple("ramen", "🍜", "拉面"),
+        Triple("dumpling", "🥟", "饺子"), Triple("hotpot", "🍲", "火锅"), Triple("popcorn", "🍿", "爆米花"),
+        Triple("donut", "🍩", "甜甜圈"), Triple("lollipop", "🍭", "棒棒糖"), Triple("avocado", "🥑", "牛油果"),
+        Triple("watermelon", "🍉", "西瓜"), Triple("grape", "🍇", "葡萄"), Triple("pancake", "🥞", "松饼"),
+        Triple("icecream", "🍦", "冰淇淋"), Triple("cake-slice", "🍰", "蛋糕"), Triple("latte", "☕", "拿铁"),
+        Triple("strawberry", "🍓", "草莓"), Triple("pizza", "🍕", "披萨"), Triple("taco", "🌮", "塔可"),
+        Triple("trophy", "🏆", "奖杯"), Triple("medal", "🥇", "金牌"), Triple("soccer", "⚽", "足球"),
+        Triple("basketball", "🏀", "篮球"), Triple("guitar", "🎸", "吉他"), Triple("headphones", "🎧", "耳机"),
+        Triple("camera", "📷", "相机"), Triple("palette", "🎨", "调色板"), Triple("bicycle", "🚲", "自行车"),
+        Triple("airplane", "✈️", "飞机"), Triple("target", "🎯", "靶心"), Triple("gamepad", "🎮", "手柄"),
+        Triple("key", "🔑", "钥匙"), Triple("lock", "🔒", "锁"), Triple("bulb", "💡", "灯泡"),
+        Triple("book", "📖", "书本"), Triple("pencil", "✏️", "铅笔"), Triple("phone", "📱", "手机"),
+        Triple("laptop", "💻", "电脑"), Triple("crystal", "🔮", "水晶球"), Triple("teddy", "🧸", "泰迪熊"),
+        Triple("present", "🎁", "礼物"), Triple("balloon", "🎈", "气球"), Triple("magicwand", "🪄", "魔法棒")
+    )
+
     val static: List<EmojiEntry> = listOf(
         s("smile", "😄", "开心", false, "开心 笑 笑脸"),
         s("heart", "❤️", "爱心", false, "爱心 喜欢 红心"),
@@ -46,7 +70,7 @@ object StickerCatalog {
         s("game", "🎮", "游戏", false, "游戏 手柄"),
         s("beer", "🍻", "干杯", false, "干杯 啤酒"),
         s("music", "🎵", "音乐", false, "音乐 音符")
-    )
+    ) + extra.map { s("st-" + it.first, it.second, it.third, false, it.third + " sticker") }
 
     private val motions = listOf(
         "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
@@ -63,7 +87,7 @@ object StickerCatalog {
         s("rocket-fly", "🚀", "火箭起飞", true, "火箭 飞"),
         s("cat-bounce", "🐱", "猫猫弹跳", true, "猫 弹跳 可爱"),
         s("crown-shine", "👑", "皇冠闪耀", true, "皇冠 闪")
-    ) + static.mapIndexed { i, base ->
+    ) + static.take(24).mapIndexed { i, base ->
         s(
             "anim-" + base.asset.removePrefix("stickers/").removeSuffix(".png"),
             base.glyph,
@@ -71,7 +95,7 @@ object StickerCatalog {
             true,
             base.keywords + " 动态 " + motions[i % motions.size]
         )
-    }
+    } + extra.map { s("anim-st-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker") }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

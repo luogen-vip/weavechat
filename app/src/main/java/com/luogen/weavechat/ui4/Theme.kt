@@ -34,7 +34,17 @@ enum class BubbleStyle(
     STAMP("stamp", "邮票", "齿孔边 + 邮戳"),
     GLASS("glass", "玻璃", "半透明 + 高光"),
     HOLO("holo", "虹膜", "渐变虹彩 + 细边"),
-    CLOUD("cloud", "云朵", "云朵边 + 小尾泡");
+    CLOUD("cloud", "云朵", "云朵边 + 小尾泡"),
+    ARCH("arch", "拱券", "拱形顶 + 方底"),
+    WAVE("wave", "波浪", "上下波浪边"),
+    FRAME("frame", "画框", "四角框条 + 细内框"),
+    LABEL("label", "吊牌", "打孔 + 挂绳"),
+    NOTE("note", "便签", "折角 + 顶部胶带"),
+    GRID("grid", "方格", "方格纸 + 手账线"),
+    CONFETTI("confetti", "彩纸", "撒落彩点"),
+    SCALLOP("scallop", "花边", "细密半圆花边"),
+    MONO("mono", "线稿", "透明底 + 墨线"),
+    TICKET("ticket", "票券", "两侧齿孔 + 虚线");
 
     fun radiusDp(): Float = when (this) {
         STICKER -> 18f
@@ -54,6 +64,16 @@ enum class BubbleStyle(
         GLASS -> 22f
         HOLO -> 18f
         CLOUD -> 28f
+        ARCH -> 24f
+        WAVE -> 18f
+        FRAME -> 10f
+        LABEL -> 12f
+        NOTE -> 8f
+        GRID -> 6f
+        CONFETTI -> 20f
+        SCALLOP -> 16f
+        MONO -> 20f
+        TICKET -> 6f
     }
 
     fun strokeDp(): Float = when (this) {
@@ -74,6 +94,16 @@ enum class BubbleStyle(
         GLASS -> 1.4f
         HOLO -> 1.6f
         CLOUD -> 1.2f
+        ARCH -> 1.6f
+        WAVE -> 1.6f
+        FRAME -> 2.2f
+        LABEL -> 1.3f
+        NOTE -> 1.2f
+        GRID -> 1.0f
+        CONFETTI -> 1.4f
+        SCALLOP -> 1.2f
+        MONO -> 1.8f
+        TICKET -> 1.4f
     }
 
     fun shadowDp(): Float = when (this) {
@@ -94,6 +124,16 @@ enum class BubbleStyle(
         GLASS -> 0f
         HOLO -> 0.8f
         CLOUD -> 1.5f
+        ARCH -> 2.2f
+        WAVE -> 2.0f
+        FRAME -> 3.2f
+        LABEL -> 2.0f
+        NOTE -> 1.8f
+        GRID -> 1.0f
+        CONFETTI -> 1.6f
+        SCALLOP -> 0f
+        MONO -> 3.6f
+        TICKET -> 2.2f
     }
 
     fun padH(): Float = when (this) {
@@ -111,6 +151,10 @@ enum class BubbleStyle(
         TAPE -> 11f
         CLOUD -> 12f
         GLASS -> 11f
+        LABEL -> 12f
+        NOTE -> 11f
+        GRID -> 11f
+        TICKET -> 11f
         else -> 10f
     }
 
@@ -137,6 +181,16 @@ enum class BubbleStyle(
         GLASS -> if (out) Theme.alpha(Theme.ACCENT_SOFT, 0.78f) else Theme.alpha(Theme.SURF, 0.78f)
         HOLO -> if (out) Theme.ACCENT_SOFT else Theme.SURF
         CLOUD -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        ARCH -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        WAVE -> if (out) Theme.ACCENT else Theme.SURF2
+        FRAME -> if (out) Theme.OUT_BG else Theme.SURF
+        LABEL -> if (out) Theme.POP else Theme.SURF2
+        NOTE -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        GRID -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        CONFETTI -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        SCALLOP -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        MONO -> Color.TRANSPARENT
+        TICKET -> if (out) Theme.ACCENT_SOFT else Theme.SURF
     }
 
     fun line(out: Boolean): Int = when (this) {
@@ -157,6 +211,16 @@ enum class BubbleStyle(
         GLASS -> Theme.alpha(Theme.INK, 0.45f)
         HOLO -> Theme.ACCENT
         CLOUD -> Theme.LINE
+        ARCH -> Theme.ACCENT
+        WAVE -> Theme.INK
+        FRAME -> Theme.INK
+        LABEL -> Theme.INK
+        NOTE -> Theme.LINE
+        GRID -> Theme.alpha(Theme.INK, 0.55f)
+        CONFETTI -> Theme.ACCENT
+        SCALLOP -> Theme.ACCENT
+        MONO -> Theme.INK
+        TICKET -> Theme.INK
     }
 
     fun textColor(out: Boolean): Int = when (this) {
@@ -167,7 +231,8 @@ enum class BubbleStyle(
         EDITORIAL -> if (out) Theme.BG else Theme.INK
         PILL -> if (out) Theme.ON_ACCENT else Theme.INK
         NEON -> if (out) Theme.ACCENT else Theme.INK
-        RIBBON, STITCH, DOUBLE, TAPE, NOTCH, ZIGZAG, STAMP, GLASS, HOLO, CLOUD -> Theme.INK
+        RIBBON, STITCH, DOUBLE, TAPE, NOTCH, ZIGZAG, STAMP, GLASS, HOLO, CLOUD,
+        ARCH, WAVE, FRAME, LABEL, NOTE, GRID, CONFETTI, SCALLOP, MONO, TICKET -> Theme.INK
     }
 
     fun hasTail(): Boolean = this == TAIL

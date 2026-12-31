@@ -1,7 +1,8 @@
 织语 WeaveChat 内置聊天背景来源
 
-这 20 张照片来自 Unsplash，遵循 Unsplash License（可免费用于商业和非商业项目，不要求署名；这里保留来源便于追溯）。
+这 40 张照片来自 Unsplash，遵循 Unsplash License（可免费用于商业和非商业项目，不要求署名；这里保留来源便于追溯）。
 照片按手机竖屏 1080×1920 裁切并压缩后随应用分发。
+
 
 01 云海晨山  https://images.unsplash.com/photo-1506905925346-21bda4d32df4
 02 云端绿脊  https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05
@@ -23,5 +24,26 @@
 18 高山冷杉  https://images.unsplash.com/photo-1511497584788-876760111969
 19 绿浪丘陵  https://images.unsplash.com/photo-1501854140801-50d01698950b
 20 雪屋湖畔  https://images.unsplash.com/photo-1510798831971-661eb04b3739
+
+21 晨曦河谷  https://images.unsplash.com/photo-1506744038136-46273834b3fb
+22 绿岭远山  https://images.unsplash.com/photo-1469474968028-56623f02e42e
+23 湖畔木屋  https://images.unsplash.com/photo-1470770841072-f978cf4d019e
+24 红岩公路  https://images.unsplash.com/photo-1500530855697-b586d89ba3ee
+25 鹿野松林  https://images.unsplash.com/photo-1472396961693-142e6e269027
+26 峡谷镜湖  https://images.unsplash.com/photo-1439853949127-fa647821eba0
+27 雪峰孤岭  https://images.unsplash.com/photo-1454496522488-7a8e488e8606
+28 镜面山湖  https://images.unsplash.com/photo-1464278533981-50106e6176b1
+29 赤壁林海  https://images.unsplash.com/photo-1443632864897-14973fa006cf
+30 野花微光  https://images.unsplash.com/photo-1465146344425-f00d5f5c8f07
+31 草原孤树  https://images.unsplash.com/photo-1502082553048-f009c37129b9
+32 巨树根系  https://images.unsplash.com/photo-1518495973542-4542c06a5843
+33 蕨叶森林  https://images.unsplash.com/photo-1497250681960-ef046c08a56e
+34 林间金雾  https://images.unsplash.com/photo-1523712999610-f77fbcfc3843
+35 海上暮云  https://images.unsplash.com/photo-1475924156734-496f6cac6ec1
+36 云中雪岭  https://images.unsplash.com/photo-1505765050516-f72dcac9c60e
+37 林冠漩涡  https://images.unsplash.com/photo-1513836279014-a89f7a76ae86
+38 蓝湖群岛  https://images.unsplash.com/photo-1497436072909-60f360e1d4b1
+39 远山淡影  https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1
+40 绿浪山脊  https://images.unsplash.com/photo-1500534314209-a25ddb2bd429
 
 License: https://unsplash.com/license

@@ -43,7 +43,27 @@ object BuiltinBackgrounds {
         Item("bg-17", "红岩荒原"),
         Item("bg-18", "高山冷杉"),
         Item("bg-19", "绿浪丘陵"),
-        Item("bg-20", "雪屋湖畔")
+        Item("bg-20", "雪屋湖畔"),
+        Item("bg-21", "晨曦河谷"),
+        Item("bg-22", "绿岭远山"),
+        Item("bg-23", "湖畔木屋"),
+        Item("bg-24", "红岩公路"),
+        Item("bg-25", "鹿野松林"),
+        Item("bg-26", "峡谷镜湖"),
+        Item("bg-27", "雪峰孤岭"),
+        Item("bg-28", "镜面山湖"),
+        Item("bg-29", "赤壁林海"),
+        Item("bg-30", "野花微光"),
+        Item("bg-31", "草原孤树"),
+        Item("bg-32", "巨树根系"),
+        Item("bg-33", "蕨叶森林"),
+        Item("bg-34", "林间金雾"),
+        Item("bg-35", "海上暮云"),
+        Item("bg-36", "云中雪岭"),
+        Item("bg-37", "林冠漩涡"),
+        Item("bg-38", "蓝湖群岛"),
+        Item("bg-39", "远山淡影"),
+        Item("bg-40", "绿浪山脊")
     )
 
     fun all(): List<Item> = items

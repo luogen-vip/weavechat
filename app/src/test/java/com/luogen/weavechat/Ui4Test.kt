@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
@@ -37,6 +38,7 @@ import com.luogen.weavechat.ui4.BuiltinBackgrounds
 import com.luogen.weavechat.ui4.BubbleStyle
 import com.luogen.weavechat.ui4.SignInActivity
 import com.luogen.weavechat.ui4.Skin
+import com.luogen.weavechat.ui4.StickerCatalog
 import com.luogen.weavechat.ui4.Theme
 import com.luogen.weavechat.ui4.ThreadActivity
 import com.luogen.weavechat.ui4.Ui
@@ -720,8 +722,8 @@ class Ui4Test {
         val open = ThreadActivity::class.java.getDeclaredMethod("showBuiltinBackgrounds")
         open.isAccessible = true
         open.invoke(a)
-        // 20 张缩略图在后台线程解码，等它们回主线程再截图，避免截到空白格。
-        Thread.sleep(3500)
+        // 40 张缩略图在后台线程解码，等它们回主线程再截图，避免截到空白格。
+        Thread.sleep(6000)
         idle()
         val content = a.findViewById<ViewGroup>(android.R.id.content)
         assertNotNull("必须弹出内置背景网格", findText(content, "内置背景 · 这个聊天"))
@@ -746,6 +748,61 @@ class Ui4Test {
             assertEquals("右上角必须透明：" + name, 0, bmp.getPixel(bmp.width - 1, 0) ushr 24)
             assertEquals("左下角必须透明：" + name, 0, bmp.getPixel(0, bmp.height - 1) ushr 24)
             assertEquals("右下角必须透明：" + name, 0, bmp.getPixel(bmp.width - 1, bmp.height - 1) ushr 24)
+        }
+    }
+
+    @Test
+    fun imageViewerUsesZoomSurfaceInsteadOfStaticBitmap() {
+        val h = ContextHolder()
+        seed(h)
+        Theme.save(ApplicationProvider.getApplicationContext(), false)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val file = java.io.File(app.cacheDir, "viewer-test.png")
+        val bmp = Bitmap.createBitmap(1200, 1800, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(0xFF4A90E2.toInt())
+        val cv = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.color = 0xFFFFFFFF.toInt()
+        cv.drawCircle(600f, 700f, 260f, paint)
+        paint.color = 0xFF1B2A4A.toInt()
+        cv.drawRect(240f, 1100f, 960f, 1280f, paint)
+        java.io.FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 92, it) }
+        val i = Intent(app, ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val m = Msg()
+        m.localPath = file.absolutePath
+        m.kind = "image"
+        m.mediaUrl = file.absolutePath
+        val show = ThreadActivity::class.java.getDeclaredMethod("showImage", Msg::class.java)
+        show.isAccessible = true
+        show.invoke(a, m)
+        idle()
+        Thread.sleep(900)
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        val zoom = content.findViewWithTag<View>("zoomImage")
+        assertNotNull("大图查看器必须是 ZoomImageView", zoom)
+        assertEquals(ImageView.ScaleType.MATRIX, (zoom as ImageView).scaleType)
+        shoot(a, "27-image-viewer.png")
+        c.pause().stop().destroy()
+    }
+
+    @Test
+    fun stickerCatalogHasEightyFourStaticAndNinetyTwoAnimated() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertEquals(84, StickerCatalog.static.size)
+        assertEquals(92, StickerCatalog.animated.size)
+        assertEquals(84, StickerCatalog.static.map { it.asset }.distinct().size)
+        assertEquals(92, StickerCatalog.animated.map { it.asset }.distinct().size)
+        for (e in StickerCatalog.static + StickerCatalog.animated) {
+            val path = e.asset.removePrefix("stickers/")
+            app.assets.open("stickers/" + path).close()
         }
     }
 
@@ -1414,9 +1471,9 @@ class Ui4Test {
     }
 
     @Test
-    fun twentyBuiltinBackgroundsAreRealAndScoped() {
+    fun fortyBuiltinBackgroundsAreRealAndScoped() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        assertEquals(20, BuiltinBackgrounds.all().size)
+        assertEquals(40, BuiltinBackgrounds.all().size)
         val first = BuiltinBackgrounds.key("bg-01")
         for (item in BuiltinBackgrounds.all()) {
             val bmp = BuiltinBackgrounds.decode(app, BuiltinBackgrounds.key(item.id), 160)

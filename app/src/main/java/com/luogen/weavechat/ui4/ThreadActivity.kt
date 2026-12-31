@@ -2233,7 +2233,33 @@ class ThreadActivity : Activity(), Core.Listener {
         val s = Sheet.of(this).title(
             if (pendingBgAll) "内置背景 · 全部聊天" else "内置背景 · 这个聊天"
         )
-        s.note("共 20 张真实风景照片，已按手机竖屏裁切，平板会铺满显示。选一张立即生效。")
+        s.note("共 40 张真实风景照片，已按手机竖屏裁切，平板会铺满显示。选一张立即生效。")
+        val scope = Ui.row(this)
+        scope.gravity = Gravity.CENTER_VERTICAL
+        scope.setPadding(Ui.dp(this, 14f), 0, Ui.dp(this, 14f), Ui.dp(this, 6f))
+        val scopeLabel = Ui.mono(this, "应用到", 10f, Theme.SUB)
+        scope.addView(scopeLabel)
+        val onlyOne = Ui.pill(this, "这个聊天", !pendingBgAll, Runnable {
+            if (pendingBgAll) {
+                pendingBgAll = false
+                s.dismiss()
+                showBuiltinBackgrounds()
+            }
+        })
+        val lp1 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
+        lp1.leftMargin = Ui.dp(this, 8f)
+        scope.addView(onlyOne, lp1)
+        val allChats = Ui.pill(this, "全部聊天", pendingBgAll, Runnable {
+            if (!pendingBgAll) {
+                pendingBgAll = true
+                s.dismiss()
+                showBuiltinBackgrounds()
+            }
+        })
+        val lp2 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32f))
+        lp2.leftMargin = Ui.dp(this, 6f)
+        scope.addView(allChats, lp2)
+        s.custom(scope)
         val grid = Ui.col(this)
         grid.setPadding(Ui.dp(this, 12f), 0, Ui.dp(this, 12f), 0)
         for (chunk in BuiltinBackgrounds.all().chunked(4)) {
@@ -3611,25 +3637,27 @@ class ThreadActivity : Activity(), Core.Listener {
         s.cancelRow().show()
     }
 
-    /** 看大图：双指缩放、拖动，支持保存；返回键关闭。 */
+    /** 看大图：双指缩放、拖动、双击放大；动态 WebP/GIF 在查看器里继续播放。 */
+    @android.annotation.SuppressLint("NewApi")
     private fun showImage(m: Msg) {
         val holder = FrameLayout(this)
-        holder.setBackgroundColor(0xF2000000.toInt())
-        val iv = ImageView(this)
-        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        holder.setBackgroundColor(0xFF000000.toInt())
+        val zoom = ZoomImageView(this)
+        zoom.tag = "zoomImage"
         holder.addView(
-            iv,
+            zoom,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
-        val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
-        val bmp = ImageCache.get(this).peek(url)
-        if (bmp != null) iv.setImageBitmap(bmp)
-        else ImageCache.get(this).load(account.id, url) { b ->
-            if (b != null) iv.setImageBitmap(b)
-        }
+        val progress = Ui.text(this, "正在打开…", 13f, 0xCCFFFFFF.toInt())
+        progress.gravity = Gravity.CENTER
+        holder.addView(progress, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        ))
         val root = findViewById<ViewGroup>(android.R.id.content)
         root.addView(
             holder,
@@ -3645,7 +3673,7 @@ class ThreadActivity : Activity(), Core.Listener {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.START
         ))
-        close.setOnClickListener { root.removeView(holder) }
+        close.setOnClickListener { closeImageOverlay(root, holder) }
         val save = Ui.text(this, "保存", 14f, 0xFFFFFFFF.toInt())
         save.setPadding(Ui.dp(this, 14f), Ui.dp(this, 16f), Ui.dp(this, 14f), Ui.dp(this, 16f))
         holder.addView(save, FrameLayout.LayoutParams(
@@ -3654,20 +3682,122 @@ class ThreadActivity : Activity(), Core.Listener {
             Gravity.TOP or Gravity.END
         ))
         save.setOnClickListener { saveMedia(m) }
-        var scale = 1f
-        val det = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(d: ScaleGestureDetector): Boolean {
-                scale = (scale * d.scaleFactor).coerceIn(1f, 5f)
-                iv.scaleX = scale
-                iv.scaleY = scale
-                return true
+        val hint = Ui.text(this, "双指缩放 · 双击放大 · 单指拖动", 11f, 0x99FFFFFF.toInt())
+        hint.gravity = Gravity.CENTER
+        hint.setPadding(0, Ui.dp(this, 10f), 0, Ui.dp(this, 16f))
+        holder.addView(hint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ))
+
+        val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
+        val local = !TextUtils.isEmpty(m.localPath) && File(m.localPath).exists()
+        val animatedHint = try {
+            org.json.JSONObject(m.extra).optBoolean("animated", false)
+        } catch (_: Exception) { false }
+        val animatedFile = animatedHint ||
+            (local && (m.localPath.endsWith(".webp", true) || m.localPath.endsWith(".gif", true)))
+        if (local) {
+            Thread {
+                var d: android.graphics.drawable.Drawable? = null
+                var owned: Bitmap? = null
+                try {
+                    if (animatedFile && Build.VERSION.SDK_INT >= 28) {
+                        d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(File(m.localPath)))
+                    }
+                    if (d == null) {
+                        owned = decodeViewerBitmap(m.localPath)
+                        if (owned != null) d = android.graphics.drawable.BitmapDrawable(resources, owned)
+                    }
+                } catch (_: Throwable) {
+                }
+                val result = d
+                runOnUiThread {
+                    if (holder.parent == null || isFinishing) return@runOnUiThread
+                    progress.visibility = View.GONE
+                    if (result == null) {
+                        Ui.notice(this@ThreadActivity, "图片打开失败")
+                        return@runOnUiThread
+                    }
+                    if (result is android.graphics.drawable.AnimatedImageDrawable) {
+                        result.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
+                        result.start()
+                    }
+                    zoom.showDrawable(result)
+                    if (result is android.graphics.drawable.AnimatedImageDrawable) result.start()
+                }
+            }.start()
+        } else if (animatedFile && Build.VERSION.SDK_INT >= 28) {
+            // 远程动态贴纸/GIF 不能只拿 ImageCache 的首帧 Bitmap，要原始字节重新解码。
+            Thread {
+                val raw = ImageCache.get(this).bytes(account.id, url)
+                var d: android.graphics.drawable.Drawable? = null
+                if (raw != null) {
+                    try {
+                        d = ImageDecoder.decodeDrawable(
+                            ImageDecoder.createSource(java.nio.ByteBuffer.wrap(raw))
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+                val result = d
+                runOnUiThread {
+                    if (holder.parent == null || isFinishing) return@runOnUiThread
+                    progress.visibility = View.GONE
+                    if (result != null) {
+                        zoom.showDrawable(result)
+                        if (result is android.graphics.drawable.AnimatedImageDrawable) {
+                            result.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
+                            result.start()
+                        }
+                    } else {
+                        ImageCache.get(this@ThreadActivity).load(account.id, url) { b ->
+                            if (holder.parent == null || isFinishing) return@load
+                            if (b != null) zoom.showDrawable(android.graphics.drawable.BitmapDrawable(resources, b))
+                            else Ui.notice(this@ThreadActivity, "图片下载失败，请重试")
+                        }
+                    }
+                }
+            }.start()
+        } else {
+            val cached = ImageCache.get(this).peek(url)
+            if (cached != null) {
+                progress.visibility = View.GONE
+                zoom.showDrawable(android.graphics.drawable.BitmapDrawable(resources, cached))
+            } else {
+                ImageCache.get(this).load(account.id, url) { b ->
+                    if (holder.parent == null || isFinishing) return@load
+                    progress.visibility = View.GONE
+                    if (b != null) zoom.showDrawable(android.graphics.drawable.BitmapDrawable(resources, b))
+                    else Ui.notice(this@ThreadActivity, "图片下载失败，请重试")
+                }
             }
-        })
-        iv.setOnTouchListener { _, ev ->
-            det.onTouchEvent(ev)
-            true
         }
         holder.tag = "imageOverlay"
+    }
+
+    /** 查看器单独解一张大图；不用聊天缩略图的 1280 上限，放大后仍然清楚。 */
+    private fun decodeViewerBitmap(path: String): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options()
+            bounds.inJustDecodeBounds = true
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2600) sample *= 2
+            val o = BitmapFactory.Options()
+            o.inSampleSize = sample
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888
+            BitmapFactory.decodeFile(path, o)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun closeImageOverlay(root: ViewGroup, holder: View) {
+        (holder.findViewWithTag<View>("zoomImage") as? ZoomImageView)?.showDrawable(null)
+        root.removeView(holder)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -3693,6 +3823,9 @@ class ThreadActivity : Activity(), Core.Listener {
             // 否则画面没了，声音还在后台响，或者 MediaPlayer 一直占着。
             if (overlay.tag == "audioOverlay") stopOverlayAudio()
             if (overlay.tag == "videoOverlay") stopVideoIn(overlay)
+            if (overlay.tag == "imageOverlay") {
+                (overlay.findViewWithTag<View>("zoomImage") as? ZoomImageView)?.showDrawable(null)
+            }
             releaseInlineAudio()
             root.removeView(overlay)
             return

@@ -98,6 +98,15 @@ class ImageCache private constructor(ctx: Context) {
         }
     }
 
+    /** 查看器要原始字节解码动态图，不能只拿 Bitmap；失败返回 null。 */
+    fun bytes(accountId: String, url: String): ByteArray? {
+        return try {
+            open(accountId, url)?.use { it.readBytes() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     @Throws(Exception::class)
     private fun decode(accountId: String, url: String): Bitmap? {
         // 只打开一次、只读一次：以前先读一遍算尺寸，再打开读一遍解码，网络图片要下两次。

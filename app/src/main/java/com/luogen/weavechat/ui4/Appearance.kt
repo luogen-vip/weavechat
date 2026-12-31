@@ -12,7 +12,7 @@ import android.widget.TextView
 import com.luogen.weavechat.core.ChatPrefs
 
 /**
- * 外观选择：八套界面风格和十七种真实气泡。
+ * 外观选择：八套界面风格和二十七种真实气泡。
  *
  * 预览不是文字列表，也不是画一张示意图：界面预览用对应皮肤实际创建 Ui 控件，
  * 气泡预览用 Ui.BubbleBg 实际绘制，用户看到的就是切换后的样子。

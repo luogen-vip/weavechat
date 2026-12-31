@@ -23,14 +23,27 @@ object EmojiCatalog {
     const val FACE = 1
     const val GESTURE = 2
     const val SYMBOL = 3
-    const val STICKER_STATIC = 4
-    const val STICKER_ANIMATED = 5
+    const val ANIMAL = 4
+    const val FOOD = 5
+    const val ACTIVITY = 6
+    const val OBJECT = 7
+    const val STICKER_STATIC = 8
+    const val STICKER_ANIMATED = 9
 
-    val tabs = listOf("常用", "表情", "手势", "符号", "静态贴纸", "动态贴纸")
+    val tabs = listOf("常用", "表情", "手势", "符号", "动物", "美食", "活动", "物品", "静态贴纸", "动态贴纸")
 
     private fun e(g: String, n: String, t: Int, k: String = "") = EmojiEntry(g, n, t, false, false, k)
     private fun s(g: String, n: String, t: Int = STICKER_STATIC, animated: Boolean = false, k: String = "") =
         EmojiEntry(g, n, t, animated, true, k)
+
+    /** 一行一个：emoji|中文名|搜索词。用紧凑文本扩充大类，避免几百个 e(...) 把文件撑成流水账。 */
+    private fun pack(t: Int, raw: String): List<EmojiEntry> = raw.trim().lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { line ->
+            val p = line.split('|')
+            e(p[0], p.getOrElse(1) { p[0] }, t, p.getOrElse(2) { "" })
+        }
 
     val all: List<EmojiEntry> = listOf(
         // 常用
@@ -414,6 +427,413 @@ object EmojiCatalog {
         s("👑", "皇冠 动", STICKER_ANIMATED, true, "crown"),
         s("🎮", "游戏 动", STICKER_ANIMATED, true, "game"),
         s("💯", "满分 动", STICKER_ANIMATED, true, "100")
+    ) + pack(
+        ANIMAL, """
+🐶|狗|dog puppy
+🐱|猫|cat
+🐭|老鼠|mouse
+🐹|仓鼠|hamster
+🐰|兔子|rabbit
+🦊|狐狸|fox
+🐻|熊|bear
+🐼|熊猫|panda
+🐨|考拉|koala
+🐯|老虎|tiger
+🦁|狮子|lion
+🐮|牛|cow
+🐷|猪|pig
+🐸|青蛙|frog
+🐵|猴子|monkey
+🐔|鸡|chicken
+🐧|企鹅|penguin
+🐦|小鸟|bird
+🐤|小鸡|chick
+🦆|鸭子|duck
+🦅|老鹰|eagle
+🦉|猫头鹰|owl
+🦇|蝙蝠|bat
+🐺|狼|wolf
+🐗|野猪|boar
+🐴|马|horse
+🦄|独角兽|unicorn
+🐝|蜜蜂|bee
+🐛|毛毛虫|bug
+🦋|蝴蝶|butterfly
+🐌|蜗牛|snail
+🐞|瓢虫|ladybug
+🐜|蚂蚁|ant
+🕷️|蜘蛛|spider
+🐢|乌龟|turtle
+🐍|蛇|snake
+🦎|蜥蜴|lizard
+🐙|章鱼|octopus
+🦑|鱿鱼|squid
+🦐|虾|shrimp
+🦀|螃蟹|crab
+🐡|河豚|puffer
+🐠|热带鱼|fish
+🐟|鱼|fish
+🐬|海豚|dolphin
+🐳|鲸鱼|whale
+🦈|鲨鱼|shark
+🦭|海豹|seal
+🐊|鳄鱼|crocodile
+🦓|斑马|zebra
+🦒|长颈鹿|giraffe
+🦘|袋鼠|kangaroo
+🦬|野牛|bison
+🐎|马|horse
+🐖|猪|pig
+🐏|公羊|ram
+🐑|绵羊|sheep
+🦙|羊驼|llama
+🐐|山羊|goat
+🦌|鹿|deer
+🐕|狗|dog
+🐩|贵宾犬|poodle
+🐈|猫|cat
+🐓|公鸡|rooster
+🦃|火鸡|turkey
+🦚|孔雀|peacock
+🦜|鹦鹉|parrot
+🦢|天鹅|swan
+🦩|火烈鸟|flamingo
+🕊️|白鸽|dove
+🐇|兔子|rabbit
+🦝|浣熊|raccoon
+🦨|臭鼬|skunk
+🦡|獾|badger
+🦫|河狸|beaver
+🦦|水獭|otter
+🦥|树懒|sloth
+🐿️|松鼠|squirrel
+🦔|刺猬|hedgehog
+"""
+    ) + pack(
+        FOOD, """
+🍏|青苹果|apple
+🍎|苹果|apple
+🍐|梨|pear
+🍊|橘子|orange
+🍋|柠檬|lemon
+🍌|香蕉|banana
+🍉|西瓜|watermelon
+🍇|葡萄|grape
+🍓|草莓|strawberry
+🫐|蓝莓|blueberry
+🍈|甜瓜|melon
+🍒|樱桃|cherry
+🍑|桃子|peach
+🥭|芒果|mango
+🍍|菠萝|pineapple
+🥥|椰子|coconut
+🥝|猕猴桃|kiwi
+🍅|番茄|tomato
+🍆|茄子|eggplant
+🥑|牛油果|avocado
+🥦|西兰花|broccoli
+🥬|青菜|leafy
+🥒|黄瓜|cucumber
+🌶️|辣椒|chili
+🫑|甜椒|pepper
+🌽|玉米|corn
+🥕|胡萝卜|carrot
+🫒|橄榄|olive
+🧄|大蒜|garlic
+🧅|洋葱|onion
+🥔|土豆|potato
+🍠|红薯|sweet potato
+🥐|可颂|croissant
+🥯|贝果|bagel
+🍞|面包|bread
+🥖|法棍|baguette
+🥨|椒盐卷饼|pretzel
+🧀|奶酪|cheese
+🥚|鸡蛋|egg
+🍳|煎蛋|fried egg
+🧈|黄油|butter
+🥞|松饼|pancake
+🧇|华夫饼|waffle
+🥓|培根|bacon
+🥩|牛排|steak
+🍗|鸡腿|chicken leg
+🍖|肉|meat
+🦴|骨头|bone
+🌭|热狗|hotdog
+🍔|汉堡|burger
+🍟|薯条|fries
+🍕|披萨|pizza
+🫓|烤饼|flatbread
+🥪|三明治|sandwich
+🥙|口袋饼|pita
+🧆|炸丸子|falafel
+🌮|塔可|taco
+🌯|卷饼|burrito
+🥗|沙拉|salad
+🥘|炖菜|paella
+🫕|火锅|hotpot
+🥫|罐头|can
+🍝|意面|pasta
+🍜|拉面|ramen
+🍲|汤|soup
+🍛|咖喱饭|curry
+🍣|寿司|sushi
+🍱|便当|bento
+🥟|饺子|dumpling
+🦪|生蚝|oyster
+🍤|炸虾|shrimp
+🍙|饭团|rice ball
+🍚|米饭|rice
+🍘|米饼|rice cracker
+🍥|鱼板|fish cake
+🥠|幸运饼|fortune cookie
+🥮|月饼|mooncake
+🍢|关东煮|oden
+🍡|团子|dango
+🍧|刨冰|shaved ice
+🍨|冰淇淋|ice cream
+🍦|甜筒|icecream
+🥧|派|pie
+🧁|纸杯蛋糕|cupcake
+🍰|蛋糕|cake
+🎂|生日蛋糕|birthday cake
+🍮|布丁|pudding
+🍭|棒棒糖|lollipop
+🍬|糖果|candy
+🍫|巧克力|chocolate
+🍿|爆米花|popcorn
+🍩|甜甜圈|donut
+🍪|饼干|cookie
+🌰|栗子|chestnut
+🥜|花生|peanut
+🍯|蜂蜜|honey
+🥛|牛奶|milk
+🍼|奶瓶|baby bottle
+🫖|茶壶|teapot
+☕|咖啡|coffee
+🍵|茶|tea
+🧃|果汁|juice
+🥤|饮料|drink
+🧋|奶茶|boba
+🍶|清酒|sake
+🍺|啤酒|beer
+🍻|干杯|cheers
+🥂|香槟|champagne
+🍷|红酒|wine
+🥃|威士忌|whisky
+🍸|鸡尾酒|cocktail
+🍹|果汁酒|tropical
+🧉|马黛茶|mate
+🍾|香槟瓶|champagne
+"""
+    ) + pack(
+        ACTIVITY, """
+⚽|足球|soccer
+🏀|篮球|basketball
+🏈|橄榄球|football
+⚾|棒球|baseball
+🥎|垒球|softball
+🎾|网球|tennis
+🏐|排球|volleyball
+🏉|橄榄球|rugby
+🥏|飞盘|frisbee
+🎱|台球|billiards
+🪀|悠悠球|yoyo
+🏓|乒乓|pingpong
+🏸|羽毛球|badminton
+🏒|冰球|hockey
+🏑|曲棍球|field hockey
+🥍|长曲棍球|lacrosse
+🏏|板球|cricket
+🪃|回旋镖|boomerang
+🥅|球门|goal
+⛳|高尔夫|golf
+🪁|风筝|kite
+🏹|射箭|archery
+🎣|钓鱼|fishing
+🤿|潜水|diving
+🥊|拳击|boxing
+🥋|武术|martial arts
+🎽|运动服|running shirt
+🛹|滑板|skateboard
+🛼|轮滑|roller skate
+🛷|雪橇|sled
+🥌|冰壶|curling
+🎿|滑雪|ski
+⛷️|滑雪者|skier
+🏂|单板滑雪|snowboard
+🪂|滑翔伞|parachute
+🏋️|举重|weightlifting
+🤼|摔跤|wrestling
+🤸|侧手翻|cartwheel
+⛹️|运球|basketball player
+🤺|击剑|fencing
+🤾|手球|handball
+🏌️|高尔夫|golfer
+🏇|赛马|horse racing
+🧘|瑜伽|yoga
+🏄|冲浪|surfing
+🏊|游泳|swimming
+🤽|水球|water polo
+🚣|划船|rowing
+🧗|攀岩|climbing
+🚵|山地车|mountain bike
+🚴|骑车|cycling
+🎪|马戏团|circus
+🎭|戏剧|theater
+🎨|调色板|palette
+🎬|打板|movie
+🎤|麦克风|microphone
+🎧|耳机|headphones
+🎼|乐谱|sheet music
+🎹|钢琴|piano
+🥁|鼓|drum
+🪘|长鼓|conga
+🎷|萨克斯|sax
+🎺|小号|trumpet
+🪗|手风琴|accordion
+🎸|吉他|guitar
+🪕|班卓琴|banjo
+🎻|小提琴|violin
+🎲|骰子|dice
+♟️|棋子|chess
+🎯|靶心|target
+🎳|保龄球|bowling
+🎮|游戏手柄|gamepad
+🎰|老虎机|slot
+🧩|拼图|puzzle
+"""
+    ) + pack(
+        OBJECT, """
+⌚|手表|watch
+📱|手机|phone
+💻|电脑|laptop
+⌨️|键盘|keyboard
+🖥️|显示器|desktop
+🖨️|打印机|printer
+🖱️|鼠标|mouse
+🕹️|摇杆|joystick
+💽|光盘|disk
+💾|软盘|floppy
+💿|光盘|cd
+📀|dvd|dvd
+📼|录像带|vhs
+📷|相机|camera
+📸|闪光灯相机|camera flash
+📹|摄像机|video camera
+🎥|电影机|movie camera
+📽️|放映机|projector
+🎞️|胶片|film
+📞|电话|phone
+☎️|座机|telephone
+📟|寻呼机|pager
+📠|传真|fax
+📺|电视|tv
+📻|收音机|radio
+🎙️|录音棚话筒|studio mic
+🧭|指南针|compass
+⏱️|秒表|stopwatch
+⏲️|计时器|timer
+⏰|闹钟|alarm
+🕰️|座钟|clock
+⌛|沙漏|hourglass
+📡|卫星天线|satellite
+🔋|电池|battery
+🔌|插头|plug
+💡|灯泡|idea
+🔦|手电筒|flashlight
+🕯️|蜡烛|candle
+🪔|油灯|oil lamp
+🧯|灭火器|extinguisher
+🛢️|油桶|oil drum
+💸|飞钱|money
+💵|美元|dollar
+💴|日元|yen
+💶|欧元|euro
+💷|英镑|pound
+🪙|硬币|coin
+💰|钱袋|money bag
+💳|银行卡|card
+🧾|收据|receipt
+💎|钻石|diamond
+⚖️|天平|scale
+🧰|工具箱|toolbox
+🔧|扳手|wrench
+🔨|锤子|hammer
+⚒️|锤镐|tools
+🛠️|工具|tools
+⛏️|镐|pick
+🪚|锯子|saw
+🔩|螺母|nut
+⚙️|齿轮|gear
+🧱|砖|brick
+⛓️|链条|chain
+🧲|磁铁|magnet
+💣|炸弹|bomb
+🧨|爆竹|firecracker
+🪓|斧头|axe
+🔪|刀|knife
+🗡️|匕首|dagger
+⚔️|交叉剑|swords
+🛡️|盾牌|shield
+⚰️|棺材|coffin
+🏺|陶罐|amphora
+🔮|水晶球|crystal ball
+📿|念珠|beads
+🧿|护身符|amulet
+💈|理发店|barber
+⚗️|蒸馏器|alembic
+🔭|望远镜|telescope
+🔬|显微镜|microscope
+🩹|创可贴|bandage
+🩺|听诊器|stethoscope
+🩻|X光|xray
+💊|药丸|pill
+💉|针筒|syringe
+🧬|DNA|dna
+🦠|微生物|microbe
+🧫|培养皿|petri
+🧪|试管|test tube
+🌡️|温度计|thermometer
+🧹|扫帚|broom
+🧺|篮子|basket
+🧻|卷纸|toilet paper
+🚽|马桶|toilet
+🚿|淋浴|shower
+🛁|浴缸|bathtub
+🧼|肥皂|soap
+🪥|牙刷|toothbrush
+🪒|剃刀|razor
+🧽|海绵|sponge
+🪣|水桶|bucket
+🧴|乳液|lotion
+🔑|钥匙|key
+🗝️|旧钥匙|old key
+🚪|门|door
+🪑|椅子|chair
+🛋️|沙发|sofa
+🛏️|床|bed
+🛌|睡觉|sleeping
+🧸|泰迪熊|teddy
+🪆|套娃|nesting doll
+🖼️|画框|picture
+🪞|镜子|mirror
+🪟|窗户|window
+🛍️|购物袋|shopping bag
+🛒|购物车|cart
+🎁|礼物|gift
+🎈|气球|balloon
+🎏|鲤鱼旗|carp flag
+🎀|蝴蝶结|ribbon
+🪄|魔法棒|magic wand
+🪅|皮纳塔|pinata
+🎊|彩球|confetti
+🎉|彩带|party
+🎎|人偶|dolls
+🏮|灯笼|lantern
+🎐|风铃|wind chime
+🧧|红包|red envelope
+"""
     )
 
     fun tab(t: Int): List<EmojiEntry> = all.filter { it.tab == t }
