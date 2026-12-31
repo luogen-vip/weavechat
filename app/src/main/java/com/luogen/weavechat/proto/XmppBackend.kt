@@ -613,7 +613,10 @@ class XmppBackend(
             if (x.bodiesCount == 0) return
             val body = x.bodies.firstOrNull()?.toString().orEmpty()
             if (body.contains("<") && body.length < 20000) {
-                msg.extra = JSONObject().put("html", body).toString()
+                // 保留位置/名片等已写入的结构化字段，HTML 只是附加信息，不能覆盖它们。
+                val ex = try { JSONObject(msg.extra ?: "{}") } catch (_: Exception) { JSONObject() }
+                ex.put("html", body)
+                msg.extra = ex.toString()
             }
         } catch (_: Exception) {
         }
