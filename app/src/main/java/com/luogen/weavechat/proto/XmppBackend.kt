@@ -259,8 +259,12 @@ class XmppBackend(
         Thread({
             try {
                 if (!OmemoService.isServiceRegistered()) {
+                    // Smack 的 SignalOmemoService 在 setup() 里会检查 GPLv3 许可确认；
+                    // 之前先 setup() 再 acknowledgeLicense()，必然抛
+                    // “smack-omemo-signal is licensed ... Please call acknowledgeLicense() prior to setup()”。
+                    // 许可确认必须放在 setup 之前，这是 OMEMO 一直不可用的根因。
+                    SignalOmemoService.acknowledgeLicense()
                     SignalOmemoService.setup()
-                    try { SignalOmemoService.acknowledgeLicense() } catch (_: Throwable) {}
                 }
                 val om = OmemoManager.getInstanceFor(c)
                 om.setTrustCallback(object : OmemoTrustCallback {

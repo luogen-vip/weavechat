@@ -759,6 +759,9 @@ object Ui {
                 BubbleStyle.ARCH -> buildArch()
                 BubbleStyle.WAVE -> buildWave()
                 BubbleStyle.SCALLOP -> buildScallop()
+                BubbleStyle.OCTAGON -> buildOctagon()
+                BubbleStyle.HEX -> buildHex()
+                BubbleStyle.PIXEL -> buildPixel()
                 else -> path.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
             }
             if (style.hasTail()) {
@@ -797,6 +800,8 @@ object Ui {
                 edge.pathEffect = DashPathEffect(floatArrayOf(Theme.dp(ctx, 5f).toFloat(), Theme.dp(ctx, 4f).toFloat()), 0f)
             } else if (style == BubbleStyle.STAMP) {
                 edge.pathEffect = DashPathEffect(floatArrayOf(Theme.dp(ctx, 2f).toFloat(), Theme.dp(ctx, 5f).toFloat()), 0f)
+            } else if (style == BubbleStyle.CHALK) {
+                edge.pathEffect = DashPathEffect(floatArrayOf(Theme.dp(ctx, 8f).toFloat(), Theme.dp(ctx, 5f).toFloat()), 0f)
             } else if (style != BubbleStyle.DOUBLE) {
                 edge.pathEffect = null
             }
@@ -827,6 +832,16 @@ object Ui {
             if (style == BubbleStyle.GRID) drawGrid(cv)
             if (style == BubbleStyle.CONFETTI) drawConfetti(cv)
             if (style == BubbleStyle.TICKET) drawTicket(cv)
+            if (style == BubbleStyle.QUOTE) drawQuote(cv)
+            if (style == BubbleStyle.PIXEL) drawPixel(cv)
+            if (style == BubbleStyle.OCTAGON) drawOctagon(cv)
+            if (style == BubbleStyle.CASSETTE) drawCassette(cv)
+            if (style == BubbleStyle.CLIP) drawClip(cv)
+            if (style == BubbleStyle.HEX) drawHex(cv)
+            if (style == BubbleStyle.ORIGAMI) drawOrigami(cv)
+            if (style == BubbleStyle.CHALK) drawChalk(cv)
+            if (style == BubbleStyle.FROST) drawFrost(cv)
+            if (style == BubbleStyle.RADIO) drawRadio(cv)
         }
 
         private fun buildNotch() {
@@ -940,6 +955,226 @@ object Ui {
                 x = nx
             }
             path.close()
+        }
+
+
+        private fun buildOctagon() {
+            val c = minOf(Theme.dp(ctx, 14f).toFloat(), rect.width() / 3f, rect.height() / 3f)
+            path.moveTo(rect.left + c, rect.top)
+            path.lineTo(rect.right - c, rect.top)
+            path.lineTo(rect.right, rect.top + c)
+            path.lineTo(rect.right, rect.bottom - c)
+            path.lineTo(rect.right - c, rect.bottom)
+            path.lineTo(rect.left + c, rect.bottom)
+            path.lineTo(rect.left, rect.bottom - c)
+            path.lineTo(rect.left, rect.top + c)
+            path.close()
+        }
+
+        private fun buildHex() {
+            val c = minOf(rect.width() * 0.16f, Theme.dp(ctx, 22f).toFloat(), rect.height() / 2f)
+            val mid = rect.centerY()
+            path.moveTo(rect.left + c, rect.top)
+            path.lineTo(rect.right - c, rect.top)
+            path.lineTo(rect.right, mid)
+            path.lineTo(rect.right - c, rect.bottom)
+            path.lineTo(rect.left + c, rect.bottom)
+            path.lineTo(rect.left, mid)
+            path.close()
+        }
+
+        private fun buildPixel() {
+            // 8-bit 阶梯边：用像素格拼出直角，而不是普通圆角矩形。
+            val u = Theme.dp(ctx, 5f).toFloat()
+            path.moveTo(rect.left, rect.top + u)
+            path.lineTo(rect.left + u, rect.top + u)
+            path.lineTo(rect.left + u, rect.top)
+            path.lineTo(rect.right - u, rect.top)
+            path.lineTo(rect.right - u, rect.top + u)
+            path.lineTo(rect.right, rect.top + u)
+            path.lineTo(rect.right, rect.bottom - u)
+            path.lineTo(rect.right - u, rect.bottom - u)
+            path.lineTo(rect.right - u, rect.bottom)
+            path.lineTo(rect.left + u, rect.bottom)
+            path.lineTo(rect.left + u, rect.bottom - u)
+            path.lineTo(rect.left, rect.bottom - u)
+            path.close()
+        }
+
+        private fun drawQuote(cv: Canvas) {
+            val qp = Paint(Paint.ANTI_ALIAS_FLAG)
+            qp.typeface = Theme.displayFace
+            qp.textSize = Theme.dp(ctx, 26f).toFloat()
+            qp.color = Theme.alpha(Theme.ACCENT, 0.26f)
+            val x = if (out) rect.right - Theme.dp(ctx, 30f).toFloat() else rect.left + Theme.dp(ctx, 3f).toFloat()
+            cv.drawText("“", x, rect.top + Theme.dp(ctx, 26f).toFloat(), qp)
+        }
+
+        private fun drawPixel(cv: Canvas) {
+            val u = Theme.dp(ctx, 5f).toFloat()
+            deco.color = Theme.alpha(Theme.INK, 0.55f)
+            deco.style = Paint.Style.FILL
+            val step = u * 3f
+            var x = rect.left + u * 2f
+            while (x < rect.right - u * 2f) {
+                cv.drawRect(x, rect.top + u * 0.7f, x + u * 0.9f, rect.top + u * 1.6f, deco)
+                cv.drawRect(x, rect.bottom - u * 1.6f, x + u * 0.9f, rect.bottom - u * 0.7f, deco)
+                x += step
+            }
+            deco.color = Theme.alpha(Theme.ACCENT, 0.85f)
+            cv.drawRect(rect.left + u, rect.top + u, rect.left + u * 2f, rect.top + u * 2f, deco)
+            cv.drawRect(rect.right - u * 2f, rect.bottom - u * 2f, rect.right - u, rect.bottom - u, deco)
+        }
+
+        private fun drawOctagon(cv: Canvas) {
+            val c = minOf(Theme.dp(ctx, 14f).toFloat(), rect.width() / 3f, rect.height() / 3f)
+            val r = Theme.dp(ctx, 2.4f).toFloat()
+            deco.color = Theme.alpha(Theme.ACCENT, 0.9f)
+            deco.style = Paint.Style.FILL
+            for ((px, py) in listOf(
+                rect.left + c to rect.top + c * 0.45f,
+                rect.right - c to rect.top + c * 0.45f,
+                rect.left + c to rect.bottom - c * 0.45f,
+                rect.right - c to rect.bottom - c * 0.45f
+            )) {
+                cv.drawCircle(px, py, r, deco)
+            }
+        }
+
+        private fun drawCassette(cv: Canvas) {
+            // 磁带元素只放在底边一条很淡的窗口里，不能盖住正文。
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = Theme.dp(ctx, 1.0f).toFloat()
+            p.color = Theme.alpha(0xFFFFFFFF.toInt(), 0.26f)
+            val h = Theme.dp(ctx, 11f).toFloat()
+            val l = rect.left + Theme.dp(ctx, 12f).toFloat()
+            val r = rect.right - Theme.dp(ctx, 12f).toFloat()
+            val t = rect.bottom - h - Theme.dp(ctx, 4f).toFloat()
+            cv.drawRoundRect(l, t, r, t + h, h / 2f, h / 2f, p)
+            val cy = t + h / 2f
+            val rr = h * 0.32f
+            cv.drawCircle(l + Theme.dp(ctx, 14f).toFloat(), cy, rr, p)
+            cv.drawCircle(r - Theme.dp(ctx, 14f).toFloat(), cy, rr, p)
+            p.color = Theme.alpha(0xFFFFFFFF.toInt(), 0.16f)
+            cv.drawLine(l + Theme.dp(ctx, 26f).toFloat(), cy, r - Theme.dp(ctx, 26f).toFloat(), cy, p)
+        }
+
+        private fun drawClip(cv: Canvas) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = Theme.dp(ctx, 2.2f).toFloat()
+            p.strokeCap = Paint.Cap.ROUND
+            p.color = Theme.alpha(Theme.INK, 0.55f)
+            val cx = rect.centerX()
+            val w = Theme.dp(ctx, 15f).toFloat()
+            val h = Theme.dp(ctx, 24f).toFloat()
+            val top = rect.top - h * 0.58f
+            val body = Path()
+            body.moveTo(cx - w / 2f, top + h)
+            body.lineTo(cx - w / 2f, top + h * 0.34f)
+            body.quadTo(cx - w / 2f, top, cx, top)
+            body.quadTo(cx + w / 2f, top, cx + w / 2f, top + h * 0.34f)
+            body.lineTo(cx + w / 2f, top + h * 0.82f)
+            body.quadTo(cx + w / 2f, top + h, cx, top + h)
+            body.quadTo(cx - w / 2f, top + h, cx - w / 2f, top + h * 0.82f)
+            body.lineTo(cx - w / 2f, top + h * 0.38f)
+            body.quadTo(cx - w / 2f, top + h * 0.18f, cx, top + h * 0.18f)
+            body.quadTo(cx + w / 2f, top + h * 0.18f, cx + w / 2f, top + h * 0.38f)
+            body.lineTo(cx + w / 2f, top + h * 0.7f)
+            cv.drawPath(body, p)
+        }
+
+        private fun drawHex(cv: Canvas) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.FILL
+            p.color = Theme.alpha(Theme.ACCENT, 0.85f)
+            val w = Theme.dp(ctx, 12f).toFloat()
+            val h = Theme.dp(ctx, 10f).toFloat()
+            val tail = Path()
+            tail.moveTo(rect.left + rect.width() * 0.26f, rect.bottom - 1f)
+            tail.lineTo(rect.left + rect.width() * 0.26f + w, rect.bottom - 1f)
+            tail.lineTo(rect.left + rect.width() * 0.26f + w * 0.4f, rect.bottom + h)
+            tail.close()
+            cv.drawPath(tail, p)
+            tail.reset()
+            tail.moveTo(rect.right - rect.width() * 0.26f - w, rect.bottom - 1f)
+            tail.lineTo(rect.right - rect.width() * 0.26f, rect.bottom - 1f)
+            tail.lineTo(rect.right - rect.width() * 0.26f - w * 0.6f, rect.bottom + h)
+            tail.close()
+            cv.drawPath(tail, p)
+        }
+
+        private fun drawOrigami(cv: Canvas) {
+            val fold = Path()
+            fold.moveTo(rect.right, rect.top)
+            fold.lineTo(rect.right, rect.top + rect.height() * 0.55f)
+            fold.close()
+            deco.color = Theme.alpha(Theme.INK, 0.10f)
+            deco.style = Paint.Style.FILL
+            cv.drawPath(fold, deco)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = Theme.dp(ctx, 1.4f).toFloat()
+            p.color = Theme.alpha(Theme.INK, 0.35f)
+            cv.drawLine(rect.right, rect.top, rect.right - rect.height() * 0.55f, rect.top + rect.height() * 0.55f, p)
+            cv.drawLine(rect.right - rect.height() * 0.55f, rect.top + rect.height() * 0.55f, rect.right, rect.top + rect.height() * 0.55f, p)
+        }
+
+        private fun drawChalk(cv: Canvas) {
+            deco.style = Paint.Style.FILL
+            deco.color = Theme.alpha(0xFFFFFFFF.toInt(), 0.10f)
+            var seed = 17
+            repeat(26) {
+                seed = (seed * 1103515245 + 12345) and 0x7fffffff
+                val x = rect.left + (seed % 97) / 97f * rect.width()
+                seed = (seed * 1103515245 + 12345) and 0x7fffffff
+                val y = rect.top + (seed % 89) / 89f * rect.height()
+                cv.drawCircle(x, y, Theme.dp(ctx, 0.8f).toFloat(), deco)
+            }
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = Theme.dp(ctx, 1.0f).toFloat()
+            p.color = Theme.alpha(0xFFFFFFFF.toInt(), 0.22f)
+            val inset = Theme.dp(ctx, 5f).toFloat()
+            cv.drawRoundRect(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset,
+                Theme.dp(ctx, 4f).toFloat(), Theme.dp(ctx, 4f).toFloat(), p)
+        }
+
+        private fun drawFrost(cv: Canvas) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = Theme.dp(ctx, 1.2f).toFloat()
+            p.color = Theme.alpha(0xFFFFFFFF.toInt(), 0.65f)
+            fun flake(cx: Float, cy: Float, r: Float) {
+                for (i in 0 until 3) {
+                    val a = Math.toRadians(i * 60.0)
+                    val dx = (Math.cos(a) * r).toFloat()
+                    val dy = (Math.sin(a) * r).toFloat()
+                    cv.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, p)
+                }
+                cv.drawCircle(cx, cy, r * 0.22f, p)
+            }
+            flake(rect.right - Theme.dp(ctx, 9f).toFloat(), rect.top + Theme.dp(ctx, 9f).toFloat(), Theme.dp(ctx, 5f).toFloat())
+            flake(rect.left + Theme.dp(ctx, 9f).toFloat(), rect.bottom - Theme.dp(ctx, 9f).toFloat(), Theme.dp(ctx, 4f).toFloat())
+        }
+
+        private fun drawRadio(cv: Canvas) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.style = Paint.Style.STROKE
+            p.strokeCap = Paint.Cap.ROUND
+            p.color = Theme.alpha(Theme.ACCENT, 0.55f)
+            val cx = rect.right - Theme.dp(ctx, 18f).toFloat()
+            val cy = rect.top + Theme.dp(ctx, 16f).toFloat()
+            for (i in 1..3) {
+                p.strokeWidth = Theme.dp(ctx, 1.0f + i * 0.5f).toFloat()
+                val r = Theme.dp(ctx, 3f + i * 4f).toFloat()
+                cv.drawArc(cx - r, cy - r, cx + r, cy + r, -60f, 120f, false, p)
+            }
+            val dot = Paint(p)
+            dot.style = Paint.Style.FILL
+            dot.color = Theme.alpha(Theme.ACCENT, 0.85f)
+            cv.drawCircle(cx, cy, Theme.dp(ctx, 1.8f).toFloat(), dot)
         }
 
         private fun drawFrame(cv: Canvas) {

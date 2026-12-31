@@ -44,7 +44,17 @@ enum class BubbleStyle(
     CONFETTI("confetti", "彩纸", "撒落彩点"),
     SCALLOP("scallop", "花边", "细密半圆花边"),
     MONO("mono", "线稿", "透明底 + 墨线"),
-    TICKET("ticket", "票券", "两侧齿孔 + 虚线");
+    TICKET("ticket", "票券", "两侧齿孔 + 虚线"),
+    QUOTE("quote", "引号", "大引号 + 纸片"),
+    PIXEL("pixel", "像素", "阶梯像素边 + 方块点"),
+    OCTAGON("octagon", "切角", "八边形 + 四角铆钉"),
+    CASSETTE("cassette", "磁带", "双卷盘 + 磁带标签"),
+    CLIP("clip", "回形针", "纸片 + 金属回形针"),
+    HEX("hex", "徽章", "六边形 + 底部缎带"),
+    ORIGAMI("origami", "折纸", "对角折痕 + 阴影面"),
+    CHALK("chalk", "黑板", "墨绿板面 + 粉笔虚线"),
+    FROST("frost", "冰霜", "半透明冰面 + 雪花角"),
+    RADIO("radio", "电波", "圆气泡 + 三道信号弧");
 
     fun radiusDp(): Float = when (this) {
         STICKER -> 18f
@@ -74,6 +84,16 @@ enum class BubbleStyle(
         SCALLOP -> 16f
         MONO -> 20f
         TICKET -> 6f
+        QUOTE -> 18f
+        PIXEL -> 2f
+        OCTAGON -> 10f
+        CASSETTE -> 8f
+        CLIP -> 14f
+        HEX -> 6f
+        ORIGAMI -> 4f
+        CHALK -> 3f
+        FROST -> 20f
+        RADIO -> 22f
     }
 
     fun strokeDp(): Float = when (this) {
@@ -104,6 +124,16 @@ enum class BubbleStyle(
         SCALLOP -> 1.2f
         MONO -> 1.8f
         TICKET -> 1.4f
+        QUOTE -> 1.2f
+        PIXEL -> 2.2f
+        OCTAGON -> 1.6f
+        CASSETTE -> 1.4f
+        CLIP -> 1.2f
+        HEX -> 2.0f
+        ORIGAMI -> 1.0f
+        CHALK -> 1.6f
+        FROST -> 1.2f
+        RADIO -> 1.8f
     }
 
     fun shadowDp(): Float = when (this) {
@@ -134,6 +164,16 @@ enum class BubbleStyle(
         SCALLOP -> 0f
         MONO -> 3.6f
         TICKET -> 2.2f
+        QUOTE -> 2.0f
+        PIXEL -> 3.0f
+        OCTAGON -> 1.8f
+        CASSETTE -> 2.4f
+        CLIP -> 2.0f
+        HEX -> 2.2f
+        ORIGAMI -> 1.4f
+        CHALK -> 0f
+        FROST -> 1.0f
+        RADIO -> 1.8f
     }
 
     fun padH(): Float = when (this) {
@@ -142,6 +182,16 @@ enum class BubbleStyle(
         TAPE -> 14f
         CLOUD -> 15f
         GLASS -> 14f
+        QUOTE -> 32f
+        PIXEL -> 15f
+        OCTAGON -> 14f
+        CASSETTE -> 15f
+        CLIP -> 15f
+        HEX -> 16f
+        ORIGAMI -> 24f
+        CHALK -> 15f
+        FROST -> 16f
+        RADIO -> 34f
         else -> 13f
     }
 
@@ -155,6 +205,16 @@ enum class BubbleStyle(
         NOTE -> 11f
         GRID -> 11f
         TICKET -> 11f
+        QUOTE -> 12f
+        PIXEL -> 11f
+        OCTAGON -> 11f
+        CASSETTE -> 24f
+        CLIP -> 20f
+        HEX -> 11f
+        ORIGAMI -> 12f
+        CHALK -> 12f
+        FROST -> 12f
+        RADIO -> 11f
         else -> 10f
     }
 
@@ -191,6 +251,16 @@ enum class BubbleStyle(
         SCALLOP -> if (out) Theme.ACCENT_SOFT else Theme.SURF
         MONO -> Color.TRANSPARENT
         TICKET -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        QUOTE -> if (out) Theme.SURF else Theme.SURF2
+        PIXEL -> if (out) Theme.OUT_BG else Theme.IN_BG
+        OCTAGON -> if (out) Theme.ACCENT_SOFT else Theme.SURF
+        CASSETTE -> if (out) 0xFF262630.toInt() else 0xFF3B3B45.toInt()
+        CLIP -> if (out) Theme.SURF else 0xFFFBF7EE.toInt()
+        HEX -> if (out) Theme.ACCENT else Theme.SURF
+        ORIGAMI -> if (out) Theme.SURF2 else Theme.SURF
+        CHALK -> if (out) 0xFF2F4A3D.toInt() else 0xFF3B5748.toInt()
+        FROST -> if (out) Theme.alpha(Theme.ACCENT_SOFT, 0.62f) else Theme.alpha(Theme.SURF, 0.62f)
+        RADIO -> if (out) Theme.SURF else Theme.SURF2
     }
 
     fun line(out: Boolean): Int = when (this) {
@@ -221,6 +291,16 @@ enum class BubbleStyle(
         SCALLOP -> Theme.ACCENT
         MONO -> Theme.INK
         TICKET -> Theme.INK
+        QUOTE -> Theme.alpha(Theme.ACCENT, 0.45f)
+        PIXEL -> Theme.INK
+        OCTAGON -> Theme.ACCENT
+        CASSETTE -> Theme.alpha(Theme.INK, 0.65f)
+        CLIP -> Theme.LINE
+        HEX -> Theme.INK
+        ORIGAMI -> Theme.alpha(Theme.INK, 0.4f)
+        CHALK -> Theme.alpha(0xFFFFFFFF.toInt(), 0.5f)
+        FROST -> Theme.alpha(Theme.ACCENT, 0.65f)
+        RADIO -> Theme.ACCENT
     }
 
     fun textColor(out: Boolean): Int = when (this) {
@@ -232,7 +312,10 @@ enum class BubbleStyle(
         PILL -> if (out) Theme.ON_ACCENT else Theme.INK
         NEON -> if (out) Theme.ACCENT else Theme.INK
         RIBBON, STITCH, DOUBLE, TAPE, NOTCH, ZIGZAG, STAMP, GLASS, HOLO, CLOUD,
-        ARCH, WAVE, FRAME, LABEL, NOTE, GRID, CONFETTI, SCALLOP, MONO, TICKET -> Theme.INK
+        ARCH, WAVE, FRAME, LABEL, NOTE, GRID, CONFETTI, SCALLOP, MONO, TICKET,
+        QUOTE, PIXEL, OCTAGON, CLIP, ORIGAMI, FROST, RADIO -> Theme.INK
+        CASSETTE, CHALK -> 0xFFFFFFFF.toInt()
+        HEX -> if (out) Theme.ON_ACCENT else Theme.INK
     }
 
     fun hasTail(): Boolean = this == TAIL

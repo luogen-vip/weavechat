@@ -27,10 +27,19 @@ object EmojiCatalog {
     const val FOOD = 5
     const val ACTIVITY = 6
     const val OBJECT = 7
-    const val STICKER_STATIC = 8
-    const val STICKER_ANIMATED = 9
+    const val NATURE = 8
+    const val TRAVEL = 9
+    const val WEATHER = 10
+    const val FESTIVAL = 11
+    const val MUSIC = 12
+    const val SPORTS = 13
+    const val STICKER_STATIC = 14
+    const val STICKER_ANIMATED = 15
 
-    val tabs = listOf("常用", "表情", "手势", "符号", "动物", "美食", "活动", "物品", "静态贴纸", "动态贴纸")
+    val tabs = listOf(
+        "常用", "表情", "手势", "符号", "动物", "美食", "活动", "物品",
+        "自然", "出行", "天气", "节日", "音乐", "运动", "静态", "动态"
+    )
 
     private fun e(g: String, n: String, t: Int, k: String = "") = EmojiEntry(g, n, t, false, false, k)
     private fun s(g: String, n: String, t: Int = STICKER_STATIC, animated: Boolean = false, k: String = "") =
@@ -833,6 +842,225 @@ object EmojiCatalog {
 🏮|灯笼|lantern
 🎐|风铃|wind chime
 🧧|红包|red envelope
+"""
+    ) + pack(
+        NATURE, """
+🌵|仙人掌|cactus desert
+🌷|郁金香|tulip flower
+🌲|松树|evergreen pine
+🌳|大树|tree forest
+🌴|棕榈树|palm
+🌱|幼苗|sprout grow
+🪴|盆栽|potted plant
+🌺|扶桑花|hibiscus flower
+🌼|小花|blossom flower
+🌻|向日葵|sunflower
+🌹|玫瑰|rose
+🌷|郁金香|tulip
+🌸|樱花|cherry blossom
+💐|花束|bouquet
+🪷|荷花|lotus
+💮|白花|white flower
+🍄|蘑菇|mushroom
+🌰|栗子|chestnut
+🍁|枫叶|maple leaf
+🍂|落叶|fallen leaves
+🍃|叶子|leaf
+🌿|草本|herb
+🪵|木头|wood
+🌍|地球|earth
+🌎|美洲|americas
+🌏|亚洲|asia
+🌋|火山|volcano
+🏔️|雪山|snow mountain
+⛰️|山|mountain
+🏕️|露营|camping
+🌅|日出|sunrise
+🌄|山日出|mountain sunrise
+🌠|流星|shooting star
+🌌|银河|galaxy
+"""
+    ) + pack(
+        TRAVEL, """
+🚗|小汽车|car
+🚕|出租车|taxi
+🚌|公交车|bus
+🚑|救护车|ambulance
+🚒|消防车|fire truck
+🛵|踏板车|scooter
+🚁|直升机|helicopter
+⛵|帆船|sailboat
+🚂|蒸汽火车|steam train
+🚇|地铁|metro
+🛸|飞碟|ufo
+🏠|小屋|house
+🏰|城堡|castle
+🗼|铁塔|tower
+🏯|日式城堡|japanese castle
+⛩️|鸟居|shrine
+🏖️|海滩|beach
+🎡|摩天轮|ferris wheel
+🗺️|地图|map
+🧳|行李|luggage
+🎫|票|ticket
+🛫|起飞|takeoff
+🛬|降落|landing
+🚢|轮船|ship
+⛴️|渡轮|ferry
+🚤|快艇|speedboat
+🛶|独木舟|canoe
+🚠|缆车|cable car
+🚡|索道|ropeway
+🚟|悬挂铁路|suspension railway
+🚃|车厢|railway car
+🚄|高铁|high speed train
+🚅|动车|bullet train
+🚈|轻轨|light rail
+🚝|单轨|monorail
+🚞|登山铁路|mountain railway
+🏎️|赛车|race car
+🏍️|摩托车|motorcycle
+🛺|三轮车|auto rickshaw
+🚏|公交站|bus stop
+🗽|自由女神|statue of liberty
+🗿|摩艾|moai
+"""
+    ) + pack(
+        WEATHER, """
+☀️|太阳|sun sunny
+🌤️|晴间云|sun cloud
+⛅|多云|cloud sun
+🌥️|阴天|overcast
+☁️|云|cloud
+🌦️|阵雨|shower
+🌧️|下雨|rain
+⛈️|雷雨|thunderstorm
+🌩️|闪电|lightning
+🌨️|下雪|snow
+❄️|雪花|snowflake
+☃️|雪人|snowman
+⛄|雪人|snowman
+🌬️|风|wind
+💨|疾风|dash wind
+🌪️|龙卷风|tornado
+🌫️|雾|fog
+🌈|彩虹|rainbow
+☔|雨伞|umbrella rain
+⚡|闪电|lightning bolt
+🔥|火|fire
+🌊|海浪|wave
+🌙|月亮|moon
+⭐|星星|star
+🌟|闪星|glowing star
+✨|闪光|sparkles
+🌞|太阳脸|sun face
+🌝|满月脸|full moon face
+🌚|新月脸|new moon face
+🌛|上弦月|first quarter moon
+🌜|下弦月|last quarter moon
+🌡️|温度计|thermometer
+"""
+    ) + pack(
+        FESTIVAL, """
+🎃|南瓜灯|pumpkin halloween
+🎄|圣诞树|christmas tree
+🎆|烟花|fireworks
+🎇|仙女棒|sparkler
+🧨|鞭炮|firecracker
+🎈|气球|balloon
+🎁|礼物|gift
+🎂|生日蛋糕|birthday cake
+🎉|彩带|party
+🎊|彩球|confetti
+🪅|皮纳塔|pinata
+🎏|鲤鱼旗|carp streamer
+🎐|风铃|wind chime
+🏮|灯笼|lantern
+🧧|红包|red envelope
+🎀|蝴蝶结|ribbon
+🕯️|蜡烛|candle
+🪔|油灯|oil lamp
+🥳|派对脸|party face
+🎅|圣诞老人|santa
+🤶|圣诞奶奶|mrs claus
+🧑‍🎄|圣诞人|mx claus
+🎭|面具|mask
+🎪|马戏团|circus
+🎠|旋转木马|carousel
+🎋|七夕竹|tanabata tree
+🎍|门松|pine decoration
+🎑|月见|moon viewing
+🧿|护身符|amulet
+🪬|法蒂玛之手|hamsa
+"""
+    ) + pack(
+        MUSIC, """
+🎵|音符|music note
+🎶|多个音符|music notes
+🎼|乐谱|score
+🎤|麦克风|microphone
+🎧|耳机|headphones
+🎷|萨克斯|saxophone
+🎸|吉他|guitar
+🎹|钢琴|piano
+🎺|小号|trumpet
+🎻|小提琴|violin
+🥁|鼓|drum
+🪘|长鼓|conga
+🎙️|录音话筒|studio microphone
+📻|收音机|radio
+💿|光盘|cd
+🎬|场记板|clapper
+🎚️|调音台|level slider
+🎛️|控制台|control knobs
+🔔|铃铛|bell
+🔕|静音|mute
+📢|喇叭|megaphone
+📣|扩音器|cheering
+🎳|保龄球|bowling
+🎮|游戏手柄|gamepad
+"""
+    ) + pack(
+        SPORTS, """
+⚽|足球|soccer
+🏀|篮球|basketball
+🏈|橄榄球|football
+⚾|棒球|baseball
+🥎|垒球|softball
+🎾|网球|tennis
+🏐|排球|volleyball
+🏉|英式橄榄球|rugby
+🥏|飞盘|frisbee
+🎱|台球|billiards
+🪀|悠悠球|yo yo
+🏓|乒乓球|ping pong
+🏸|羽毛球|badminton
+🏒|冰球|ice hockey
+🏑|曲棍球|field hockey
+🥍|长曲棍球|lacrosse
+🏏|板球|cricket
+🪃|回旋镖|boomerang
+🥊|拳击手套|boxing glove
+🥋|道服|martial arts
+⛳|高尔夫|golf
+⛸️|冰鞋|ice skate
+🥌|冰壶|curling
+🛷|雪橇|sled
+🎿|滑雪|ski
+⛷️|滑雪者|skier
+🏂|单板滑雪|snowboarder
+🏋️|举重|weight lifter
+🤸|侧手翻|cartwheel
+🤺|击剑|fencer
+🏇|赛马|horse racing
+🧘|冥想|meditation
+🏄|冲浪|surfer
+🏊|游泳|swimmer
+🤽|水球|water polo
+🚴|骑车|cyclist
+🚵|山地车|mountain biker
+🤾|手球|handball
+🤼|摔跤|wrestlers
 """
     )
 

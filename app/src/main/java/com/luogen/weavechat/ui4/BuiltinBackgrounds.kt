@@ -9,7 +9,7 @@ import android.util.LruCache
 import java.util.concurrent.Executors
 
 /**
- * 内置聊天背景：20 张真实照片，竖屏裁切，随安装包一起提供。
+ * 内置聊天背景：60 张真实照片，竖屏裁切，随安装包一起提供。
  *
  * 和用户自己选的图片共用同一套 ChatPrefs，只是路径写成 builtin:bg-01，
  * 这样单聊、全部聊天、恢复默认、历史记录都不需要另开一套状态。
@@ -63,7 +63,27 @@ object BuiltinBackgrounds {
         Item("bg-37", "林冠漩涡"),
         Item("bg-38", "蓝湖群岛"),
         Item("bg-39", "远山淡影"),
-        Item("bg-40", "绿浪山脊")
+        Item("bg-40", "绿浪山脊"),
+        Item("bg-61", "纸间旧票"),
+        Item("bg-62", "冰湖残机"),
+        Item("bg-63", "林间夕照"),
+        Item("bg-64", "冬日枝光"),
+        Item("bg-65", "雪岭冷杉"),
+        Item("bg-66", "城市清晨"),
+        Item("bg-67", "雾海双影"),
+        Item("bg-68", "蒲公英海"),
+        Item("bg-69", "大桥晨光"),
+        Item("bg-70", "车站人潮"),
+        Item("bg-71", "银白草叶"),
+        Item("bg-72", "窗边城景"),
+        Item("bg-73", "雨后山谷"),
+        Item("bg-74", "浅滩人群"),
+        Item("bg-75", "黑色楼宇"),
+        Item("bg-76", "雨窗电视"),
+        Item("bg-77", "毛毯小狗"),
+        Item("bg-78", "木桌电脑"),
+        Item("bg-79", "山城街景"),
+        Item("bg-80", "海边薄雾")
     )
 
     fun all(): List<Item> = items

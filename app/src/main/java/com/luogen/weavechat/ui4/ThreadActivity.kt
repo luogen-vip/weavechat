@@ -100,6 +100,8 @@ class ThreadActivity : Activity(), Core.Listener {
     private var fromCall = false
     private var emojiPanel: View? = null
     private var emojiPanelOpen = false
+    /** 表情网格分批渲染的版本号；切页签/搜索时旧批次必须作废。 */
+    private var emojiRenderToken = 0
     private var emojiGrid: LinearLayout? = null
     private var emojiSearch: EditText? = null
     private var emojiTabRow: LinearLayout? = null
@@ -673,14 +675,13 @@ class ThreadActivity : Activity(), Core.Listener {
         root.addView(search, slp)
         emojiSearch = search
 
-        val scroll = HorizontalScrollView(this)
-        scroll.isHorizontalScrollBarEnabled = false
-        val tabRow = Ui.row(this)
+        // 16 个分类分两行排，新增的「自然 / 出行 / 天气 / 节日 / 音乐 / 运动」不用横向滑很远才能找到。
+        val tabRow = LinearLayout(this)
+        tabRow.orientation = LinearLayout.VERTICAL
         tabRow.setPadding(0, Ui.dp(this, 4f), 0, Ui.dp(this, 2f))
-        scroll.addView(tabRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(scroll, LinearLayout.LayoutParams(
+        root.addView(tabRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            Ui.dp(this, 38f)
+            Ui.dp(this, 76f)
         ))
         emojiTabRow = tabRow
 
@@ -711,21 +712,27 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun renderEmojiTabs(row: LinearLayout) {
         row.removeAllViews()
+        row.orientation = LinearLayout.VERTICAL
+        var line: LinearLayout? = null
         for ((i, label) in EmojiCatalog.tabs.withIndex()) {
-            val t = Ui.title(this, label, 11.5f, if (i == emojiTab) Theme.ON_ACCENT else Theme.SUB)
+            if (i % 8 == 0) {
+                line = Ui.row(this)
+                line.setPadding(0, 0, 0, 0)
+                row.addView(line, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 35f)
+                ))
+            }
+            val t = Ui.title(this, label, 10.5f, if (i == emojiTab) Theme.ON_ACCENT else Theme.SUB)
             t.gravity = Gravity.CENTER
-            t.setPadding(Ui.dp(this, 12f), 0, Ui.dp(this, 12f), 0)
+            t.setPadding(Ui.dp(this, 3f), 0, Ui.dp(this, 3f), 0)
             t.background = Theme.panel(
                 this,
                 if (i == emojiTab) Theme.ACCENT else Theme.BG,
-                Theme.LINE, 10f, 1.2f, 0f
+                Theme.LINE, 9f, 1.1f, 0f
             )
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Ui.dp(this, 32f)
-            )
-            lp.rightMargin = Ui.dp(this, 6f)
-            row.addView(t, lp)
+            val lp = LinearLayout.LayoutParams(0, Ui.dp(this, 31f), 1f)
+            lp.rightMargin = Ui.dp(this, 4f)
+            line?.addView(t, lp)
             t.setOnClickListener {
                 emojiTab = i
                 emojiSearch?.setText("")
@@ -736,6 +743,7 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun renderEmojiGrid(grid: LinearLayout, query: String) {
+        val token = ++emojiRenderToken
         grid.removeAllViews()
         val items: List<EmojiEntry> = when {
             query.trim().isNotEmpty() -> {
@@ -754,111 +762,131 @@ class ThreadActivity : Activity(), Core.Listener {
             return
         }
         val cols = if (emojiTab >= EmojiCatalog.STICKER_STATIC || items.any { it.sticker }) 4 else 8
-        var i = 0
-        while (i < items.size) {
-            val row = Ui.row(this)
-            row.gravity = Gravity.TOP
-            grid.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
-            var c = 0
-            while (c < cols && i < items.size) {
-                val item = items[i++]
-                val cell = FrameLayout(this)
-                cell.background = Theme.panel(
-                    this,
-                    if (item.sticker) Theme.ACCENT_SOFT else Theme.BG,
-                    if (item.sticker) Theme.ACCENT else Theme.LINE,
-                    if (item.sticker) 14f else 10f,
-                    if (item.sticker) 1.4f else 1f,
-                    0f
-                )
-                if (item.asset.isNotEmpty()) {
-                    cell.tag = "sticker:" + item.asset
-                    cell.background = Theme.panel(this, Theme.SURF, Theme.SURF, 12f, 0f, 0f)
-                    val pic = ImageView(this)
-                    pic.tag = "sticker:" + item.asset
-                    pic.scaleType = ImageView.ScaleType.FIT_CENTER
-                    pic.setPadding(Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f))
-                    pic.setImageDrawable(StickerAssets.drawable(this, item.asset))
-                    cell.addView(pic, FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        Ui.dp(this, 54f),
-                        Gravity.CENTER
-                    ))
-                } else {
-                    val emoji = Ui.text(this, item.glyph, if (item.sticker) 32f else 24f, Theme.INK)
-                    emoji.gravity = Gravity.CENTER
-                    cell.addView(emoji, FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        if (item.sticker) Ui.dp(this, 52f) else Ui.dp(this, 44f),
-                        Gravity.CENTER
-                    ))
-                }
-                if (item.sticker) {
-                    val name = Ui.mono(this, item.name.replace(" 动", ""), 8.5f, Theme.SUB)
-                    name.gravity = Gravity.CENTER
-                    name.isSingleLine = true
-                    name.ellipsize = TextUtils.TruncateAt.END
-                    name.setPadding(Ui.dp(this, 3f), 0, Ui.dp(this, 3f), Ui.dp(this, 3f))
-                    val nlp = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.BOTTOM
+        val rowsPerChunk = if (items.any { it.sticker }) 4 else 8
+
+        fun addRows(from: Int, rows: Int) {
+            var i = from
+            val end = minOf(items.size, from + rows * cols)
+            while (i < end) {
+                val row = Ui.row(this)
+                row.gravity = Gravity.TOP
+                grid.addView(row, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
+                var c = 0
+                while (c < cols && i < end) {
+                    val item = items[i++]
+                    val cell = FrameLayout(this)
+                    cell.background = Theme.panel(
+                        this,
+                        if (item.sticker) Theme.ACCENT_SOFT else Theme.BG,
+                        if (item.sticker) Theme.ACCENT else Theme.LINE,
+                        if (item.sticker) 14f else 10f,
+                        if (item.sticker) 1.4f else 1f,
+                        0f
                     )
-                    cell.addView(name, nlp)
-                    if (item.animated) {
-                        // 用一个小小的“动”点告诉用户这枚贴纸带本地动效；不是假按钮。
-                        val dot = Ui.text(this, "动", 8f, Theme.ON_ACCENT)
-                        dot.gravity = Gravity.CENTER
-                        dot.background = Theme.round(Theme.ACCENT, this, 6f)
-                        dot.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), 0)
-                        val dlp = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            Ui.dp(this, 15f),
-                            Gravity.TOP or Gravity.END
-                        )
-                        dlp.topMargin = Ui.dp(this, 3f)
-                        dlp.rightMargin = Ui.dp(this, 3f)
-                        cell.addView(dot, dlp)
-                    }
-                }
-                Ui.tap(cell) {
                     if (item.asset.isNotEmpty()) {
-                        val f = StickerAssets.copy(this, item.asset)
-                        if (f == null) {
-                            Ui.notice(this, "这张贴纸读取失败，请重试")
-                        } else {
-                            core.sendStickerImage(
-                                account, session, Uri.fromFile(f),
-                                if (item.animated) "image/webp" else "image/png",
-                                item.asset, item.animated
-                            )
-                        }
-                    } else if (item.sticker) {
-                        core.sendSticker(account, session, item.glyph, item.animated)
+                        cell.tag = "sticker:" + item.asset
+                        cell.background = Theme.panel(this, Theme.SURF, Theme.SURF, 12f, 0f, 0f)
+                        val pic = ImageView(this)
+                        pic.tag = "sticker:" + item.asset
+                        pic.scaleType = ImageView.ScaleType.FIT_CENTER
+                        pic.setPadding(Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f))
+                        // 面板只显示首帧缩略图；发送的仍是完整动态 WebP。
+                        val bmp = StickerAssets.thumb(this, item.asset)
+                        if (bmp != null) pic.setImageDrawable(android.graphics.drawable.BitmapDrawable(resources, bmp))
+                        cell.addView(pic, FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Ui.dp(this, 54f),
+                            Gravity.CENTER
+                        ))
                     } else {
-                        core.sendText(account, session, item.glyph)
+                        val emoji = Ui.text(this, item.glyph, if (item.sticker) 32f else 24f, Theme.INK)
+                        emoji.gravity = Gravity.CENTER
+                        cell.addView(emoji, FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            if (item.sticker) Ui.dp(this, 52f) else Ui.dp(this, 44f),
+                            Gravity.CENTER
+                        ))
                     }
-                    reload(true)
-                    markRead()
+                    if (item.sticker) {
+                        val name = Ui.mono(this, item.name.replace(" 动", ""), 8.5f, Theme.SUB)
+                        name.gravity = Gravity.CENTER
+                        name.isSingleLine = true
+                        name.ellipsize = TextUtils.TruncateAt.END
+                        name.setPadding(Ui.dp(this, 3f), 0, Ui.dp(this, 3f), Ui.dp(this, 3f))
+                        val nlp = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM
+                        )
+                        cell.addView(name, nlp)
+                        if (item.animated) {
+                            val dot = Ui.text(this, "动", 8f, Theme.ON_ACCENT)
+                            dot.gravity = Gravity.CENTER
+                            dot.background = Theme.round(Theme.ACCENT, this, 6f)
+                            dot.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), 0)
+                            val dlp = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                Ui.dp(this, 15f),
+                                Gravity.TOP or Gravity.END
+                            )
+                            dlp.topMargin = Ui.dp(this, 3f)
+                            dlp.rightMargin = Ui.dp(this, 3f)
+                            cell.addView(dot, dlp)
+                        }
+                    }
+                    Ui.tap(cell) {
+                        if (item.asset.isNotEmpty()) {
+                            val f = StickerAssets.copy(this, item.asset)
+                            if (f == null) {
+                                Ui.notice(this, "这张贴纸读取失败，请重试")
+                            } else {
+                                core.sendStickerImage(
+                                    account, session, Uri.fromFile(f),
+                                    if (item.animated) "image/webp" else "image/png",
+                                    item.asset, item.animated
+                                )
+                            }
+                        } else if (item.sticker) {
+                            core.sendSticker(account, session, item.glyph, item.animated)
+                        } else {
+                            core.sendText(account, session, item.glyph)
+                        }
+                        reload(true)
+                        markRead()
+                    }
+                    val lp = LinearLayout.LayoutParams(0, if (item.sticker) Ui.dp(this, 72f) else Ui.dp(this, 44f), 1f)
+                    lp.leftMargin = Ui.dp(this, 2f)
+                    lp.rightMargin = Ui.dp(this, 2f)
+                    lp.bottomMargin = Ui.dp(this, 5f)
+                    row.addView(cell, lp)
+                    c++
                 }
-                val lp = LinearLayout.LayoutParams(0, if (item.sticker) Ui.dp(this, 72f) else Ui.dp(this, 44f), 1f)
-                lp.leftMargin = Ui.dp(this, 2f)
-                lp.rightMargin = Ui.dp(this, 2f)
-                lp.bottomMargin = Ui.dp(this, 5f)
-                row.addView(cell, lp)
-                c++
+                while (c < cols) {
+                    val empty = View(this)
+                    val lp = LinearLayout.LayoutParams(0, 1, 1f)
+                    lp.leftMargin = Ui.dp(this, 2f); lp.rightMargin = Ui.dp(this, 2f)
+                    row.addView(empty, lp)
+                    c++
+                }
             }
-            // 补空位，保证同一行贴纸大小一致
-            while (c < cols) {
-                val empty = View(this)
-                val lp = LinearLayout.LayoutParams(0, 1, 1f)
-                lp.leftMargin = Ui.dp(this, 2f); lp.rightMargin = Ui.dp(this, 2f)
-                row.addView(empty, lp)
-                c++
+        }
+
+        fun addFrom(start: Int) {
+            if (token != emojiRenderToken || grid !== emojiGrid) return
+            addRows(start, rowsPerChunk)
+            val next = start + rowsPerChunk * cols
+            if (next < items.size) {
+                grid.post { addFrom(next) }
             }
+        }
+
+        // 先同步铺满首屏，保证点页签立刻有东西；剩余行在下一帧分批追加。
+        addRows(0, rowsPerChunk)
+        if (rowsPerChunk * cols < items.size) {
+            grid.post { addFrom(rowsPerChunk * cols) }
         }
     }
 
@@ -866,12 +894,14 @@ class ThreadActivity : Activity(), Core.Listener {
         val panel = emojiPanel ?: return
         val next = open ?: !emojiPanelOpen
         emojiPanelOpen = next
+        emojiRenderToken++
         panel.visibility = if (next) View.VISIBLE else View.GONE
         if (next) {
             emojiSearch?.setText("")
             emojiTab = EmojiCatalog.COMMON
             emojiTabRow?.let { renderEmojiTabs(it) }
             emojiGrid?.let { renderEmojiGrid(it, "") }
+            StickerAssets.warm(this, StickerCatalog.static.map { it.asset } + StickerCatalog.animated.map { it.asset })
             try {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
                 imm.hideSoftInputFromWindow(input.windowToken, 0)
@@ -884,21 +914,23 @@ class ThreadActivity : Activity(), Core.Listener {
     private fun buildComposer(): View {
         val bar = Ui.row(this)
         bar.setPadding(
-            Ui.dp(this, 12f), Ui.dp(this, 8f),
-            Ui.dp(this, 12f), Ui.dp(this, 14f)
+            Ui.dp(this, 8f), Ui.dp(this, 8f),
+            Ui.dp(this, 8f), Ui.dp(this, 14f)
         )
 
         val field = Ui.row(this)
         field.background = Theme.panel(this, Theme.SURF, Theme.LINE, 14f, 1.5f, 3f)
         field.setPadding(Ui.dp(this, 2f), 0, Ui.dp(this, 2f), 0)
         val flp = LinearLayout.LayoutParams(0, Ui.dp(this, 46f), 1f)
-        flp.rightMargin = Ui.dp(this, 7f)
+        flp.rightMargin = Ui.dp(this, 6f)
         bar.addView(field, flp)
 
-        // 三个小按钮只占点击所需宽度，给输入框留出空间；之前 42dp×3 把输入框挤得很窄。
+        // 四个小按钮只占点击所需宽度，给输入框留出空间；之前 42dp×4 把输入框挤得
+        // “说点什么…”最后一个字都换到了第二行。30dp 宽仍按整格 46dp 高接收点击，
+        // 不会点到旁边按钮。
         fun addIcon(g: Glyph, action: Runnable) {
             val b = Ui.iconButton(this, g, Theme.SUB) { action.run() }
-            b.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 34f), Ui.dp(this, 46f))
+            b.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 30f), Ui.dp(this, 46f))
             if (g == Glyph.SMILE) b.tag = "emoji"
             field.addView(b)
         }
@@ -908,19 +940,39 @@ class ThreadActivity : Activity(), Core.Listener {
         addIcon(Glyph.MIC) { startVoiceRecord() }
 
         input = EditText(this)
-        input.hint = "说点什么…"
-        input.setTextSize(14.5f)
+        input.hint = null
+        input.setTextSize(14f)
         input.setTextColor(Theme.INK)
-        input.setHintTextColor(Theme.alpha(Theme.SUB, 0.75f))
         input.background = null
         input.maxLines = 4
-        input.setPadding(0, 0, Ui.dp(this, 8f), 0)
+        input.gravity = Gravity.CENTER_VERTICAL
+        input.setPadding(0, 0, Ui.dp(this, 6f), 0)
+        input.includeFontPadding = false
+
+        // 单独画一层单行提示，不再让 EditText 自己把 hint 折成两行。
+        // 输入框再窄，提示也只在一行内省略，不会出现“说点什 / 么…”这种断行。
+        val inputWrap = FrameLayout(this)
+        val hint = Ui.text(this, "说点什么…", 13.5f, Theme.alpha(Theme.SUB, 0.78f))
+        hint.isSingleLine = true
+        hint.ellipsize = TextUtils.TruncateAt.END
+        hint.gravity = Gravity.CENTER_VERTICAL
+        hint.setPadding(0, 0, Ui.dp(this, 6f), 0)
+        inputWrap.addView(input, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        inputWrap.addView(hint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
         input.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus && emojiPanelOpen) toggleEmojiPanel(false)
+            hint.visibility = if (hasFocus || input.text.isNotEmpty()) View.GONE else View.VISIBLE
         }
+        inputWrap.setOnClickListener { input.requestFocus() }
         field.addView(
-            input,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            inputWrap,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         )
 
         val send = FrameLayout(this)
@@ -942,6 +994,7 @@ class ThreadActivity : Activity(), Core.Listener {
 
             override fun afterTextChanged(e: Editable?) {
                 val text = e?.toString().orEmpty()
+                hint.visibility = if (text.isEmpty() && !input.hasFocus()) View.VISIBLE else View.GONE
                 if (text.endsWith("@") && !suppressMention && session.isGroup()) {
                     showMentionPicker()
                 }
@@ -2233,7 +2286,7 @@ class ThreadActivity : Activity(), Core.Listener {
         val s = Sheet.of(this).title(
             if (pendingBgAll) "内置背景 · 全部聊天" else "内置背景 · 这个聊天"
         )
-        s.note("共 40 张真实风景照片，已按手机竖屏裁切，平板会铺满显示。选一张立即生效。")
+        s.note("共 60 张真实照片，已按手机竖屏裁切，平板会铺满显示。选一张立即生效。")
         val scope = Ui.row(this)
         scope.gravity = Gravity.CENTER_VERTICAL
         scope.setPadding(Ui.dp(this, 14f), 0, Ui.dp(this, 14f), Ui.dp(this, 6f))
@@ -3830,6 +3883,12 @@ class ThreadActivity : Activity(), Core.Listener {
             root.removeView(overlay)
             return
         }
+        // 表情面板是输入栏的一部分，不是新页面：返回键先收面板，仍停留在当前聊天。
+        // 以前直接走到 goBack()，用户点返回会被丢回消息列表。
+        if (emojiPanelOpen) {
+            toggleEmojiPanel(false)
+            return
+        }
         if (Sheet.closeTop(this)) return
         goBack()
     }
@@ -4433,7 +4492,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 caption.visibility = View.GONE
                 if (m.state == "redacted") {
                     // 独立撤回占位，不会被用户自己发的“消息已撤回”文字混淆。
-                    body.text = "⌫  这条消息已撤回"
+                    body.text = "消息撤回"
                     body.setTextColor(Theme.SUB)
                     body.typeface = Theme.bodyFace
                     body.setOnClickListener(null)

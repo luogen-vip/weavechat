@@ -1024,6 +1024,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     }
 
     override fun recreateAll() {
+        // 切皮肤/深浅色必须重建全部自绘控件，但重建不能把用户从「我」页丢回消息页；
+        // 把当前页签带进新实例，分屏/小窗切换时看到的选中状态也保持一致。
+        intent.putExtra(EXTRA_TAB, tab)
         recreate()
     }
 

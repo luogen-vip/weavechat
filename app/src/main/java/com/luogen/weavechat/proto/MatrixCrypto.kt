@@ -203,7 +203,22 @@ internal class MatrixCrypto private constructor(
             is Request.KeysUpload -> {
                 method = "POST"
                 path = "/_matrix/client/v3/keys/upload"
-                body = JSONObject(r.body)
+                // Rust 加密核心这里的 body 是 DeviceKeys 本体；Matrix /keys/upload
+                // 要求外层再包一层 {"device_keys": ...}。直接原样发会得到
+                // “device_keys must not be null (M_INVALID_PARAM)”。
+                val raw = JSONObject(r.body)
+                body = when {
+                    raw.has("device_keys") -> {
+                        if (raw.isNull("device_keys")) raw.remove("device_keys")
+                        raw
+                    }
+                    raw.has("one_time_keys") || raw.has("fallback_keys") -> raw
+                    else -> JSONObject().put("device_keys", raw)
+                }
+                if (body != null && !body.has("device_keys") && !body.has("one_time_keys") && !body.has("fallback_keys")) {
+                    // 空请求没有任何意义，还会让服务端再次报 device_keys 为空。
+                    return false
+                }
                 type = RequestType.KEYS_UPLOAD
             }
             is Request.KeysQuery -> {
@@ -435,7 +450,23 @@ internal class MatrixCrypto private constructor(
                 "crypto/" + safe(acc.userId) + "-" + acc.id + "-" + safe(acc.deviceId)
             )
             if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建加密存储目录")
-            val m = OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
+            val m = try {
+                OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
+            } catch (first: Exception) {
+                // 老版本/旧加密库留下的 store 可能和当前 Rust 核心 schema 不兼容，
+                // 表现是启动即报 “invalid type: map, expected a sequence”，
+                // 之后所有加密消息都缺房间密钥。损坏的 store 无法继续用，
+                // 保留一份备份后重建；有效的新 store 会重新上传设备密钥并收房间密钥。
+                val msg = first.message.orEmpty()
+                android.util.Log.e("WeaveCrypto", "加密库加载失败，将重建：" + msg, first)
+                val backup = File(dir.parentFile, dir.name + "-broken-" + System.currentTimeMillis())
+                try {
+                    if (dir.exists()) dir.renameTo(backup)
+                } catch (_: Exception) {
+                }
+                if (!dir.exists() && !dir.mkdirs()) throw IOException("无法重建加密存储目录", first)
+                OlmMachine(acc.userId, acc.deviceId, dir.absolutePath, pass)
+            }
             val c = MatrixCrypto(backend, acc, core, m)
             c.pump()
             return c

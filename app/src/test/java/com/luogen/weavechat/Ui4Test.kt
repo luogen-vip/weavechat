@@ -794,12 +794,12 @@ class Ui4Test {
     }
 
     @Test
-    fun stickerCatalogHasEightyFourStaticAndNinetyTwoAnimated() {
+    fun stickerCatalogMatchesDeclaredAssets() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        assertEquals(84, StickerCatalog.static.size)
-        assertEquals(92, StickerCatalog.animated.size)
-        assertEquals(84, StickerCatalog.static.map { it.asset }.distinct().size)
-        assertEquals(92, StickerCatalog.animated.map { it.asset }.distinct().size)
+        assertEquals(179, StickerCatalog.static.size)
+        assertEquals(187, StickerCatalog.animated.size)
+        assertEquals(179, StickerCatalog.static.map { it.asset }.distinct().size)
+        assertEquals(187, StickerCatalog.animated.map { it.asset }.distinct().size)
         for (e in StickerCatalog.static + StickerCatalog.animated) {
             val path = e.asset.removePrefix("stickers/")
             app.assets.open("stickers/" + path).close()
@@ -945,10 +945,29 @@ class Ui4Test {
         assertTrue(panel!!.visibility == View.VISIBLE)
         // 切到动态贴纸页，确认真实 GIF 资源能被面板加载。
         val content = a.findViewById<ViewGroup>(android.R.id.content)
-        clickText(content, "静态贴纸")
+        clickText(content, "自然")
+        idle()
+        assertTrue("自然分类应有真实表情", banneredText(content).contains("🌵"))
+        shoot(a, "28-emoji-nature.png")
+        clickText(content, "出行")
+        idle()
+        assertTrue("出行分类应有真实表情", banneredText(content).contains("🚗"))
+        clickText(content, "天气")
+        idle()
+        assertTrue("天气分类应有真实表情", banneredText(content).contains("☀"))
+        clickText(content, "节日")
+        idle()
+        assertTrue("节日分类应有真实表情", banneredText(content).contains("🎃"))
+        clickText(content, "音乐")
+        idle()
+        assertTrue("音乐分类应有真实表情", banneredText(content).contains("🎵"))
+        clickText(content, "运动")
+        idle()
+        assertTrue("运动分类应有真实表情", banneredText(content).contains("⚽"))
+        clickText(content, "静态")
         idle()
         shoot(a, "21-static-stickers.png")
-        clickText(content, "动态贴纸")
+        clickText(content, "动态")
         idle()
         shoot(a, "17-emoji-panel.png")
         // 点真实贴纸必须直接发出图片消息，而不是只插入一个字符。
@@ -1471,9 +1490,9 @@ class Ui4Test {
     }
 
     @Test
-    fun fortyBuiltinBackgroundsAreRealAndScoped() {
+    fun sixtyBuiltinBackgroundsAreRealAndScoped() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        assertEquals(40, BuiltinBackgrounds.all().size)
+        assertEquals(60, BuiltinBackgrounds.all().size)
         val first = BuiltinBackgrounds.key("bg-01")
         for (item in BuiltinBackgrounds.all()) {
             val bmp = BuiltinBackgrounds.decode(app, BuiltinBackgrounds.key(item.id), 160)

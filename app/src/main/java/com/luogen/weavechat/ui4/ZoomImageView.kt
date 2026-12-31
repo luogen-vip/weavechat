@@ -30,8 +30,14 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            scaleAround(detector.focusX, detector.focusY, detector.scaleFactor)
+            // 以视口中心缩放，而不是以手指焦点缩放。焦点缩放一旦碰到边界约束，
+            // 图片就会被推到屏幕下边/右边；用户要的是始终稳定在屏幕中间。
+            scaleAround(width / 2f, height / 2f, detector.scaleFactor)
             return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            if (currentScale <= 1.02f) resetToFit()
         }
     })
 
@@ -45,8 +51,13 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            val target = if (currentScale > 1.25f) 1f else 2.6f
-            animateTo(target, e.x, e.y)
+            if (currentScale > 1.25f) {
+                // 缩回原始大小时直接回到居中的 fit 矩阵，避免从旧平移量反推导致图片跑到角落。
+                resetToFit()
+            } else {
+                // 固定以屏幕中心为锚点放大：无论点在图片哪个位置，放大后都在正中间。
+                animateTo(2.6f, width / 2f, height / 2f)
+            }
             return true
         }
     })
@@ -57,8 +68,18 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
     }
 
     fun showDrawable(d: Drawable?) {
+        cancelAnimation()
+        currentScale = 0f
+        imageMatrix.reset()
         super.setImageDrawable(d)
-        post { resetToFit() }
+        // AnimatedImageDrawable 的首帧尺寸有时要等第一帧解码后才可用；
+        // 这里连续两帧重算，避免沿用上一张图的矩阵把新图甩到右下角。
+        post {
+            resetToFit()
+            post { if (currentScale < 0.99f) resetToFit() }
+        }
+        requestLayout()
+        invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -69,8 +90,12 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
     private fun resetToFit() {
         cancelAnimation()
         val d = drawable ?: return
-        val iw = d.intrinsicWidth
-        val ih = d.intrinsicHeight
+        var iw = d.intrinsicWidth
+        var ih = d.intrinsicHeight
+        if (iw <= 0 || ih <= 0) {
+            iw = d.bounds.width()
+            ih = d.bounds.height()
+        }
         if (iw <= 0 || ih <= 0 || width <= 0 || height <= 0) return
         fitScale = min(width.toFloat() / iw, height.toFloat() / ih)
         baseMatrix.reset()

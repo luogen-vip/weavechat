@@ -21,7 +21,7 @@ object StickerCatalog {
         "stickers/" + key + (if (animated) ".webp" else ".png")
     )
 
-    /** 新增的 60 张透明贴纸：白色描边 + 轻投影，静态与动态各一套。 */
+    /** 新增的 155 张透明贴纸：白色描边 + 轻投影，静态与动态各一套。 */
     private val extra = listOf(
         Triple("owl", "🦉", "猫头鹰"), Triple("fox", "🦊", "狐狸"), Triple("penguin", "🐧", "企鹅"),
         Triple("bee", "🐝", "蜜蜂"), Triple("butterfly", "🦋", "蝴蝶"), Triple("turtle", "🐢", "乌龟"),
@@ -43,6 +43,105 @@ object StickerCatalog {
         Triple("book", "📖", "书本"), Triple("pencil", "✏️", "铅笔"), Triple("phone", "📱", "手机"),
         Triple("laptop", "💻", "电脑"), Triple("crystal", "🔮", "水晶球"), Triple("teddy", "🧸", "泰迪熊"),
         Triple("present", "🎁", "礼物"), Triple("balloon", "🎈", "气球"), Triple("magicwand", "🪄", "魔法棒")
+    )
+
+    /** 再新增的 95 组透明贴纸：静态与动态各一套，主题覆盖动物、植物、天气、交通、建筑、节日、音乐、运动、科技和水果。 */
+    private val extra2 = listOf(
+        Triple("giraffe", "🦒", "长颈鹿"),
+        Triple("zebra", "🦓", "斑马"),
+        Triple("kangaroo", "🦘", "袋鼠"),
+        Triple("sloth", "🦥", "树懒"),
+        Triple("otter", "🦦", "水獭"),
+        Triple("badger", "🦡", "獾"),
+        Triple("camel", "🐪", "骆驼"),
+        Triple("flamingo", "🦩", "火烈鸟"),
+        Triple("peacock", "🦚", "孔雀"),
+        Triple("ladybug", "🐞", "瓢虫"),
+        Triple("snail", "🐌", "蜗牛"),
+        Triple("cricket", "🦗", "蟋蟀"),
+        Triple("fish", "🐠", "热带鱼"),
+        Triple("shark", "🦈", "鲨鱼"),
+        Triple("crocodile", "🐊", "鳄鱼"),
+        Triple("dove", "🕊️", "和平鸽"),
+        Triple("cactus", "🌵", "仙人掌"),
+        Triple("tulip", "🌷", "郁金香"),
+        Triple("evergreen", "🌲", "松树"),
+        Triple("tree", "🌳", "大树"),
+        Triple("maple", "🍁", "枫叶"),
+        Triple("leaves", "🍂", "落叶"),
+        Triple("rice", "🌾", "稻穗"),
+        Triple("sprout", "🌱", "幼苗"),
+        Triple("potted", "🪴", "盆栽"),
+        Triple("hibiscus", "🌺", "扶桑花"),
+        Triple("blossom", "🌼", "小花"),
+        Triple("mushroom", "🍄", "蘑菇"),
+        Triple("sun", "☀️", "太阳"),
+        Triple("suncloud", "🌤️", "晴间云"),
+        Triple("cloudsun", "⛅", "多云"),
+        Triple("rain", "🌧️", "下雨"),
+        Triple("storm", "⛈️", "雷雨"),
+        Triple("snowflake", "❄️", "雪花"),
+        Triple("snowman", "☃️", "雪人"),
+        Triple("tornado", "🌪️", "龙卷风"),
+        Triple("oceanwave", "🌊", "海浪"),
+        Triple("moon", "🌙", "月亮"),
+        Triple("car", "🚗", "小汽车"),
+        Triple("taxi", "🚕", "出租车"),
+        Triple("bus", "🚌", "公交车"),
+        Triple("ambulance", "🚑", "救护车"),
+        Triple("firetruck", "🚒", "消防车"),
+        Triple("scooter", "🛵", "小踏板"),
+        Triple("helicopter", "🚁", "直升机"),
+        Triple("sailboat", "⛵", "帆船"),
+        Triple("train", "🚂", "蒸汽火车"),
+        Triple("metro", "🚇", "地铁"),
+        Triple("ufo", "🛸", "飞碟"),
+        Triple("house", "🏠", "小屋"),
+        Triple("castle", "🏰", "城堡"),
+        Triple("tokyo_tower", "🗼", "铁塔"),
+        Triple("castle_jp", "🏯", "日式城堡"),
+        Triple("shrine", "⛩️", "鸟居"),
+        Triple("camping", "🏕️", "露营"),
+        Triple("beach", "🏖️", "海滩"),
+        Triple("ferris", "🎡", "摩天轮"),
+        Triple("pumpkin", "🎃", "南瓜灯"),
+        Triple("xmas_tree", "🎄", "圣诞树"),
+        Triple("fireworks", "🎆", "烟花"),
+        Triple("firecracker", "🧨", "鞭炮"),
+        Triple("candle", "🕯️", "蜡烛"),
+        Triple("confetti_ball", "🎊", "彩球"),
+        Triple("piano", "🎹", "钢琴"),
+        Triple("drum", "🥁", "鼓"),
+        Triple("trumpet", "🎺", "小号"),
+        Triple("violin", "🎻", "小提琴"),
+        Triple("mic", "🎤", "麦克风"),
+        Triple("score", "🎼", "乐谱"),
+        Triple("notes", "🎶", "音符"),
+        Triple("football", "🏈", "橄榄球"),
+        Triple("baseball", "⚾", "棒球"),
+        Triple("tennis", "🎾", "网球"),
+        Triple("volleyball", "🏐", "排球"),
+        Triple("pingpong", "🏓", "乒乓球"),
+        Triple("badminton", "🏸", "羽毛球"),
+        Triple("boxing", "🥊", "拳击手套"),
+        Triple("desktop", "🖥️", "台式机"),
+        Triple("keyboard", "⌨️", "键盘"),
+        Triple("mouse", "🖱️", "鼠标"),
+        Triple("landline", "☎️", "电话"),
+        Triple("movie_camera", "🎥", "摄影机"),
+        Triple("battery", "🔋", "电池"),
+        Triple("search", "🔍", "放大镜"),
+        Triple("books", "📚", "一摞书"),
+        Triple("paperclip", "📎", "回形针"),
+        Triple("apple", "🍎", "苹果"),
+        Triple("orange", "🍊", "橘子"),
+        Triple("lemon", "🍋", "柠檬"),
+        Triple("banana", "🍌", "香蕉"),
+        Triple("cherry", "🍒", "樱桃"),
+        Triple("peach", "🍑", "桃子"),
+        Triple("mango", "🥭", "芒果"),
+        Triple("pineapple", "🍍", "菠萝"),
+        Triple("kiwi", "🥝", "猕猴桃"),
     )
 
     val static: List<EmojiEntry> = listOf(
@@ -70,7 +169,8 @@ object StickerCatalog {
         s("game", "🎮", "游戏", false, "游戏 手柄"),
         s("beer", "🍻", "干杯", false, "干杯 啤酒"),
         s("music", "🎵", "音乐", false, "音乐 音符")
-    ) + extra.map { s("st-" + it.first, it.second, it.third, false, it.third + " sticker") }
+    ) + extra.map { s("st-" + it.first, it.second, it.third, false, it.third + " sticker") } +
+        extra2.map { s("st-n-" + it.first, it.second, it.third, false, it.third + " sticker 新") }
 
     private val motions = listOf(
         "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
@@ -95,7 +195,8 @@ object StickerCatalog {
             true,
             base.keywords + " 动态 " + motions[i % motions.size]
         )
-    } + extra.map { s("anim-st-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker") }
+    } + extra.map { s("anim-st-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker") } +
+        extra2.map { s("anim-st-n-" + it.first, it.second, it.third + " 动", true, it.third + " 动态 sticker 新") }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

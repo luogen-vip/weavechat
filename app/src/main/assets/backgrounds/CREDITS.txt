@@ -47,3 +47,25 @@
 40 绿浪山脊  https://images.unsplash.com/photo-1500534314209-a25ddb2bd429
 
 License: https://unsplash.com/license
+61 纸间旧票  https://picsum.photos/seed/weavechat61/1080/1920
+62 冰湖残机  https://picsum.photos/seed/weavechat62/1080/1920
+63 林间夕照  https://picsum.photos/seed/weavechat63/1080/1920
+64 冬日枝光  https://picsum.photos/seed/weavechat64/1080/1920
+65 雪岭冷杉  https://picsum.photos/seed/weavechat65/1080/1920
+66 城市清晨  https://picsum.photos/seed/weavechat66/1080/1920
+67 雾海双影  https://picsum.photos/seed/weavechat67/1080/1920
+68 蒲公英海  https://picsum.photos/seed/weavechat68/1080/1920
+69 大桥晨光  https://picsum.photos/seed/weavechat69/1080/1920
+70 车站人潮  https://picsum.photos/seed/weavechat70/1080/1920
+71 银白草叶  https://picsum.photos/seed/weavechat71/1080/1920
+72 窗边城景  https://picsum.photos/seed/weavechat72/1080/1920
+73 雨后山谷  https://picsum.photos/seed/weavechat73/1080/1920
+74 浅滩人群  https://picsum.photos/seed/weavechat74/1080/1920
+75 黑色楼宇  https://picsum.photos/seed/weavechat75/1080/1920
+76 雨窗电视  https://picsum.photos/seed/weavechat76/1080/1920
+77 毛毯小狗  https://picsum.photos/seed/weavechat77/1080/1920
+78 木桌电脑  https://picsum.photos/seed/weavechat78/1080/1920
+79 山城街景  https://picsum.photos/seed/weavechat79/1080/1920
+80 海边薄雾  https://picsum.photos/seed/weavechat80/1080/1920
+
+Source: Lorem Picsum (photos served from Unsplash).
