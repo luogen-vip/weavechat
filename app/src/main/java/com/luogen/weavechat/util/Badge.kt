@@ -1,0 +1,135 @@
+package com.luogen.weavechat.util
+
+import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+
+/**
+ * 桌面未读数字角标。
+ *
+ * Android 没有“一套 API 所有桌面都显示数字”的标准：
+ * - 原生 Android 8+ / 多数国际桌面遵守 Notification.setNumber()，在通知上显示数字；
+ * - 国产 ROM 的桌面各自有广播协议，这里按厂商分别补充。
+ *
+ * 因此这里做的是“能支持的都接上”，不能承诺所有第三方桌面都一定显示数字；
+ * 不支持数字的桌面至少还会有系统通知点。计数为 0 时同时清掉广播角标。
+ */
+object Badge {
+    fun update(ctx: Context, count: Int) {
+        val n = count.coerceAtLeast(0)
+        val pkg = ctx.packageName
+        val launcher = launcherComponent(ctx)
+        val cls = launcher?.className ?: ""
+        try {
+            when {
+                Build.MANUFACTURER.contains("Xiaomi", true) ||
+                    Build.BRAND.contains("Xiaomi", true) ||
+                    Build.BRAND.contains("Redmi", true) -> xiaomi(ctx, pkg, cls, n)
+                Build.MANUFACTURER.contains("Huawei", true) ||
+                    Build.BRAND.contains("Huawei", true) ||
+                    Build.BRAND.contains("Honor", true) -> huawei(ctx, pkg, cls, n)
+                Build.MANUFACTURER.contains("Samsung", true) -> samsung(ctx, pkg, cls, n)
+                Build.MANUFACTURER.contains("Sony", true) -> sony(ctx, pkg, cls, n)
+                Build.MANUFACTURER.contains("OPPO", true) ||
+                    Build.BRAND.contains("OPPO", true) ||
+                    Build.BRAND.contains("realme", true) -> oppo(ctx, pkg, cls, n)
+                Build.MANUFACTURER.contains("vivo", true) ||
+                    Build.BRAND.contains("vivo", true) ||
+                    Build.BRAND.contains("iQOO", true) -> vivo(ctx, pkg, cls, n)
+                Build.MANUFACTURER.contains("HTC", true) -> htc(ctx, pkg, cls, n)
+            }
+        } catch (_: Exception) {
+        }
+        // 部分桌面会读取最近一条通知的 number；这里不主动发空通知，避免多一条常驻通知。
+    }
+
+    /** 给通知本身挂上数字，原生桌面和一部分国产桌面会直接采用。 */
+    fun number(builder: Notification.Builder, count: Int): Notification.Builder {
+        return try {
+            builder.setNumber(count.coerceAtLeast(0))
+        } catch (_: Exception) {
+            builder
+        }
+    }
+
+    private fun launcherComponent(ctx: Context): ComponentName? {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(ctx.packageName)
+        val list = ctx.packageManager.queryIntentActivities(i, 0)
+        val first = list.firstOrNull() ?: return null
+        return ComponentName(first.activityInfo.packageName, first.activityInfo.name)
+    }
+
+    private fun send(ctx: Context, action: String, pkg: String, cls: String, n: Int, extras: (Intent) -> Unit) {
+        val i = Intent(action)
+        i.setPackage(pkg)
+        extras(i)
+        i.putExtra("badge_count", n)
+        i.putExtra("badge_count_package_name", pkg)
+        i.putExtra("badge_count_class_name", cls)
+        ctx.sendBroadcast(i)
+    }
+
+    private fun xiaomi(ctx: Context, pkg: String, cls: String, n: Int) {
+        val i = Intent("android.intent.action.APPLICATION_MESSAGE_UPDATE")
+        i.setPackage("com.miui.home")
+        i.putExtra("android.intent.extra.update_application_component_name", "$pkg/$cls")
+        i.putExtra("android.intent.extra.update_application_message_text", if (n > 0) n.toString() else "")
+        ctx.sendBroadcast(i)
+        // 旧版 MIUI 桌面
+        val old = Intent("android.intent.action.APPLICATION_MESSAGE_UPDATE")
+        old.putExtra("android.intent.extra.update_application_component_name", "$pkg/$cls")
+        old.putExtra("android.intent.extra.update_application_message_text", if (n > 0) n.toString() else "")
+        ctx.sendBroadcast(old)
+    }
+
+    private fun huawei(ctx: Context, pkg: String, cls: String, n: Int) {
+        val i = Intent("com.huawei.launcher.action.UPDATE_BADGE")
+        i.putExtra("package", pkg)
+        i.putExtra("class", cls)
+        i.putExtra("badge_count", n)
+        i.putExtra("badge_count_package_name", pkg)
+        i.putExtra("badge_count_class_name", cls)
+        ctx.sendBroadcast(i)
+    }
+
+    private fun samsung(ctx: Context, pkg: String, cls: String, n: Int) =
+        send(ctx, "com.samsung.android.launcher.action.UPDATE_BADGE", pkg, cls, n) { }
+
+    private fun sony(ctx: Context, pkg: String, cls: String, n: Int) {
+        val i = Intent("com.sonyericsson.home.action.UPDATE_BADGE")
+        i.putExtra("com.sonyericsson.home.intent.extra.badge.SHOW_MESSAGE", n > 0)
+        i.putExtra("com.sonyericsson.home.intent.extra.badge.MESSAGE", n.toString())
+        i.putExtra("com.sonyericsson.home.intent.extra.badge.PACKAGE_NAME", pkg)
+        i.putExtra("com.sonyericsson.home.intent.extra.badge.ACTIVITY_NAME", cls)
+        ctx.sendBroadcast(i)
+    }
+
+    private fun oppo(ctx: Context, pkg: String, cls: String, n: Int) {
+        val i = Intent("com.oppo.launcher.action.UPDATE_BADGE")
+        i.putExtra("package", pkg)
+        i.putExtra("class", cls)
+        i.putExtra("badge_count", n)
+        ctx.sendBroadcast(i)
+    }
+
+    private fun vivo(ctx: Context, pkg: String, cls: String, n: Int) {
+        val i = Intent("com.vivo.notification.action.UPDATE_BADGE")
+        i.putExtra("package", pkg)
+        i.putExtra("class", cls)
+        i.putExtra("badge_count", n)
+        ctx.sendBroadcast(i)
+    }
+
+    private fun htc(ctx: Context, pkg: String, cls: String, n: Int) {
+        val i = Intent("com.htc.launcher.action.SET_NOTIFICATION")
+        i.putExtra("com.htc.launcher.extra.COMPONENT", ComponentName(pkg, cls).flattenToString())
+        i.putExtra("com.htc.launcher.extra.COUNT", n)
+        ctx.sendBroadcast(i)
+        val u = Intent("com.htc.launcher.action.UPDATE_SHORTCUT")
+        u.putExtra("packagename", pkg)
+        u.putExtra("count", n)
+        ctx.sendBroadcast(u)
+    }
+}

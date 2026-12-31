@@ -224,8 +224,12 @@ internal class MatrixCrypto private constructor(
             is Request.KeysQuery -> {
                 method = "POST"
                 path = "/_matrix/client/v3/keys/query"
+                // Matrix /keys/query 的 device_keys 是 { userId: [deviceId, ...] }。
+                // 这里以前填的是 {}（JSONObject），服务器会报
+                // “'device_keys' values must be a list of strings (M_BAD_JSON)”。
+                // 空数组表示“这个用户的全部设备”，不是空对象。
                 val dk = JSONObject()
-                for (u in r.users) dk.put(u, JSONObject())
+                for (u in r.users) dk.put(u, JSONArray())
                 body = JSONObject().put("device_keys", dk)
                 type = RequestType.KEYS_QUERY
             }

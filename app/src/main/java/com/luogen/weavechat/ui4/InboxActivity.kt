@@ -435,9 +435,21 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
     private fun statusText(): String {
         val st = core.stateOf(account.id)
-        val conn = if (st == Core.ST_ONLINE) "在线" else if (st == Core.ST_CONNECTING) "连接中"
-        else if (st == Core.ST_ERROR) "连接出错" else "离线"
-        return conn + " · " + (if (account.isMatrix()) "Matrix" else "XMPP") + " · " + account.host()
+        val mine = core.chatPrefs.myPresence(account.id)
+        val custom = core.chatPrefs.myStatus(account.id)
+        // 用户手动设成离开/忙碌后，不能被“连接在线”覆盖成“在线”。
+        // 连接状态只负责区分离线/连接中；在线时优先显示用户自己选的状态。
+        val shown = when {
+            mine == "invisible" -> "不公开"
+            mine == "away" -> "离开"
+            mine == "busy" -> "忙碌"
+            st == Core.ST_ONLINE -> "在线"
+            st == Core.ST_CONNECTING -> "连接中"
+            st == Core.ST_ERROR -> "连接出错"
+            else -> "离线"
+        }
+        val withCustom = if (custom.isNotEmpty() && mine != "invisible") shown + " · " + custom else shown
+        return withCustom + " · " + (if (account.isMatrix()) "Matrix" else "XMPP") + " · " + account.host()
     }
 
     private fun refreshList() {
@@ -465,6 +477,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 val key = m.peerId
                 if (!seen.contains(key)) {
                     seen.add(key)
+                    // 每个会话只记最近一条命中。之前只写了 searchSnippets，searchHits 一直是空的，
+                    // 所以首页搜索点结果永远只打开会话最底部；这里补上真正的跳转目标。
+                    searchHits[key] = m
                     val text = when (m.kind) {
                         "image" -> "[图片] " + m.body
                         "video" -> "[视频] " + m.body
@@ -748,6 +763,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         if (s.unread > 0) {
             sh.item(Glyph.CHECK, "标为已读", Theme.INK) {
                 core.db.clearUnread(account.id, s.peerId)
+                core.updateBadge()
                 refreshList()
             }
         }
@@ -844,14 +860,90 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
     private fun accountMenu() {
         val all = core.accounts.accounts()
+        // 当前账号永远排第一：账号多了以后不能把正在用的那个压到列表中间。
+        val ordered = ArrayList<Account>()
+        all.firstOrNull { it.id == account.id }?.let { ordered.add(it) }
+        for (a in all) if (a.id != account.id) ordered.add(a)
         val s = Sheet.of(this).title("账号").group(all.size.toString() + " 个已登录")
-        for (a in all) {
-            s.item(
-                if (a.isMatrix()) Glyph.AT else Glyph.HASH,
-                a.shortName() + (if (a.id == account.id) "（当前）" else ""),
-                if (a.id == account.id) Theme.ACCENT else Theme.INK
-            ) { switchAccount(a) }
+
+        val rows = Ui.col(this)
+        for (a in ordered) {
+            val current = a.id == account.id
+            val row = Ui.row(this)
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(
+                Ui.dp(this, 18f), Ui.dp(this, 9f),
+                Ui.dp(this, 18f), Ui.dp(this, 9f)
+            )
+            if (current) {
+                row.background = Theme.panel(this, Theme.ACCENT_SOFT, Theme.ACCENT, 12f, 1.2f, 3f)
+            }
+
+            val av = Ui.Avatar(this)
+            av.set(a.shortName()).dot(false).online(core.stateOf(a.id) == Core.ST_ONLINE)
+            row.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 40f), Ui.dp(this, 40f)))
+            val avatarKey = "acct-menu|" + a.id + "|" + a.avatarUrl
+            if (!TextUtils.isEmpty(a.avatarUrl)) {
+                val hit = ImageCache.get(this).peek(a.avatarUrl)
+                if (hit != null) av.bitmap(hit)
+                else {
+                    av.tag = avatarKey
+                    ImageCache.get(this).load(a.id, a.avatarUrl) { bmp ->
+                        if (bmp != null && av.tag == avatarKey) av.bitmap(bmp)
+                    }
+                }
+            }
+
+            val col = Ui.col(this)
+            val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            clp.leftMargin = Ui.dp(this, 10f)
+            row.addView(col, clp)
+            val name = Ui.title(this, a.shortName(), 14.5f, if (current) Theme.ACCENT else Theme.INK)
+            name.typeface = if (current) Theme.BLACK else Theme.BOLD
+            name.isSingleLine = true
+            name.ellipsize = TextUtils.TruncateAt.END
+            col.addView(name)
+            val addr = Ui.mono(
+                this,
+                (if (a.isMatrix()) "Matrix · " else "XMPP · ") + a.userId.ifEmpty { a.host() },
+                9.5f, Theme.SUB
+            )
+            addr.isSingleLine = true
+            addr.ellipsize = TextUtils.TruncateAt.MIDDLE
+            addr.setPadding(0, Ui.dp(this, 2f), 0, 0)
+            col.addView(addr)
+
+            if (current) {
+                val mark = Ui.mono(this, "当前", 9.5f, Theme.ACCENT)
+                mark.setPadding(Ui.dp(this, 8f), 0, 0, 0)
+                row.addView(mark)
+            }
+            Ui.tap(row) {
+                s.dismiss()
+                switchAccount(a)
+            }
+            rows.addView(row)
+            val line = View(this)
+            line.setBackgroundColor(Theme.alpha(Theme.LINE, 0.55f))
+            val llp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            llp.leftMargin = Ui.dp(this, 68f)
+            rows.addView(line, llp)
         }
+        s.custom(rows)
+        s.item(
+            Glyph.BELL,
+            "其他账号的新消息通知：" + (if (core.accounts.notifyOtherAccounts()) "开" else "关"),
+            Theme.INK
+        ) {
+            val next = !core.accounts.notifyOtherAccounts()
+            core.accounts.setNotifyOtherAccounts(next)
+            Ui.notice(
+                this,
+                if (next) "其他已登录账号收到消息也会弹通知，标题会写明账号"
+                else "已关闭其他账号通知；消息仍会同步，只有当前账号弹通知"
+            )
+        }
+        s.note("只影响通知，不会把别的账号退出登录。点通知进入聊天时，标题会标出账号名。")
         s.item(Glyph.PLUS, "添加另一个账号", Theme.ACCENT) {
             val i = Intent(this, SignInActivity::class.java)
             i.putExtra("add", true)

@@ -23,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 33
-        versionName = "2.7.0"
+        versionCode = 34
+        versionName = "2.7.1"
         resConfigs("zh", "en")
     }
 
@@ -109,6 +109,11 @@ dependencies {
     implementation("androidx.cardview:cardview:1.0.0")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // 视频播放：系统 VideoView 只认部分编码，MP4/HEVC/MKV 经常直接报“播不了”。
+    // Media3 自带 MP4/MKV/WebM/TS 等 extractor 和软解兜底，作为内置播放器。
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
 
     // WebRTC：通话使用真实音视频媒体栈，不是系统拨号占位
     implementation("io.github.webrtc-sdk:android:125.6422.07")

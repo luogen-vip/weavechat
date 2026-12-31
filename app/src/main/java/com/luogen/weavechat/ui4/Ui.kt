@@ -114,6 +114,33 @@ object Ui {
         return end
     }
 
+    /**
+     * 取出一段文字里的链接，供“复制链接”使用。
+     * 和气泡高亮共用同一套 TLD 规则，避免出现“有蓝色高亮但复制不到链接”。
+     */
+    fun findLinks(ctx: Context, text: CharSequence?): List<String> {
+        if (text.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<String>()
+        val matcher = linkPattern(ctx).matcher(text)
+        while (matcher.find()) {
+            val a = matcher.start()
+            val b = trimLinkEnd(text, a, matcher.end())
+            if (b <= a) continue
+            val raw = text.subSequence(a, b).toString()
+            if (!raw.contains("://") && !raw.contains("/") && !raw.startsWith("www.", true)) {
+                val ext = raw.substringAfterLast('.', "").lowercase()
+                if (ext in setOf(
+                        "zip", "apk", "jpg", "jpeg", "png", "gif", "webp", "pdf",
+                        "docx", "xlsx", "pptx", "mp3", "mp4", "txt", "heic", "mov"
+                    )
+                ) continue
+            }
+            val url = if (raw.startsWith("www.", true)) "https://$raw" else raw
+            if (!out.contains(url)) out.add(url)
+        }
+        return out
+    }
+
     private fun addWebSpan(sp: Spannable, start: Int, end: Int, rawUrl: String, ctx: Context) {
         if (start >= end) return
         // 邮箱已经由 Linkify 处理，别在邮箱域名上再叠一层链接。

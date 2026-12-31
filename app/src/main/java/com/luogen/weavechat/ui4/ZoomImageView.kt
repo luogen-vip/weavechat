@@ -26,13 +26,14 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
     private val contentRect = RectF()
     private var fitScale = 1f
     private var currentScale = 1f
+    private var zoomReady = false
     private var animator: ValueAnimator? = null
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            // 以视口中心缩放，而不是以手指焦点缩放。焦点缩放一旦碰到边界约束，
-            // 图片就会被推到屏幕下边/右边；用户要的是始终稳定在屏幕中间。
-            scaleAround(width / 2f, height / 2f, detector.scaleFactor)
+            // 以双指中心缩放，手指下的位置保持不动；以前强制以视口中心缩放，
+            // 动态贴纸的固有尺寸晚于布局就绪时会被推到屏幕下方。
+            scaleAround(detector.focusX, detector.focusY, detector.scaleFactor)
             return true
         }
 
@@ -55,8 +56,8 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
                 // 缩回原始大小时直接回到居中的 fit 矩阵，避免从旧平移量反推导致图片跑到角落。
                 resetToFit()
             } else {
-                // 固定以屏幕中心为锚点放大：无论点在图片哪个位置，放大后都在正中间。
-                animateTo(2.6f, width / 2f, height / 2f)
+                // 双击位置作为锚点，图片不会跳到屏幕下方。
+                animateTo(2.6f, e.x, e.y)
             }
             return true
         }
@@ -70,21 +71,32 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
     fun showDrawable(d: Drawable?) {
         cancelAnimation()
         currentScale = 0f
+        zoomReady = false
         imageMatrix.reset()
         super.setImageDrawable(d)
-        // AnimatedImageDrawable 的首帧尺寸有时要等第一帧解码后才可用；
-        // 这里连续两帧重算，避免沿用上一张图的矩阵把新图甩到右下角。
-        post {
-            resetToFit()
-            post { if (currentScale < 0.99f) resetToFit() }
+        // AnimatedImageDrawable 的固有尺寸要等第一帧解码后才可靠。
+        // 以前只 post 两帧，布局稍慢就永远没有 fit 矩阵，双指放大后直接掉到下方。
+        // 这里在 1.2 秒内逐帧重试，直到拿到有效尺寸；拿到后只重算一次，不会打断用户缩放。
+        fun fitWhenReady(attempt: Int) {
+            postDelayed({
+                if (drawable !== d || !zoomReady && attempt > 0) {
+                    if (drawable !== d) return@postDelayed
+                }
+                if (!zoomReady) {
+                    resetToFit()
+                    if (!zoomReady && attempt < 24) fitWhenReady(attempt + 1)
+                }
+            }, if (attempt == 0) 0L else 50L)
         }
+        fitWhenReady(0)
         requestLayout()
         invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        resetToFit()
+        // 已经放大后系统再走一次布局，不能把用户刚放大的位置重置回中间。
+        if (!zoomReady || currentScale <= 1.02f) resetToFit()
     }
 
     private fun resetToFit() {
@@ -96,17 +108,26 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
             iw = d.bounds.width()
             ih = d.bounds.height()
         }
-        if (iw <= 0 || ih <= 0 || width <= 0 || height <= 0) return
+        if (iw <= 0 || ih <= 0 || width <= 0 || height <= 0) {
+            zoomReady = false
+            currentScale = 0f
+            return
+        }
         fitScale = min(width.toFloat() / iw, height.toFloat() / ih)
         baseMatrix.reset()
         baseMatrix.setScale(fitScale, fitScale)
         baseMatrix.postTranslate((width - iw * fitScale) / 2f, (height - ih * fitScale) / 2f)
         imageMatrix = Matrix(baseMatrix)
         currentScale = 1f
+        zoomReady = true
     }
 
     private fun scaleAround(focusX: Float, focusY: Float, factor: Float) {
-        if (fitScale <= 0f) return
+        if (!zoomReady || fitScale <= 0f) {
+            // 动画贴纸第一帧还没尺寸时先补一次 fit，避免第一次双指手势被吞掉。
+            resetToFit()
+            if (!zoomReady) return
+        }
         val target = (currentScale * factor).coerceIn(1f, 6f)
         if (abs(target - currentScale) < 0.001f) return
         val relative = target / currentScale
@@ -117,7 +138,11 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
 
     private fun animateTo(targetScale: Float, focusX: Float, focusY: Float) {
         cancelAnimation()
-        val from = currentScale
+        if (!zoomReady) {
+            resetToFit()
+            if (!zoomReady) return
+        }
+        val from = currentScale.coerceAtLeast(1f)
         val to = targetScale.coerceIn(1f, 6f)
         val startValues = FloatArray(9)
         imageMatrix.getValues(startValues)
@@ -145,8 +170,12 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
 
     private fun applyConstrained(candidate: Matrix, scale: Float) {
         val d = drawable ?: return
-        val iw = d.intrinsicWidth.toFloat()
-        val ih = d.intrinsicHeight.toFloat()
+        var iw = d.intrinsicWidth.toFloat()
+        var ih = d.intrinsicHeight.toFloat()
+        if (iw <= 0f || ih <= 0f) {
+            iw = d.bounds.width().toFloat()
+            ih = d.bounds.height().toFloat()
+        }
         if (iw <= 0f || ih <= 0f) return
         val bounds = RectF(0f, 0f, iw, ih)
         candidate.mapRect(bounds)

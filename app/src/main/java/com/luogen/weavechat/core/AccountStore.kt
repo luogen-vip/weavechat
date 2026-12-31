@@ -165,6 +165,18 @@ class AccountStore(ctx: Context) {
         sp.edit().putBoolean(S_SEND_ON_ENTER, v).apply()
     }
 
+    /**
+     * 添加过、但不是当前正在使用的账号，收到新消息时是否也弹通知。
+     *
+     * 默认开启：多账号本来就是希望都能收到。关掉后消息仍然同步入库，只是不弹通知，
+     * 避免用户以为是当前账号的消息。通知标题会写明账号，点开后聊天页也会提示账号。
+     */
+    fun notifyOtherAccounts(): Boolean = sp.getBoolean(S_NOTIFY_OTHER, true)
+
+    fun setNotifyOtherAccounts(v: Boolean) {
+        sp.edit().putBoolean(S_NOTIFY_OTHER, v).apply()
+    }
+
     companion object {
         /** 所有 AccountStore 实例共用一把锁：保存是读-改-写，不能各写各的。 */
         private val LOCK = Any()
@@ -174,6 +186,7 @@ class AccountStore(ctx: Context) {
 
         const val S_STYLE = "ui_style"        // custom / native
         const val S_NOTIFY = "notify_enabled"
+        const val S_NOTIFY_OTHER = "notify_other_accounts"
         const val S_READ_RECEIPT = "send_read_receipts"
         const val S_SEND_ON_ENTER = "send_on_enter"
         const val S_SHOW_TYPING = "send_typing"

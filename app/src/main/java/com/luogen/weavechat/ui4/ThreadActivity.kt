@@ -33,12 +33,15 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.VideoView
 import androidx.core.content.FileProvider
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.luogen.weavechat.core.Account
@@ -147,8 +150,10 @@ class ThreadActivity : Activity(), Core.Listener {
     private var bgLoadGen = 0
     private var recorder: android.media.MediaRecorder? = null
     private var audioPlayer: android.media.MediaPlayer? = null
+    private var videoPlayer: ExoPlayer? = null
     private var inlinePlayer: android.media.MediaPlayer? = null
     private var inlineKey: String = ""
+    private var inlineLoadingKey: String = ""
     private var inlineSeek: android.widget.SeekBar? = null
     private var inlineTime: TextView? = null
     private var inlinePlay: TextView? = null
@@ -258,6 +263,9 @@ class ThreadActivity : Activity(), Core.Listener {
         Perf.mark("会话.建视图", android.os.SystemClock.uptimeMillis() - t0)
         core.addListener(this)
         core.openPeer = session.peerId
+        if (core.accounts.currentId() != account.id) {
+            Ui.notice(this, "这是「" + account.shortName() + "」账号的消息，不是你当前使用的账号")
+        }
         core.openAccount = account.id
         lastConnState = core.stateOf(account.id)
         loadMemberAvatars()
@@ -620,7 +628,12 @@ class ThreadActivity : Activity(), Core.Listener {
         if (m == null) return ""
         if ("image" == m.kind) return "🖼 图片"
         if ("sticker" == m.kind) return "✨ 贴纸 " + m.body
+        if ("video" == m.kind) return "🎬 视频" + (if (TextUtils.isEmpty(m.body)) "" else "：" + m.body)
+        if ("audio" == m.kind) return "🎤 语音" + (if (TextUtils.isEmpty(m.body)) "" else "：" + m.body)
         if ("file" == m.kind) return "📎 " + (if (TextUtils.isEmpty(m.body)) "附件" else m.body)
+        if ("location" == m.kind) return "📍 " + (if (TextUtils.isEmpty(m.body)) "位置" else m.body)
+        if ("card" == m.kind) return "👤 " + (if (TextUtils.isEmpty(m.body)) "名片" else m.body)
+        if ("poll" == m.kind) return "📊 " + (if (TextUtils.isEmpty(m.body)) "投票" else m.body)
         var body = m.body.replace('\n', ' ')
         if (body.length > 70) body = body.substring(0, 70) + "…"
         return body
@@ -1313,6 +1326,11 @@ class ThreadActivity : Activity(), Core.Listener {
             subtitle.text = if (p.isNotEmpty()) p else if (core.chatPrefs.remark(account.id, session.peerId).isNotEmpty())
                 realName + " · " + peerAddress else peerAddress
         }
+        // 从其他账号的通知点进来时，页面必须明确标出“这不是当前账号”，否则返回后
+        // 看到的是原账号列表，用户会以为消息发错人了。
+        if (core.accounts.currentId() != account.id) {
+            subtitle.text = subtitle.text.toString() + " · 账号 " + account.shortName()
+        }
     }
 
     private fun atBottom(): Boolean {
@@ -1468,17 +1486,23 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun markRead() {
-        if (!core.accounts.sendReadReceipts()) return
+        // 关掉“发送已读回执”只代表不告诉对方，不代表本机未读数可以不清。
+        // 以前这里直接 return，导致关闭回执后桌面角标永远不消失。
+        val receipts = core.accounts.sendReadReceipts()
         val all = adapter.data
+        var lastIncoming: Msg? = null
         for (i in all.size - 1 downTo 0) {
             val m = all[i]
             if (!m.outgoing) {
-                backend.markRead(session, if (TextUtils.isEmpty(m.msgId)) null else m.msgId)
-                core.db.clearUnread(account.id, session.peerId)
-                return
+                lastIncoming = m
+                break
             }
         }
+        if (receipts && lastIncoming != null) {
+            backend.markRead(session, if (TextUtils.isEmpty(lastIncoming.msgId)) null else lastIncoming.msgId)
+        }
         core.db.clearUnread(account.id, session.peerId)
+        core.updateBadge()
     }
 
     private fun openLocation() {
@@ -3265,15 +3289,53 @@ class ThreadActivity : Activity(), Core.Listener {
 
     /** 引用行要显示“被回复的那条”，不是当前这条；旧代码一直拿 m 自己，导致每次都显示同样的话。 */
     private fun replyPreviewOf(m: Msg): String {
-        if (!TextUtils.isEmpty(m.replyBody)) {
-            val raw = Html.fromHtml(m.replyBody, Html.FROM_HTML_MODE_LEGACY).toString()
-            return if (raw.length > 70) raw.substring(0, 70) + "…" else raw
-        }
+        // 优先按 replyTo 找到真正被回复的消息。协议里的 quoted body 可能被其他客户端
+        // 写成当前回复内容、空串或“原消息”，不能只相信 m.replyBody。
         val target = adapter.data.firstOrNull {
-            (it.msgId.isNotEmpty() && it.msgId == m.replyTo) || it.localId == m.replyTo
+            it !== m && ((it.msgId.isNotEmpty() && it.msgId == m.replyTo) || it.localId == m.replyTo)
+        } ?: if (m.replyTo.isNotEmpty()) {
+            core.db.byMsgId(account.id, m.replyTo) ?: core.db.byLocalId(account.id, m.replyTo)
+        } else null
+        if (target != null && target !== m) return previewOf(target)
+
+        if (!TextUtils.isEmpty(m.replyBody)) {
+            val rawAll = Html.fromHtml(m.replyBody, Html.FROM_HTML_MODE_LEGACY).toString()
+            val raw = cleanQuoted(rawAll, m.body)
+            // 防止把“原消息”三个字当成正文，或者把当前这条的正文当成引用。
+            if (raw.isNotEmpty() && raw != "原消息") {
+                return if (raw.length > 70) raw.substring(0, 70) + "…" else raw
+            }
         }
-        if (target != null) return previewOf(target)
-        return "原消息"
+        return "引用的消息不在本机"
+    }
+
+    /**
+     * Matrix/XMPP 其他客户端的 reply fallback 常把引用写成：
+     * “> <@user:server> 原文\n\n我这次回复的内容”。
+     * 直接显示会把本次回复也带进引用块，甚至只剩“原消息”。这里只取 > 开头的引用段。
+     */
+    private fun cleanQuoted(rawAll: String, currentBody: String): String {
+        val lines = rawAll.replace("\r", "").split("\n")
+        val quoted = ArrayList<String>()
+        for (line in lines) {
+            val t = line.trim()
+            if (t.startsWith(">")) {
+                quoted.add(t.trimStart('>', ' ').trim())
+            } else if (quoted.isNotEmpty() && t.isEmpty()) {
+                continue
+            } else if (quoted.isNotEmpty()) {
+                break
+            } else if (t.isNotEmpty()) {
+                // 没有 > 前缀时，只取第一段，避免把当前回复正文一起带进来。
+                quoted.add(t)
+                break
+            }
+        }
+        var text = quoted.joinToString(" ").trim()
+        text = text.replace(Regex("^<@[^>]+>\\s*"), "")
+        text = text.replace(Regex("^@[^:：\\s]+[:：]\\s*"), "")
+        if (text == currentBody.trim()) return ""
+        return text
     }
 
     private fun showReaders(m: Msg, users: MutableList<String>) {
@@ -3586,8 +3648,93 @@ class ThreadActivity : Activity(), Core.Listener {
         return card
     }
 
+    private fun linksInMessage(m: Msg): List<String> {
+        val text = StringBuilder()
+        text.append(m.body).append('\n').append(richText(m))
+        if (!TextUtils.isEmpty(m.replyBody)) text.append('\n').append(m.replyBody)
+        return Ui.findLinks(this, text)
+    }
+
+    private fun copyLinks(links: List<String>) {
+        fun put(url: String) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("link", url))
+            Ui.notice(this, "链接已复制")
+        }
+        if (links.size <= 1) {
+            put(links.first())
+            return
+        }
+        val s = Sheet.of(this).title("复制哪个链接")
+        for (url in links) {
+            val shown = if (url.length > 62) url.substring(0, 62) + "…" else url
+            s.item(Glyph.COPY, shown, Theme.INK) { put(url) }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun shareTextOf(m: Msg): String {
+        val base = when {
+            m.kind == "image" -> "[图片]" + (if (m.body.isBlank()) "" else " " + m.body)
+            m.kind == "video" -> "[视频]" + (if (m.body.isBlank()) "" else " " + m.body)
+            m.kind == "audio" -> "[语音]" + (if (m.body.isBlank()) "" else " " + m.body)
+            m.kind == "file" -> "[文件]" + (if (m.body.isBlank()) "" else " " + m.body)
+            m.kind == "location" -> "[位置]" + (if (m.body.isBlank()) "" else " " + m.body)
+            m.kind == "card" -> "[名片]" + (if (m.body.isBlank()) "" else " " + m.body)
+            m.kind == "poll" -> "[投票]" + (if (m.body.isBlank()) "" else " " + m.body)
+            else -> m.body
+        }.trim().ifEmpty { previewOf(m) }
+        return if (m.replyTo.isNotEmpty() || m.replyBody.isNotEmpty()) {
+            "> " + (if (m.replySender.isBlank()) "原消息" else m.replySender) + "：" +
+                replyPreviewOf(m) + "\n\n" + base
+        } else base
+    }
+
+    private fun shareMessage(m: Msg) {
+        val text = shareTextOf(m)
+        val local = localFileOf(m)
+        if (local != null && (m.kind == "image" || m.kind == "video" ||
+                    m.kind == "audio" || m.kind == "file")
+        ) {
+            shareFile(local, m, text)
+            return
+        }
+        if ((m.kind == "image" || m.kind == "video" || m.kind == "audio" || m.kind == "file") &&
+            !TextUtils.isEmpty(m.mediaUrl) && !m.mediaUrl.startsWith("/") &&
+            !m.mediaUrl.startsWith("file:")
+        ) {
+            // 远端附件先落盘再交给系统分享；不能只把需要登录的 URL 丢出去，对方打不开。
+            Ui.notice(this, "正在准备分享…")
+            cacheMedia(m, fileNameOf(m)) { f ->
+                if (f != null) shareFile(f, m, text) else {
+                    val i = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, text + (if (m.mediaUrl.isNotEmpty()) "\n" + m.mediaUrl else ""))
+                    startActivity(Intent.createChooser(i, "分享这条消息"))
+                }
+            }
+            return
+        }
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(i, "分享这条消息"))
+    }
+
+    private fun shareFile(f: File, m: Msg, text: String) {
+        try {
+            val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
+            val mime = mediaMime(m, f)
+            val i = Intent(Intent.ACTION_SEND)
+                .setType(if (mime == "*/*") mimeOf(fileNameOf(m)) else mime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_TEXT, text)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(i, "分享这条消息"))
+        } catch (e: Exception) {
+            val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            startActivity(Intent.createChooser(i, "分享这条消息"))
+        }
+    }
+
     private fun msgMenu(m: Msg) {
-        // 长按出菜单后，手指抬起还会触发一次链接点击；这里设一个短抑制窗口，
         // 保证长按只出菜单，不会顺手把气泡里的链接也打开。
         Ui.suppressLinks(1600L)
         if (m.kind == "call") {
@@ -3669,6 +3816,12 @@ class ThreadActivity : Activity(), Core.Listener {
         if (m.kind == "image" || m.kind == "video" || m.kind == "audio" || m.kind == "file") {
             s.item(Glyph.IMAGE, "保存到手机", Theme.INK) { saveMedia(m) }
         }
+        // 消息里有链接时单独给“复制链接”，不要把整段文字都塞进剪贴板。
+        val links = linksInMessage(m)
+        if (links.isNotEmpty()) {
+            s.item(Glyph.COPY, "复制链接", Theme.INK) { copyLinks(links) }
+        }
+        s.item(Glyph.SEND, "分享这条消息", Theme.INK) { shareMessage(m) }
         s.item(Glyph.COPY, "复制文字", Theme.INK) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText("msg", m.body))
@@ -4247,8 +4400,12 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun stopVideoIn(v: View) {
-        if (v is VideoView) {
-            try { v.stopPlayback() } catch (_: Exception) {}
+        if (v.tag == "videoOverlay") {
+            try {
+                videoPlayer?.stop()
+                videoPlayer?.release()
+            } catch (_: Exception) {}
+            videoPlayer = null
             return
         }
         if (v is ViewGroup) {
@@ -4358,6 +4515,7 @@ class ThreadActivity : Activity(), Core.Listener {
         val locationMap: ImageView
         val locationTitle: TextView
         val locationMeta: TextView
+        val locationStop: TextView
         val caption: TextView
         val extraBox: LinearLayout
         val av: Ui.Avatar
@@ -4606,8 +4764,12 @@ class ThreadActivity : Activity(), Core.Listener {
             openMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 2f))
             locActions.addView(openMap)
             val extMap = Ui.text(this@ThreadActivity, "外部地图", 10.5f, Theme.SUB)
-            extMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), 0, Ui.dp(this@ThreadActivity, 2f))
+            extMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 2f))
             locActions.addView(extMap)
+            locationStop = Ui.text(this@ThreadActivity, "停止共享", 10.5f, Theme.DANGER)
+            locationStop.setPadding(0, Ui.dp(this@ThreadActivity, 4f), 0, Ui.dp(this@ThreadActivity, 2f))
+            locationStop.visibility = View.GONE
+            locActions.addView(locationStop)
             locationBox.addView(locActions)
             content.addView(locationBox, LinearLayout.LayoutParams(
                 minOf((resources.displayMetrics.widthPixels * 0.72f).toInt(), Ui.dp(this@ThreadActivity, 264f)),
@@ -4658,8 +4820,11 @@ class ThreadActivity : Activity(), Core.Listener {
             val bubble = Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId)
             val hl = !highlightKey.isNullOrEmpty() &&
                 (m.msgId == highlightKey || m.localId == highlightKey)
+            // 搜索/通知跳转的定位高亮只铺一层很淡的底色，不画红色描边。
+            // 之前用 1.4dp 的 ACCENT 描边，图片/语音加载时看起来像气泡外冒出一条红线。
             row.background = if (hl) Theme.panel(
-                this@ThreadActivity, Theme.alpha(Theme.ACCENT, 0.12f), Theme.ACCENT, 8f, 1.4f, 0f
+                this@ThreadActivity, Theme.alpha(Theme.ACCENT, 0.10f), Theme.alpha(Theme.ACCENT, 0f),
+                8f, 0f, 0f
             ) else null
             val newDay = pos == 0 || !sameDay(adapter.data[pos - 1].ts, m.ts)
             dayRow.visibility = if (newDay) View.VISIBLE else View.GONE
@@ -4792,10 +4957,31 @@ class ThreadActivity : Activity(), Core.Listener {
                 )
             }
             if (showMedia) {
-                image.background = if (isSticker || isBubbleImage) null else Ui.BubbleBg(
-                    this@ThreadActivity, out, bubble,
-                    if (bubble == BubbleStyle.STICKER) 16f else 0f
-                )
+                // 先用元数据里的宽高（Matrix 会带 info.w/h）占位，没有就按消息类型给一个合理比例。
+                // 这样图片还在下载时气泡已经有稳定大小，不会聊了半天突然冒出一张图把列表顶开。
+                if (img && !isSticker && !isBubbleImage) {
+                    val ph = imagePlaceholder(ex)
+                    val ilp2 = image.layoutParams as FrameLayout.LayoutParams
+                    ilp2.width = ph.first
+                    ilp2.height = ph.second
+                    image.layoutParams = ilp2
+                } else if (img && isSticker) {
+                    val ilp2 = image.layoutParams as FrameLayout.LayoutParams
+                    ilp2.width = Ui.dp(this@ThreadActivity, 152f)
+                    ilp2.height = Ui.dp(this@ThreadActivity, 152f)
+                    image.layoutParams = ilp2
+                } else if (video && showMedia) {
+                    val ilp2 = image.layoutParams as FrameLayout.LayoutParams
+                    if (ilp2.width <= 0 || ilp2.height <= 0) {
+                        ilp2.width = minOf(Ui.dp(this@ThreadActivity, 220f), (resources.displayMetrics.widthPixels * 0.48f).toInt())
+                        ilp2.height = (ilp2.width * 9 / 16).coerceAtLeast(Ui.dp(this@ThreadActivity, 120f))
+                        image.layoutParams = ilp2
+                    }
+                }
+                // 图片/视频不再套聊天气泡的彩色描边。截图里的“红色一条线”就是
+                // 出站气泡 ROUND/ACCENT 描边落在图片边缘，和加载状态无关。
+                image.background = if (isSticker || isBubbleImage) null
+                    else Theme.panel(this@ThreadActivity, Theme.SURF, Theme.LINE, 10f, 0f, 0f)
                 val mediaPad = if (isSticker || isBubbleImage) 0 else Ui.dp(this@ThreadActivity, 3f)
                 image.setPadding(mediaPad, mediaPad, mediaPad, mediaPad)
                 if (img && ex?.optBoolean("animated", false) == true &&
@@ -5100,6 +5286,17 @@ class ThreadActivity : Activity(), Core.Listener {
             msgMenu(m)
             true
         }
+        // 实时共享卡片上直接给“停止共享”，不用再进地图页找按钮。
+        h.locationStop.visibility = if (live && mine && fresh && liveId.isNotEmpty()) View.VISIBLE else View.GONE
+        if (h.locationStop.visibility == View.VISIBLE) {
+            h.locationStop.setOnClickListener {
+                core.stopLiveLocation(account, session, liveId, account.userId, account.shortName())
+                Ui.notice(this, "已停止共享实时位置")
+                reload(false)
+            }
+        } else {
+            h.locationStop.setOnClickListener(null)
+        }
     }
 
     private fun openMap(m: Msg, lat: Double, lon: Double, name: String) {
@@ -5148,6 +5345,28 @@ class ThreadActivity : Activity(), Core.Listener {
         lp.width = w.coerceAtLeast(1)
         lp.height = h.coerceAtLeast(1)
         iv.layoutParams = lp
+    }
+
+    /** 图片下载前的稳定占位尺寸；有 info.w/h 就用真实比例，没有就用 4:3。 */
+    private fun imagePlaceholder(ex: JSONObject?): Pair<Int, Int> {
+        val maxW = (resources.displayMetrics.widthPixels * 0.48f).toInt()
+        val maxH = Ui.dp(this, 190f)
+        var w = ex?.optInt("w", 0) ?: 0
+        var h = ex?.optInt("h", 0) ?: 0
+        if (w <= 0 || h <= 0) {
+            w = maxW
+            h = (maxW * 3 / 4).coerceAtMost(maxH)
+        } else {
+            if (w > maxW) {
+                h = (h.toFloat() * maxW / w).toInt()
+                w = maxW
+            }
+            if (h > maxH) {
+                w = (w.toFloat() * maxH / h).toInt()
+                h = maxH
+            }
+        }
+        return Pair(w.coerceAtLeast(Ui.dp(this, 96f)), h.coerceAtLeast(Ui.dp(this, 72f)))
     }
 
     private fun extraOf(m: Msg): JSONObject? {
@@ -5247,41 +5466,79 @@ class ThreadActivity : Activity(), Core.Listener {
             }
             return
         }
+        if (inlineLoadingKey == key) return
         releaseInlineAudio()
-        val hint = m.body.ifEmpty { "voice.m4a" }
-        cacheMedia(m, hint) { f ->
-            if (f == null) return@cacheMedia
-            val p = android.media.MediaPlayer()
-            try {
-                p.setDataSource(f.absolutePath)
-                p.prepare()
-            } catch (_: Exception) {
-                try { p.release() } catch (_: Exception) {}
-                Ui.notice(this, "语音播放失败")
-                return@cacheMedia
+        inlineLoadingKey = key
+        h.audioTime.text = "正在准备…"
+
+        fun prepare(attempt: Int) {
+            cacheMedia(m, m.body.ifEmpty { "voice.m4a" }) { f ->
+                if (f == null) {
+                    inlineLoadingKey = ""
+                    h.audioTime.text = "语音下载失败"
+                    return@cacheMedia
+                }
+                val p = android.media.MediaPlayer()
+                inlinePlayer = p
+                inlineKey = key
+                inlineLoadingKey = ""
+                try {
+                    p.setDataSource(f.absolutePath)
+                    p.setOnPreparedListener { mp ->
+                        inlineTotal = mp.duration.coerceAtLeast(0)
+                        inlineSeek = h.audioSeek
+                        inlineTime = h.audioTime
+                        inlinePlay = h.audioPlay
+                        h.audioTime.text = "0:00 / " + fmtMs(inlineTotal)
+                        h.audioPlay.text = "Ⅱ"
+                        mp.setOnCompletionListener {
+                            h.audioPlay.text = "▶"
+                            h.audioSeek.progress = 0
+                            h.audioTime.text = fmtMs(inlineTotal)
+                        }
+                        try { mp.start() } catch (_: Exception) { }
+                        Handler(Looper.getMainLooper()).post(inlineTick)
+                    }
+                    p.setOnErrorListener { _, _, _ ->
+                        try { p.release() } catch (_: Exception) {}
+                        if (inlinePlayer === p) {
+                            inlinePlayer = null
+                            inlineKey = ""
+                            inlineTotal = 0
+                        }
+                        inlineLoadingKey = ""
+                        if (attempt == 0 && isMediaCache(f)) {
+                            // 断网留下的半截文件：清掉再下一次，而不是一直报同一个错。
+                            f.delete()
+                            h.audioTime.text = "语音文件损坏，正在重新下载…"
+                            prepare(1)
+                        } else {
+                            h.audioTime.text = "语音播放失败（格式或文件问题）"
+                            Ui.notice(this, "语音播放失败；文件已下载，但内置解码器无法解码这个格式")
+                        }
+                        true
+                    }
+                    p.prepareAsync()
+                } catch (e: Exception) {
+                    try { p.release() } catch (_: Exception) {}
+                    if (inlinePlayer === p) {
+                        inlinePlayer = null
+                        inlineKey = ""
+                    }
+                    inlineLoadingKey = ""
+                    h.audioTime.text = "语音播放失败（客户端）"
+                    Ui.notice(this, "语音播放失败：" + Err.friendly(e.message ?: ""))
+                }
             }
-            inlinePlayer = p
-            inlineKey = key
-            inlineTotal = p.duration.coerceAtLeast(0)
-            inlineSeek = h.audioSeek
-            inlineTime = h.audioTime
-            inlinePlay = h.audioPlay
-            h.audioTime.text = "0:00 / " + fmtMs(inlineTotal)
-            h.audioPlay.text = "Ⅱ"
-            p.setOnCompletionListener {
-                h.audioPlay.text = "▶"
-                h.audioSeek.progress = 0
-                h.audioTime.text = fmtMs(inlineTotal)
-            }
-            try { p.start() } catch (_: Exception) {}
-            Handler(Looper.getMainLooper()).post(inlineTick)
         }
+        prepare(0)
     }
 
     private fun releaseInlineAudio() {
         try { inlinePlayer?.release() } catch (_: Exception) {}
         inlinePlayer = null
         inlineKey = ""
+        inlineLoadingKey = ""
         inlineTotal = 0
     }
 
@@ -5762,17 +6019,40 @@ class ThreadActivity : Activity(), Core.Listener {
                 if (!dir.exists()) dir.mkdirs()
                 var ext = MimeTypeMap.getFileExtensionFromUrl(nameHint)
                 if (ext.isEmpty()) ext = "bin"
-                val out = File(dir, "m" + Math.abs(m.msgId.hashCode()) + "." + ext)
-                if (!out.exists() || out.length() == 0L) {
+                val base = (m.msgId.ifEmpty { m.localId.ifEmpty { m.ts.toString() } })
+                val out = File(dir, "m" + Math.abs(base.hashCode()) + "." + ext)
+                // 之前只要文件长度 > 0 就直接复用，断网留下的半截语音会永久“播放失败”。
+                // 现在按服务器给的大小校验；大小未知时也重新下载，下载完成后原子改名。
+                val expected = m.mediaSize
+                val valid = out.exists() && out.length() > 0 &&
+                    (expected <= 0 || out.length() == expected)
+                if (!valid) {
+                    if (out.exists()) out.delete()
+                    val part = File(out.path + ".part")
+                    if (part.exists()) part.delete()
                     backend.openMedia(m.mediaUrl).use { input ->
-                        FileOutputStream(out).use { o ->
+                        FileOutputStream(part).use { o ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
                                 val n = input.read(buf)
                                 if (n <= 0) break
                                 o.write(buf, 0, n)
                             }
+                            o.flush()
                         }
+                    }
+                    if (!part.exists() || part.length() == 0L) {
+                        part.delete()
+                        throw java.io.IOException("下载到的文件是空的")
+                    }
+                    if (expected > 0 && part.length() != expected) {
+                        val got = part.length()
+                        part.delete()
+                        throw java.io.IOException("下载不完整（" + got + "/" + expected + " 字节）")
+                    }
+                    if (!part.renameTo(out)) {
+                        part.inputStream().use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                        part.delete()
                     }
                 }
                 runOnUiThread { done(out) }
@@ -5806,12 +6086,13 @@ class ThreadActivity : Activity(), Core.Listener {
         val holder = FrameLayout(this)
         holder.tag = "videoOverlay"
         holder.setBackgroundColor(0xFF000000.toInt())
-        val vv = VideoView(this)
+        val playerView = PlayerView(this)
+        playerView.setBackgroundColor(0xFF000000.toInt())
         holder.addView(
-            vv,
+            playerView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.CENTER
             )
         )
@@ -5823,7 +6104,11 @@ class ThreadActivity : Activity(), Core.Listener {
             Gravity.TOP or Gravity.END
         ))
         close.setOnClickListener {
-            try { vv.stopPlayback() } catch (_: Exception) {}
+            try {
+                videoPlayer?.stop()
+                videoPlayer?.release()
+            } catch (_: Exception) {}
+            videoPlayer = null
             holder.removeAllViews()
             root.removeView(holder)
         }
@@ -5848,12 +6133,30 @@ class ThreadActivity : Activity(), Core.Listener {
                 return@cacheMedia
             }
             tip.visibility = View.GONE
-            val mc = MediaController(this)
-            mc.setAnchorView(vv)
-            vv.setMediaController(mc)
-            vv.setVideoPath(f.absolutePath)
-            vv.setOnPreparedListener { mp -> mp.isLooping = false; vv.start() }
-            vv.setOnErrorListener { _, _, _ -> Ui.notice(this, "这个视频格式手机播不了"); true }
+            val player = ExoPlayer.Builder(this).build()
+            videoPlayer = player
+            playerView.player = player
+            player.addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    Ui.notice(this@ThreadActivity, "内置播放器不支持这个视频编码，正在用系统播放器打开")
+                    showVideoFallback(m, f)
+                }
+            })
+            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
+            player.prepare()
+            player.playWhenReady = true
+        }
+    }
+
+    private fun showVideoFallback(m: Msg, f: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
+            val i = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mediaMime(m, f))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(i, "用其他播放器打开"))
+        } catch (_: Exception) {
+            Ui.notice(this, "没有能播放这种视频的应用")
         }
     }
 
@@ -5898,67 +6201,110 @@ class ThreadActivity : Activity(), Core.Listener {
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
         card.setOnClickListener { }
-        cacheMedia(m, m.body.ifEmpty { "voice.m4a" }) { f ->
-            if (f == null) {
-                time.text = "语音下载失败"
-                return@cacheMedia
-            }
-            val player = android.media.MediaPlayer()
-            audioPlayer = player
-            try {
-                player.setDataSource(f.absolutePath)
-                player.prepare()
-            } catch (e: Exception) {
-                Ui.notice(this, "语音播放失败")
-                return@cacheMedia
-            }
-            val total = player.duration.coerceAtLeast(0)
-            fun fmt(ms: Int): String {
-                val s = ms / 1000
-                return String.format("%d:%02d", s / 60, s % 60)
-            }
-            time.text = "0:00 / " + fmt(total)
-            seek.max = 1000
-            btn.text = "暂停"
-            player.start()
-            val h = Handler(Looper.getMainLooper())
-            val tick = object : Runnable {
-                override fun run() {
-                    if (player.isPlaying) {
-                        seek.progress = if (total > 0) player.currentPosition * 1000 / total else 0
-                        time.text = fmt(player.currentPosition) + " / " + fmt(total)
-                        h.postDelayed(this, 300)
+        fun fmt(ms: Int): String {
+            val s = ms / 1000
+            return String.format("%d:%02d", s / 60, s % 60)
+        }
+        fun loadAndPlay(attempt: Int) {
+            cacheMedia(m, m.body.ifEmpty { "voice.m4a" }) { f ->
+                if (f == null) {
+                    time.text = "语音下载失败（网络或服务器）"
+                    return@cacheMedia
+                }
+                val player = android.media.MediaPlayer()
+                audioPlayer = player
+                try {
+                    player.setDataSource(f.absolutePath)
+                    player.setOnPreparedListener { p ->
+                        val total = p.duration.coerceAtLeast(0)
+                        time.text = "0:00 / " + fmt(total)
+                        seek.max = 1000
+                        btn.text = "暂停"
+                        p.start()
+                        val h = Handler(Looper.getMainLooper())
+                        val tick = object : Runnable {
+                            override fun run() {
+                                if (p.isPlaying) {
+                                    seek.progress = if (total > 0) p.currentPosition * 1000 / total else 0
+                                    time.text = fmt(p.currentPosition) + " / " + fmt(total)
+                                    h.postDelayed(this, 300)
+                                }
+                            }
+                        }
+                        h.post(tick)
+                        btn.setOnClickListener {
+                            if (p.isPlaying) {
+                                p.pause(); btn.text = "继续"
+                            } else {
+                                p.start(); btn.text = "暂停"; h.post(tick)
+                            }
+                        }
+                        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                                if (fromUser && total > 0) p.seekTo(total * progress / 1000)
+                            }
+                            override fun onStartTrackingTouch(sb: SeekBar?) { }
+                            override fun onStopTrackingTouch(sb: SeekBar?) { }
+                        })
+                        p.setOnCompletionListener { btn.text = "重播"; seek.progress = 0 }
+                        holder.setOnClickListener(null)
+                        val close = Ui.text(this, "关闭", 13f, Theme.SUB)
+                        close.setPadding(0, Ui.dp(this, 10f), 0, 0)
+                        close.gravity = Gravity.CENTER
+                        close.setOnClickListener {
+                            try { p.stop() } catch (_: Exception) {}
+                            p.release()
+                            if (audioPlayer === p) audioPlayer = null
+                            holder.removeAllViews()
+                            root.removeView(holder)
+                        }
+                        card.addView(close)
                     }
+                    player.setOnErrorListener { _, _, _ ->
+                        try { player.release() } catch (_: Exception) {}
+                        if (audioPlayer === player) audioPlayer = null
+                        if (attempt == 0 && isMediaCache(f)) {
+                            // 半截缓存或旧文件先清掉，再重新下载一次。
+                            f.delete()
+                            time.text = "语音文件损坏，正在重新下载…"
+                            loadAndPlay(1)
+                        } else {
+                            time.text = "语音无法解码（客户端格式问题）"
+                            Ui.notice(this, "内置播放器无法解码这个语音，可点“用系统播放器打开”")
+                            showAudioFallback(m, f)
+                        }
+                        true
+                    }
+                    player.prepareAsync()
+                } catch (e: Exception) {
+                    try { player.release() } catch (_: Exception) {}
+                    if (audioPlayer === player) audioPlayer = null
+                    time.text = "语音播放失败（客户端解码问题）"
+                    Ui.notice(this, "语音播放失败：" + Err.friendly(e.message ?: ""))
                 }
             }
-            h.post(tick)
-            btn.setOnClickListener {
-                if (player.isPlaying) {
-                    player.pause(); btn.text = "继续"
-                } else {
-                    player.start(); btn.text = "暂停"; h.post(tick)
-                }
-            }
-            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser && total > 0) player.seekTo(total * progress / 1000)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) { }
-                override fun onStopTrackingTouch(sb: SeekBar?) { }
-            })
-            player.setOnCompletionListener { btn.text = "重播"; seek.progress = 0 }
-            holder.setOnClickListener(null)
-            val close = Ui.text(this, "关闭", 13f, Theme.SUB)
-            close.setPadding(0, Ui.dp(this, 10f), 0, 0)
-            close.gravity = Gravity.CENTER
-            close.setOnClickListener {
-                try { player.stop() } catch (_: Exception) {}
-                player.release()
-                if (audioPlayer === player) audioPlayer = null
-                holder.removeAllViews()
-                root.removeView(holder)
-            }
-            card.addView(close)
+        }
+        loadAndPlay(0)
+    }
+
+    private fun isMediaCache(f: File): Boolean {
+        return try {
+            f.canonicalPath.startsWith(File(cacheDir, "media").canonicalPath)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 内置解码器不支持时，至少让系统播放器/VLC 之类能接手，而不是只剩一句“播放失败”。 */
+    private fun showAudioFallback(m: Msg, f: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
+            val i = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, mediaMime(m, f))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(i, "用其他播放器打开"))
+        } catch (_: Exception) {
+            Ui.notice(this, "没有能播放这种音频的应用")
         }
     }
 
@@ -6039,7 +6385,12 @@ class ThreadActivity : Activity(), Core.Listener {
             Ui.notice(this, "这条附件没有可下载的地址")
             return
         }
-        Ui.notice(this, "开始下载…")
+        val previewKind = mediaKindOf(fileNameOf(m), m)
+        Ui.notice(
+            this,
+            if (previewKind == "image" || previewKind == "video" || previewKind == "audio")
+                "正在准备预览…" else "开始下载…"
+        )
         cacheMedia(m, fileNameOf(m)) { f ->
             if (f == null) return@cacheMedia
             openLocalMedia(f, m)

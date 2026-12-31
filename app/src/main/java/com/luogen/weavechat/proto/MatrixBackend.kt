@@ -1282,9 +1282,13 @@ class MatrixBackend(
                 body.put("body", (if (local.body.isEmpty()) ex.optString("name", "位置") else local.body) + "\ngeo:$lat,$lon")
                 body.put("geo_uri", "geo:$lat,$lon")
                 val meta = JSONObject()
-                meta.put("lat", lat); meta.put("lon", lon)
+                // Matrix 事件走 canonical JSON，浮点数会被 Synapse 直接拒绝：
+                // “Bad JSON value: float (M_BAD_JSON)”。经纬度/精度必须用字符串，
+                // 接收端 optDouble 能同时读字符串和数字。
+                meta.put("lat", lat.toString())
+                meta.put("lon", lon.toString())
                 meta.put("name", ex.optString("name")); meta.put("address", ex.optString("address"))
-                meta.put("accuracy", ex.optDouble("accuracy", 0.0))
+                meta.put("accuracy", ex.optDouble("accuracy", 0.0).toString())
                 if (ex.optBoolean("live", false)) {
                     meta.put("live", true); meta.put("liveId", ex.optString("liveId"))
                     meta.put("expiresAt", ex.optLong("expiresAt", 0L))
@@ -1308,7 +1312,10 @@ class MatrixBackend(
                 val content = JSONObject()
                 content.put("live_id", liveId)
                 content.put("active", active)
-                content.put("lat", lat); content.put("lon", lon); content.put("accuracy", accuracy)
+                // 同上：Matrix canonical JSON 不接受 float，必须序列化成字符串。
+                content.put("lat", lat.toString())
+                content.put("lon", lon.toString())
+                content.put("accuracy", accuracy.toString())
                 content.put("expires_at", expiresAt)
                 var type = "org.weavechat.live_location"
                 var send = content

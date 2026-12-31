@@ -273,7 +273,8 @@ class Core private constructor(private val app: Context) {
         if (target != null) {
             m.replyTo = if (!android.text.TextUtils.isEmpty(target.msgId)) target.msgId else target.localId
             m.replySender = if (android.text.TextUtils.isEmpty(target.senderName)) target.senderId else target.senderName
-            m.replyBody = target.body
+            // 图片/语音等消息的 body 可能为空，引用摘要必须用类型占位，否则对方只看到“原消息”。
+            m.replyBody = if (target.body.trim().isEmpty()) previewOf(target) else target.body
             m.replyKind = target.kind.ifEmpty { "text" }
             m.replyMedia = target.mediaUrl
         }
@@ -659,6 +660,7 @@ class Core private constructor(private val app: Context) {
         db.insert(m)
         val preview = previewOf(m)
         db.touchSession(accountId, peerId, preview, m.ts, unread)
+        updateBadge()
         for (l in listeners) l.onMessagesChanged(accountId, peerId)
         for (l in listeners) l.onSessionsChanged()
         if (unread && !isOpen(accountId, peerId)) notifyMessage(accountId, s, m, preview)
@@ -677,7 +679,21 @@ class Core private constructor(private val app: Context) {
     }
 
     fun refreshSessions() {
+        updateBadge()
         for (l in listeners) l.onSessionsChanged()
+    }
+
+    /**
+     * 桌面数字角标：所有已登录账号的未读总数，收到/已读时立刻更新。
+     * 不等待 15 秒轮询，也不靠通知栏里是否还有通知。
+     */
+    fun updateBadge() {
+        try {
+            var total = 0
+            for (a in accounts.accounts()) total += db.totalUnread(a.id)
+            com.luogen.weavechat.util.Badge.update(app, total)
+        } catch (_: Exception) {
+        }
     }
 
     /** 本机写入的消息（例如通话记录）也要让已经打开的聊天页立刻重载，不用退出再进。 */
@@ -723,6 +739,9 @@ class Core private constructor(private val app: Context) {
     private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {
         if (isSessionMuted(accountId, s.peerId)) return
         if (!accounts.notifyEnabled()) return
+        // 多账号时，用户可能只想让“当前正在用的账号”弹通知。
+        // 关掉关联后，其他账号的消息照常同步入库，只是不弹通知，避免混淆。
+        if (!accounts.notifyOtherAccounts() && accountId != accounts.currentId()) return
         val now = System.currentTimeMillis()
         // 同一个会话 0.7 秒内只弹一条，不同会话之间不互相吞掉。
         val key = accountId + "|" + s.peerId
@@ -769,6 +788,11 @@ class Core private constructor(private val app: Context) {
         )
 
         val nid = (accountId + s.peerId).hashCode()
+        val multiAccount = accounts.accounts().size > 1
+        val notifierAccount = accounts.get(accountId)
+        val accountLabel = notifierAccount?.shortName() ?: accountId
+        var unreadTotal = 0
+        for (a in accounts.accounts()) unreadTotal += db.totalUnread(a.id)
         fun make(icon: Bitmap?, big: Bitmap? = null): Notification {
             val b = if (Build.VERSION.SDK_INT >= 26) {
                 Notification.Builder(app, chId)
@@ -811,13 +835,16 @@ class Core private constructor(private val app: Context) {
                 else -> ""
             }
             val titleText = if (kindTitle.isEmpty()) sessionTitle else kindTitle + " · " + sessionTitle
+            // 多账号时必须在通知标题里写明是哪一个账号；否则同名账号会让用户分不清。
+            val shownTitle = if (multiAccount) accountLabel + " · " + titleText else titleText
             b.setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
-                .setContentTitle(titleText)
+                .setContentTitle(shownTitle)
                 .setContentText(if (text.length > 120) text.substring(0, 120) + "…" else text)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setPriority(Notification.PRIORITY_HIGH)
+            com.luogen.weavechat.util.Badge.number(b, unreadTotal)
             if (icon != null) b.setLargeIcon(icon)
             if (big != null) {
                 b.setStyle(
