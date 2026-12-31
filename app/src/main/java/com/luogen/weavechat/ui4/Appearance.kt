@@ -189,10 +189,18 @@ object Appearance {
             ))
             for (choice in chunk) {
                 val card = BubbleCard(act, choice, scope, prefs, accountId, peerId) {
-                    applyChoice(prefs, accountId, peerId, scope, choice.key)
+                    val kept = applyChoice(prefs, accountId, peerId, scope, choice.key)
                     onApplied.run()
                     refreshCards()
-                    Ui.notice(act, if (choice.key.isEmpty()) "已恢复跟随界面" else "气泡已切换为「${choice.style.label}」")
+                    Ui.notice(
+                        act,
+                        when {
+                            choice.key.isEmpty() && scope != 0 -> "已全部恢复跟随界面，单独设置已清除"
+                            choice.key.isEmpty() -> "已恢复跟随界面"
+                            scope != 0 && kept > 0 -> "已设为全部聊天；还有 $kept 个聊天保留单独样式"
+                            else -> "气泡已切换为「${choice.style.label}」"
+                        }
+                    )
                 }
                 val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 lp.leftMargin = if (choice == chunk.first()) 0 else Ui.dp(act, 4f)
@@ -219,9 +227,10 @@ object Appearance {
         return out
     }
 
+    /** 返回“全部聊天”里被保留的单聊覆盖数量；只在全部设置时用到。 */
     private fun applyChoice(
         prefs: ChatPrefs, accountId: String, peerId: String?, scope: Int, key: String
-    ) {
+    ): Int {
         if (scope == 0 && peerId != null) {
             if (key.isEmpty()) {
                 // 如果设置了“全部聊天”气泡，单聊里的“跟随界面”要明确压过它，
@@ -238,11 +247,14 @@ object Appearance {
             if (key.isEmpty()) {
                 prefs.clearAllBubbles(accountId)
             } else {
-                // “全部聊天”必须真的覆盖每个会话，所以先清掉单聊覆盖，再写全局。
-                prefs.clearAllBubbles(accountId)
+                // 不再静默清掉单聊设置：全局样式只作用于没有单独设置的会话，
+                // 有覆盖的会话继续用自己的样式，并在提示里告诉用户还有几个。
+                val kept = prefs.bubbleOverrideCount(accountId)
                 prefs.setGlobalBubble(key)
+                return kept
             }
         }
+        return 0
     }
 
     private class BubbleCard(

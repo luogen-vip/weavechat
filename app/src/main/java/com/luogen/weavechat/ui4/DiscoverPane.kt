@@ -194,10 +194,11 @@ class DiscoverPane(
         val invites = Ui.field(ctx, "邀请成员（可不填）", "填用户 ID，多个用逗号分隔")
         s.custom(invites.box)
         // 从现有私聊里点选联系人，避免让用户手打一长串 ID。
-        val invitePick = LinkedHashSet<String>()
+        // 点选结果必须和“创建”按钮共享同一个集合；以前 picked 声明在 if 里，
+        // 创建时读的 invitePick 永远为空，点选的人根本没被邀请。
+        val picked = LinkedHashSet<String>()
         val contacts = core.db.sessions(account.id).filter { !it.isGroup() }.take(12)
         if (contacts.isNotEmpty()) {
-            val picked = LinkedHashSet<String>()
             val chips = Ui.col(ctx)
             for (c in contacts) {
                 val row = Ui.row(ctx)
@@ -228,7 +229,6 @@ class DiscoverPane(
                 chips.addView(row)
             }
             s.custom(chips)
-            for (x in picked) invitePick.add(x)
         }
         s.group("谁能加入")
         val join = Ui.Seg(ctx, "任何人", "需要申请", "仅邀请")
@@ -279,7 +279,7 @@ class DiscoverPane(
                             })
                         }
                         val ids = LinkedHashSet<String>()
-                        for (x in invitePick) ids.add(x)
+                        for (x in picked) ids.add(x)
                         for (x in invites.value().split(',', '，', ';', '；', ' ')) {
                             if (x.trim().isNotEmpty()) ids.add(x.trim())
                         }

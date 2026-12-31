@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 /** 本地消息与会话存储，保证 App 被清后台/重启后聊天记录还在。 */
 class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, null, VERSION) {
+    private val receiptWrites = HashMap<String, Int>()
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -324,13 +325,40 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
      * 回复消息的服务器正文会带引用前缀，所以用包含关系而不是全等。
      */
     fun findOutgoingEcho(accountId: String, peerId: String, body: String, ts: Long): Msg? {
-        val text = if (body.isEmpty()) "" else body
+        val text = body.trim()
         val c = readableDatabase.rawQuery(
             "SELECT * FROM messages WHERE account_id=? AND peer_id=? AND outgoing=1" +
                 " AND (msg_id IS NULL OR msg_id='') AND ABS(ts-?)<=180000" +
-                " AND (?='' OR instr(?, body)>0 OR instr(body, ?)>0)" +
-                " ORDER BY ABS(ts-?) LIMIT 1",
-            arrayOf(accountId, peerId, ts.toString(), text, text, text, ts.toString())
+                " ORDER BY ABS(ts-?) LIMIT 20",
+            arrayOf(accountId, peerId, ts.toString(), ts.toString())
+        )
+        try {
+            while (c.moveToNext()) {
+                val m = readMsg(c)
+                // 以前用 instr 包含匹配，先发“好”再发“好吗”会把两条绑错。
+                // 这里先比全等；回复消息服务器正文会带“> 引用”前缀，再比去掉前缀后的正文。
+                if (text.isEmpty() || m.body.trim() == text || replyBody(m.body) == text) return m
+            }
+            return null
+        } finally {
+            c.close()
+        }
+    }
+
+    /** 去掉 Matrix/XMPP 回复正文前面的引用块，只留用户真正输入的内容。 */
+    private fun replyBody(body: String): String {
+        val s = body.replace("\r\n", "\n")
+        // 只有确实以引用块开头的正文才裁掉前缀，普通消息里本身的空行不能误伤。
+        if (!s.trimStart().startsWith(">")) return s.trim()
+        val cut = s.indexOf("\n\n")
+        return if (cut >= 0) s.substring(cut + 2).trim() else s.trim()
+    }
+
+    fun byLocalId(accountId: String, localId: String): Msg? {
+        if (localId.isEmpty()) return null
+        val c = readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE account_id=? AND local_id=? LIMIT 1",
+            arrayOf(accountId, localId)
         )
         try {
             return if (c.moveToFirst()) readMsg(c) else null
@@ -505,6 +533,21 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         v.put("user_id", userId)
         v.put("ts", ts)
         writableDatabase.insertWithOnConflict("read_receipts", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+        // 已读回执只增不减，长群聊会无限长；每 20 次写入保留最近 400 条事件即可。
+        val k = accountId + "|" + peerId
+        val n = (receiptWrites[k] ?: 0) + 1
+        receiptWrites[k] = n
+        if (n % 20 == 0) {
+            try {
+                writableDatabase.execSQL(
+                    "DELETE FROM read_receipts WHERE account_id=? AND peer_id=? AND event_id NOT IN (" +
+                        "SELECT event_id FROM read_receipts WHERE account_id=? AND peer_id=? " +
+                        "GROUP BY event_id ORDER BY MAX(ts) DESC LIMIT 400)",
+                    arrayOf<Any>(accountId, peerId, accountId, peerId)
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /** eventId -> 已读用户列表（按时间先后） */

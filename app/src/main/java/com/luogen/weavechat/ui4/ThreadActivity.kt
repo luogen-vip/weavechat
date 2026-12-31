@@ -107,6 +107,19 @@ class ThreadActivity : Activity(), Core.Listener {
     private var mentionSheet: Sheet? = null
     private var memberSheet: Sheet? = null
     private var suppressMention = false
+    // 成员弹层：先开壳、再分批填行，网络慢也不会把主线程卡住。
+    private var memberMentionMode = false
+    private var memberRowsBox: LinearLayout? = null
+    private var memberFooter: TextView? = null
+    private var memberQuery: EditText? = null
+    private var memberPending: MutableList<UserInfo> = ArrayList()
+    private var memberBatchIndex = 0
+    private var memberBatchGeneration = 0
+    private var memberBatchScheduled = false
+    private var memberFilterText = ""
+    private var membersLoading = false
+    private var membersLoadedAt = 0L
+    private val membersWaiters = ArrayList<(List<UserInfo>?) -> Unit>()
     /** 私聊详情里显示对方地址，而不是 Matrix 房间 ID */
     private var peerAddress = ""
     private var refreshAtBottom = true
@@ -151,6 +164,8 @@ class ThreadActivity : Activity(), Core.Listener {
     private var historyRequestCount = 0
     /** 已经确认没有更早的消息，不再因为停在顶部而反复请求。 */
     private var historyDone = false
+    /** 历史加载超时后的冷却时间，防止一直滑就一直请求。 */
+    private var historyCooldownUntil = 0L
     /** 每次刷新列表的代号：异步定位只认最后一次，避免旧回调把列表拉回去。 */
     private var reloadGen = 0
     private var historyStartedAt = 0L
@@ -222,7 +237,22 @@ class ThreadActivity : Activity(), Core.Listener {
         core.openAccount = account.id
         lastConnState = core.stateOf(account.id)
         loadMemberAvatars()
+        if (b != null) {
+            // 旋转后保留已经展开的历史数量，不能又缩回 80 条。
+            localLimit = b.getInt("local_limit", localLimit).coerceIn(80, 5000)
+        }
         reload(true)
+        if (b != null) {
+            val anchor = b.getString("anchor_key")
+            if (!TextUtils.isEmpty(anchor)) {
+                val off = b.getInt("anchor_offset", 0)
+                list.postDelayed({
+                    val lm = list.layoutManager as? LinearLayoutManager
+                    val idx = adapter.data.indexOfFirst { keyOf(it) == anchor }
+                    if (idx >= 0) lm?.scrollToPositionWithOffset(idx, off)
+                }, 120)
+            }
+        }
         val jumpMsgId = intent.getStringExtra("msgId")
         if (!TextUtils.isEmpty(jumpMsgId)) {
             list.postDelayed({ jumpToMessage(jumpMsgId) }, 700)
@@ -430,7 +460,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 // 只有用户真的在往上翻、而且还没到头时才加载更早的消息。
                 // 以前每次列表变化都会触发，停在顶部会反复请求，并把查询量一路加大。
                 if (dy < 0 && lm.findFirstVisibleItemPosition() <= 1 &&
-                    adapter.itemCount > 6 && !loadingMore && !historyDone
+                    adapter.itemCount > 6 && !loadingMore && !historyDone &&
+                    android.os.SystemClock.uptimeMillis() >= historyCooldownUntil
                 ) {
                     loadingMore = true
                     historyRequestCount = adapter.itemCount
@@ -942,63 +973,9 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun showMentionPicker() {
         if (!session.isGroup()) return
-        if (memberList.isEmpty()) {
-            backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
-                override fun onOk(value: List<UserInfo>) {
-                    runOnUiThread {
-                        memberList.clear()
-                        if (value != null) memberList.addAll(value)
-                        showMentionPicker()
-                    }
-                }
-                override fun onErr(message: String) {
-                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
-                }
-            })
-            return
-        }
-        mentionSheet?.dismiss()
-        val s = Sheet.of(this).title("提及成员")
-        s.note("输入名字或 ID 搜索；点谁就把 @昵称 插进输入框。也可以直接打字发普通消息。")
-        val sf = Ui.field(this, "搜索成员", "昵称、名字或准确 ID")
-        s.custom(sf.box)
-        val rows = ArrayList<Pair<UserInfo, View>>()
-        val all = UserInfo()
-        all.id = "@all"
-        all.name = "所有人"
-        val allRow = memberRow(all) {
-            insertMention("所有人")
-            mentionSheet?.dismiss()
-        }
-        rows.add(all to allRow)
-        s.custom(allRow)
-        val sorted = ArrayList(memberList)
-        sorted.sortWith(compareByDescending<UserInfo> { it.creator }
-            .thenByDescending { it.admin }
-            .thenByDescending { it.power }
-            .thenBy { if (it.name.isEmpty()) it.id else it.name })
-        for (u in sorted) {
-            val row = memberRow(u) {
-                insertMention(if (u.name.isEmpty()) u.id else u.name)
-                mentionSheet?.dismiss()
-            }
-            rows.add(u to row)
-            s.custom(row)
-        }
-        sf.edit.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(e: Editable?) {
-                val q = e?.toString()?.trim()?.lowercase().orEmpty()
-                for ((u, v) in rows) {
-                    val hay = (u.name + " " + u.id).lowercase()
-                    v.visibility = if (q.isEmpty() || hay.contains(q)) View.VISIBLE else View.GONE
-                }
-            }
-        })
-        s.cancelRow().show()
-        mentionSheet = s
-        sf.edit.postDelayed({ sf.edit.requestFocus() }, 120)
+        // 输入 @ 时立刻弹层：有缓存先显示缓存，没有缓存就显示“正在获取”，
+        // 绝不等到服务器回来才弹，更不在主线程一次性建几百行。
+        openMemberSheet(true)
     }
 
     private fun insertMention(name: String) {
@@ -1036,6 +1013,9 @@ class ThreadActivity : Activity(), Core.Listener {
     /** 头像：先用首字母顶着，拿到真图再换掉（mxc://、vcard:、http 都走 ImageCache） */
     private fun avatarInto(view: Ui.Avatar?, name: String?, url: String?) {
         if (view == null) return
+        val key = (url ?: "") + "|" + (name ?: "")
+        // 自己的消息头像用 view.tag="selfAvatar" 做点击入口，不能被 URL tag 覆盖。
+        view.setTag(AVATAR_URL_TAG, key)
         view.set(if (name == null) "" else name)
         if (TextUtils.isEmpty(url)) {
             view.bitmap(null)
@@ -1048,34 +1028,15 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         view.bitmap(null)
         ImageCache.get(this).load(account.id, url) { bmp ->
-            if (bmp != null && !isFinishing) view.bitmap(bmp)
+            // 列表/弹层复用时，慢头像回来不能贴到已经换成别人的行上。
+            if (bmp != null && !isFinishing && key == view.getTag(AVATAR_URL_TAG)) view.bitmap(bmp)
         }
     }
 
     private fun loadMemberAvatars() {
         if (!::session.isInitialized) return
-        backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
-            override fun onOk(value: List<UserInfo>) {
-                if (value == null) return
-                runOnUiThread {
-                    memberList.clear()
-                    memberList.addAll(value)
-                    for (u in value) {
-                        if (u == null) continue
-                        memberAvatars[u.id] = u.avatar
-                        memberNames[u.id] = if (u.name.isEmpty()) u.id else u.name
-                        if (!session.isGroup() && u.id != account.userId && u.id != session.peerId) {
-                            peerAddress = u.id
-                        }
-                    }
-                    updateHeader()
-                    adapter.notifyDataSetChanged()
-                }
-            }
-
-            override fun onErr(message: String) {
-            }
-        })
+        // 预加载只走同一个缓存/去重入口，进聊天页和点开成员不会各发一遍请求。
+        refreshMembers(false)
     }
 
     private fun updateHeader() {
@@ -1138,8 +1099,10 @@ class ThreadActivity : Activity(), Core.Listener {
             val waited = android.os.SystemClock.uptimeMillis() - historyStartedAt
             if (waited >= 25_000L) {
                 finishHistoryLoad()
-                historyDone = true
-                moreTip?.text = "没有更早的消息了"
+                // 网络一时失败不能永久判定“没有更早消息”；留一个冷却时间让用户再滑可重试。
+                historyDone = false
+                historyCooldownUntil = android.os.SystemClock.uptimeMillis() + 8000L
+                moreTip?.text = "加载超时，滑到顶再试"
                 moreTip?.visibility = View.VISIBLE
                 list.postDelayed({ moreTip?.visibility = View.GONE }, 1500)
                 return
@@ -1176,7 +1139,19 @@ class ThreadActivity : Activity(), Core.Listener {
         readers.clear()
         readers.putAll(core.db.readersForPeer(account.id, session.peerId))
         val all = core.db.messages(account.id, session.peerId, localLimit)
-        adapter.set(all)
+        // 只是底部来了新消息时增量追加，别把整表 notifyDataSetChanged 重画一遍。
+        val old = adapter.data
+        if (toBottom && old.isNotEmpty() && all.size > old.size &&
+            (0 until old.size).all {
+                keyOf(old[it]) == keyOf(all[it]) &&
+                    old[it].body == all[it].body &&
+                    old[it].state == all[it].state
+            }
+        ) {
+            adapter.append(all.subList(old.size, all.size))
+        } else {
+            adapter.set(all)
+        }
         reloadGen++
         val gen = reloadGen
         val anchorIdx = if (anchorKey == null) -1 else all.indexOfFirst { keyOf(it) == anchorKey }
@@ -1275,37 +1250,8 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun pickMention() {
-        val open = {
-            val s = Sheet.of(this).title("提及成员")
-            if (memberList.isEmpty()) {
-                s.note("成员还没读出来，先点“看看成员”刷新一下。")
-            }
-            for (u in memberList) {
-                if (u == null || TextUtils.isEmpty(u.id)) continue
-                val n = if (TextUtils.isEmpty(u.name)) u.id else u.name
-                s.item(Glyph.USERS, "@" + n, Theme.INK) {
-                    val at = input.selectionStart.coerceAtLeast(0)
-                    input.text.insert(at, "@" + n + " ")
-                }
-            }
-            s.cancelRow().show()
-        }
-        if (memberList.isNotEmpty()) {
-            open()
-            return
-        }
-        backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
-            override fun onOk(value: List<UserInfo>) {
-                runOnUiThread {
-                    memberList.clear()
-                    if (value != null) memberList.addAll(value)
-                    open()
-                }
-            }
-            override fun onErr(message: String) {
-                runOnUiThread { open() }
-            }
-        })
+        if (!session.isGroup()) return
+        openMemberSheet(true)
     }
 
     private fun pickVideo() {
@@ -2263,6 +2209,36 @@ class ThreadActivity : Activity(), Core.Listener {
         startActivityForResult(i, REQ_BG)
     }
 
+    /** 背景图按需要缩到长边 maxSide 再解码，不能把 4000px 原图整张塞进内存。 */
+    private fun decodeScaled(path: String, maxSide: Int): Bitmap? {
+        try {
+            val bounds = BitmapFactory.Options()
+            bounds.inJustDecodeBounds = true
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide * 2) sample *= 2
+            val opts = BitmapFactory.Options()
+            opts.inSampleSize = sample
+            val bmp = BitmapFactory.decodeFile(path, opts) ?: return null
+            val longSide = maxOf(bmp.width, bmp.height)
+            if (longSide <= maxSide) return bmp
+            val scale = maxSide.toFloat() / longSide
+            val out = Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+            if (out !== bmp) bmp.recycle()
+            return out
+        } catch (_: Exception) {
+            return null
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+    }
+
     private fun applyChatBackground() {
         val shell = shellView ?: return
         // 顶栏和输入栏保持纯色，只给消息列表铺背景。
@@ -2275,7 +2251,7 @@ class ThreadActivity : Activity(), Core.Listener {
             return
         }
         try {
-            val bmp = BitmapFactory.decodeFile(path)
+            val bmp = decodeScaled(path, 1600)
             if (bmp == null) {
                 list.background = null
                 return
@@ -2300,7 +2276,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val iv = android.widget.ImageView(this)
             iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
             try {
-                val b = BitmapFactory.decodeFile(path)
+                val b = decodeScaled(path, 240)
                 if (b != null) iv.setImageBitmap(b)
             } catch (_: Exception) {}
             iv.background = Theme.panel(this, Theme.SURF, Theme.LINE, 8f, 1f, 1f)
@@ -2566,64 +2542,205 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun showMembers() {
-        // 先把已经读到的成员立刻显示出来，网络刷新在后台做；不让用户干等 3-6 秒。
-        if (memberList.isNotEmpty()) renderMembers()
+        if (!session.isGroup()) return
+        openMemberSheet(false)
+    }
+
+    /**
+     * 成员弹层：先立即打开，再从缓存/服务器补数据。
+     * 名单回来后每批只建 25 行，16ms 一批，主线程不会被几百行控件堵死。
+     */
+    private fun openMemberSheet(mention: Boolean) {
+        if (!session.isGroup()) return
+        memberSheet?.dismiss()
+        memberSheet = null
+        memberBatchGeneration++
+        memberMentionMode = mention
+        memberFilterText = ""
+        memberBatchIndex = 0
+        memberBatchScheduled = false
+
+        val sheet = Sheet.of(this).title(if (mention) "提及成员" else "群成员")
+        memberSheet = sheet
+        sheet.note(
+            if (mention) "输入名字或 ID 过滤；点谁就把 @昵称 插进输入框，也可以直接发普通消息。"
+            else "创建者、管理员排在最上面。可搜索名字或 ID；点成员看资料、私聊或邀请。"
+        )
+
+        val root = Ui.col(this)
+        val field = Ui.field(this, if (mention) "搜索后点选成员" else "搜索成员", "昵称、名字或准确 ID")
+        memberQuery = field.edit
+        root.addView(field.box)
+
+        val rows = Ui.col(this)
+        memberRowsBox = rows
+        root.addView(rows)
+
+        val foot = Ui.text(this, "", 11f, Theme.SUB)
+        foot.setPadding(Ui.dp(this, 18f), Ui.dp(this, 6f), Ui.dp(this, 18f), Ui.dp(this, 2f))
+        memberFooter = foot
+        root.addView(foot)
+
+        field.edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) {
+                memberFilterText = e?.toString()?.trim()?.lowercase().orEmpty()
+                resetMemberBatch()
+            }
+        })
+
+        sheet.custom(root)
+        sheet.cancelRow().show()
+
+        resetMemberBatch()
+        refreshMembers(false)
+        if (mention) field.edit.postDelayed({ field.edit.requestFocus() }, 120)
+    }
+
+    private fun resetMemberBatch() {
+        val box = memberRowsBox ?: return
+        memberBatchGeneration++
+        val gen = memberBatchGeneration
+        box.removeAllViews()
+        memberPending = ArrayList()
+        memberBatchIndex = 0
+        memberBatchScheduled = false
+        if (memberMentionMode && memberFilterText.isEmpty()) {
+            val all = UserInfo()
+            all.id = "@all"
+            all.name = "所有人"
+            memberPending.add(all)
+        }
+        val q = memberFilterText
+        val sorted = memberList.sortedWith(
+            compareByDescending<UserInfo> { it.creator }
+                .thenByDescending { it.admin }
+                .thenByDescending { it.power }
+                .thenBy { if (it.name.isEmpty()) it.id else it.name.lowercase() }
+        )
+        for (u in sorted) {
+            if (u == null || TextUtils.isEmpty(u.id)) continue
+            if (q.isNotEmpty() && !(u.name + " " + u.id).lowercase().contains(q)) continue
+            memberPending.add(u)
+        }
+        scheduleMemberBatch(gen)
+        updateMemberFooter()
+    }
+
+    private fun scheduleMemberBatch(gen: Int) {
+        if (memberBatchScheduled) return
+        memberBatchScheduled = true
+        list.postDelayed({
+            memberBatchScheduled = false
+            if (isFinishing || gen != memberBatchGeneration) return@postDelayed
+            val box = memberRowsBox ?: return@postDelayed
+            var made = 0
+            while (memberBatchIndex < memberPending.size && made < 25) {
+                val u = memberPending[memberBatchIndex++]
+                val row = memberRow(u) {
+                    if (memberMentionMode) {
+                        insertMention(if (u.name.isEmpty()) u.id else u.name)
+                        memberSheet?.dismiss()
+                    } else {
+                        memberSheet?.dismiss()
+                        openMember(u)
+                    }
+                }
+                box.addView(row)
+                made++
+            }
+            updateMemberFooter()
+            if (memberBatchIndex < memberPending.size) scheduleMemberBatch(gen)
+        }, if (memberBatchIndex == 0) 0L else 16L)
+    }
+
+    private fun updateMemberFooter() {
+        val foot = memberFooter ?: return
+        foot.text = when {
+            membersLoading && memberList.isEmpty() && memberPending.isEmpty() ->
+                "正在向服务器获取成员名单…"
+            membersLoading -> "共 " + memberList.size + " 位成员 · 正在刷新…"
+            memberList.isEmpty() -> "没有读到成员，点这里重试"
+            memberBatchIndex < memberPending.size ->
+                "共 " + memberList.size + " 位成员 · 正在显示 " + memberBatchIndex + "/" + memberPending.size
+            else -> "共 " + memberList.size + " 位成员"
+        }
+        if (!membersLoading && memberList.isEmpty()) {
+            foot.setOnClickListener { refreshMembers(true) }
+        } else {
+            foot.setOnClickListener(null)
+        }
+    }
+
+    private fun refreshMembers(force: Boolean = false, cb: ((List<UserInfo>?) -> Unit)? = null) {
+        if (!::session.isInitialized) {
+            cb?.invoke(null)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!force && memberList.isNotEmpty() && now - membersLoadedAt < 30_000L) {
+            cb?.invoke(memberList)
+            return
+        }
+        if (cb != null) membersWaiters.add(cb)
+        if (membersLoading) {
+            updateMemberFooter()
+            return
+        }
+        membersLoading = true
+        updateMemberFooter()
         backend.members(session.peerId, object : ChatBackend.Callback<List<UserInfo>> {
             override fun onOk(value: List<UserInfo>) {
                 runOnUiThread {
                     if (isFinishing) return@runOnUiThread
-                    memberList.clear()
-                    if (value != null) memberList.addAll(value)
-                    for (u in memberList) {
-                        if (u == null) continue
-                        memberAvatars[u.id] = u.avatar
-                        memberNames[u.id] = if (u.name.isEmpty()) u.id else u.name
-                    }
-                    memberList.sortWith(
-                        compareByDescending<UserInfo> { it.creator }
-                            .thenByDescending { it.admin }
-                            .thenByDescending { it.power }
-                            .thenBy { if (it.name.isEmpty()) it.id else it.name }
-                    )
-                    // 之前只在列表为空时才重画，结果先弹出来的成员页永远停在旧头像/旧名字。
-                    renderMembers()
+                    applyMembers(value ?: emptyList())
                 }
             }
 
             override fun onErr(message: String) {
-                if (memberList.isEmpty()) {
-                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    membersLoading = false
+                    val waiters = ArrayList(membersWaiters)
+                    membersWaiters.clear()
+                    for (w in waiters) w(null)
+                    updateMemberFooter()
+                    if (memberRowsBox != null) {
+                        Ui.notice(this@ThreadActivity, Err.friendly(message))
+                    }
                 }
             }
         })
     }
 
-    private fun renderMembers() {
-        if (isFinishing) return
-        memberSheet?.dismiss()
-        val s = Sheet.of(this@ThreadActivity).title("成员（" + memberList.size + "）")
-        memberSheet = s
-        s.note("创建者、管理员排在最上面。可搜索名字或 ID；点成员看资料、私聊或邀请。")
-        val sf = Ui.field(this@ThreadActivity, "搜索成员", "输入昵称、名字或准确 ID")
-        s.custom(sf.box)
-        val rows = ArrayList<Pair<UserInfo, View>>()
+    private fun applyMembers(value: List<UserInfo>) {
+        memberList.clear()
+        memberList.addAll(value)
+        memberAvatars.clear()
+        memberNames.clear()
         for (u in memberList) {
-            val row = memberRow(u) { openMember(u) }
-            rows.add(u to row)
-            s.custom(row)
-        }
-        sf.edit.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(e: Editable?) {
-                val q = e?.toString()?.trim()?.lowercase().orEmpty()
-                for ((u, v) in rows) {
-                    val hay = (u.name + " " + u.id).lowercase()
-                    v.visibility = if (q.isEmpty() || hay.contains(q)) View.VISIBLE else View.GONE
-                }
+            if (u == null) continue
+            memberAvatars[u.id] = u.avatar
+            memberNames[u.id] = if (u.name.isEmpty()) u.id else u.name
+            if (!session.isGroup() && u.id != account.userId && u.id != session.peerId) {
+                peerAddress = u.id
             }
-        })
-        s.cancelRow().show()
+        }
+        memberList.sortWith(
+            compareByDescending<UserInfo> { it.creator }
+                .thenByDescending { it.admin }
+                .thenByDescending { it.power }
+                .thenBy { if (it.name.isEmpty()) it.id else it.name.lowercase() }
+        )
+        membersLoading = false
+        membersLoadedAt = System.currentTimeMillis()
+        val waiters = ArrayList(membersWaiters)
+        membersWaiters.clear()
+        for (w in waiters) w(memberList)
+        updateHeader()
+        adapter.notifyDataSetChanged()
+        if (memberRowsBox != null) resetMemberBatch() else updateMemberFooter()
     }
 
     private fun memberRow(u: UserInfo, action: Runnable): View {
@@ -2672,6 +2789,19 @@ class ThreadActivity : Activity(), Core.Listener {
         return t
     }
 
+    /** 引用行要显示“被回复的那条”，不是当前这条；旧代码一直拿 m 自己，导致每次都显示同样的话。 */
+    private fun replyPreviewOf(m: Msg): String {
+        if (!TextUtils.isEmpty(m.replyBody)) {
+            val raw = Html.fromHtml(m.replyBody, Html.FROM_HTML_MODE_LEGACY).toString()
+            return if (raw.length > 70) raw.substring(0, 70) + "…" else raw
+        }
+        val target = adapter.data.firstOrNull {
+            (it.msgId.isNotEmpty() && it.msgId == m.replyTo) || it.localId == m.replyTo
+        }
+        if (target != null) return previewOf(target)
+        return "原消息"
+    }
+
     private fun showReaders(m: Msg, users: MutableList<String>) {
         if (users.isEmpty()) return
         val s = Sheet.of(this).title("已读 · " + users.size + " 人")
@@ -2691,6 +2821,15 @@ class ThreadActivity : Activity(), Core.Listener {
             s.custom(memberRow(u) { openMember(u) })
         }
         s.cancelRow().show()
+    }
+
+    /** 移出/封禁是不可逆的管理动作，先确认一次，避免误点。 */
+    private fun confirmMemberAction(title: String, who: String, action: Runnable) {
+        Sheet.of(this).title(title)
+            .note("确定要对「" + who + "」执行这个操作吗？")
+            .danger(Glyph.TRASH, "确定" + title, action)
+            .cancelRow()
+            .show()
     }
 
     private fun openMember(u: UserInfo?) {
@@ -2732,23 +2871,27 @@ class ThreadActivity : Activity(), Core.Listener {
             backend.myPower(session.peerId) >= 50
         ) {
             s.item(Glyph.EXIT, "移出这个群", Theme.DANGER) {
-                backend.kickUser(session.peerId, u.id, "管理员移出", object : ChatBackend.Callback<String> {
-                    override fun onOk(value: String) {
-                        runOnUiThread { Ui.notice(this@ThreadActivity, "已移出 " + (u.name.ifEmpty { u.id })); s.dismiss(); showMembers() }
-                    }
-                    override fun onErr(message: String) {
-                        runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
-                    }
+                confirmMemberAction("移出成员", u.name.ifEmpty { u.id }, Runnable {
+                    backend.kickUser(session.peerId, u.id, "管理员移出", object : ChatBackend.Callback<String> {
+                        override fun onOk(value: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, "已移出 " + (u.name.ifEmpty { u.id })); s.dismiss(); showMembers() }
+                        }
+                        override fun onErr(message: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                        }
+                    })
                 })
             }
             s.item(Glyph.TRASH, "封禁，禁止再加入", Theme.DANGER) {
-                backend.banUser(session.peerId, u.id, "管理员封禁", object : ChatBackend.Callback<String> {
-                    override fun onOk(value: String) {
-                        runOnUiThread { Ui.notice(this@ThreadActivity, "已封禁 " + (u.name.ifEmpty { u.id })); s.dismiss(); showMembers() }
-                    }
-                    override fun onErr(message: String) {
-                        runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
-                    }
+                confirmMemberAction("封禁成员", u.name.ifEmpty { u.id }, Runnable {
+                    backend.banUser(session.peerId, u.id, "管理员封禁", object : ChatBackend.Callback<String> {
+                        override fun onOk(value: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, "已封禁 " + (u.name.ifEmpty { u.id })); s.dismiss(); showMembers() }
+                        }
+                        override fun onErr(message: String) {
+                            runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
+                        }
+                    })
                 })
             }
         }
@@ -2878,7 +3021,15 @@ class ThreadActivity : Activity(), Core.Listener {
                 return
             }
         }
-        Ui.notice(this, "原消息不在当前已加载的范围内")
+        // 不在当前窗口里就按这条消息的时间点重新取一圈；比只弹一句“找不到”有用。
+        val key = id ?: ""
+        val target = core.db.byMsgId(account.id, key) ?: core.db.byLocalId(account.id, key)
+        if (target != null) {
+            loadAround(target.ts)
+            Ui.notice(this, "已跳到原消息")
+            return
+        }
+        Ui.notice(this, "这条旧消息不在本机记录里")
     }
 
     private fun joinLabel(v: String): String = when (v) {
@@ -3446,11 +3597,32 @@ class ThreadActivity : Activity(), Core.Listener {
             ?: root.findViewWithTag<View>("audioOverlay")
             ?: root.findViewWithTag<View>("videoOverlay")
         if (overlay != null) {
+            // 返回键关掉图片/语音/视频层时，先停掉正在播放的声音和视频；
+            // 否则画面没了，声音还在后台响，或者 MediaPlayer 一直占着。
+            if (overlay.tag == "audioOverlay") stopOverlayAudio()
+            if (overlay.tag == "videoOverlay") stopVideoIn(overlay)
+            releaseInlineAudio()
             root.removeView(overlay)
             return
         }
         if (Sheet.closeTop(this)) return
         goBack()
+    }
+
+    private fun stopOverlayAudio() {
+        try { audioPlayer?.stop() } catch (_: Exception) {}
+        try { audioPlayer?.release() } catch (_: Exception) {}
+        audioPlayer = null
+    }
+
+    private fun stopVideoIn(v: View) {
+        if (v is VideoView) {
+            try { v.stopPlayback() } catch (_: Exception) {}
+            return
+        }
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) stopVideoIn(v.getChildAt(i))
+        }
     }
 
     /**
@@ -3513,6 +3685,13 @@ class ThreadActivity : Activity(), Core.Listener {
             data.clear()
             data.addAll(d)
             notifyDataSetChanged()
+        }
+
+        fun append(more: List<Msg>) {
+            if (more.isEmpty()) return
+            val from = data.size
+            data.addAll(more)
+            notifyItemRangeInserted(from, more.size)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): H = H()
@@ -3869,7 +4048,7 @@ class ThreadActivity : Activity(), Core.Listener {
             if (hasReply) {
                 var who = if (TextUtils.isEmpty(m.replySender)) "原消息" else m.replySender
                 if (account.userId == who) who = "你"
-                quote.text = "↩ $who：" + previewOf(m)
+                quote.text = "↩ $who：" + replyPreviewOf(m)
                 quote.setOnClickListener { jumpToMessage(m.replyTo) }
                 quote.setOnLongClickListener {
                     msgMenu(m)
@@ -5141,6 +5320,11 @@ class ThreadActivity : Activity(), Core.Listener {
         }
     }
 
+    override fun onToast(text: String) {
+        if (text.isEmpty() || isFinishing) return
+        runOnUiThread { if (!isFinishing) Ui.notice(this, text) }
+    }
+
     override fun onConnectionChanged(accountId: String?, state: Int, detail: String?) {
         if (!::account.isInitialized || accountId != account.id) return
         val was = lastConnState
@@ -5241,6 +5425,17 @@ class ThreadActivity : Activity(), Core.Listener {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (::input.isInitialized) outState.putString("draft", input.text.toString())
+        outState.putInt("local_limit", localLimit)
+        if (::adapter.isInitialized && ::list.isInitialized) {
+            val lm = list.layoutManager as? LinearLayoutManager
+            val first = lm?.findFirstVisibleItemPosition() ?: -1
+            val m = if (first >= 0) adapter.data.getOrNull(first) else null
+            if (m != null) {
+                outState.putString("anchor_key", keyOf(m))
+                val fv = lm?.findViewByPosition(first)
+                outState.putInt("anchor_offset", if (fv != null) fv.top - list.paddingTop else 0)
+            }
+        }
         val r = replyTarget
         if (r != null) {
             outState.putBoolean("has_reply", true)
@@ -5267,6 +5462,8 @@ class ThreadActivity : Activity(), Core.Listener {
         voiceFile = null
         try {
             audioPlayer?.release()
+            try { inlinePlayer?.release() } catch (_: Exception) {}
+            inlinePlayer = null
         } catch (_: Exception) {
         }
         audioPlayer = null
@@ -5281,6 +5478,8 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     companion object {
+        /** 头像 URL 的独立 tag key，避免和 selfAvatar 等语义 tag 冲突。 */
+        private const val AVATAR_URL_TAG = 0x7f0f0001
         private const val REQ_IMAGE = 3001
         private const val REQ_FILE = 3002
         private const val REQ_VIDEO = 3003

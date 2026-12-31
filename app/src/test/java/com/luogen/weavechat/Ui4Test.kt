@@ -22,6 +22,7 @@ import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.call.CallActivity
 import com.luogen.weavechat.core.ChatPrefs
 import com.luogen.weavechat.core.Msg
+import com.luogen.weavechat.core.MsgStore
 import com.luogen.weavechat.core.Session
 import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.MatrixBackend
@@ -642,6 +643,40 @@ class Ui4Test {
         shoot(a, "23-share-targets.png")
         assertTrue("分享要先选择目标", clickTextContains(content, "分享给"))
         c.pause().stop().destroy()
+    }
+
+    @Test
+    fun memberSheetOpensImmediatelyWithoutWaitingNetwork() {
+        val h = ContextHolder()
+        seed(h)
+        val i = Intent(ApplicationProvider.getApplicationContext(), ThreadActivity::class.java)
+        i.putExtra("account", h.acc!!.id)
+        i.putExtra("peer", h.session!!.peerId)
+        i.putExtra("name", h.session!!.name)
+        i.putExtra("kind", "group")
+        val c = Robolectric.buildActivity(ThreadActivity::class.java, i).setup()
+        val a = c.get()
+        idle()
+        val m = ThreadActivity::class.java.getDeclaredMethod("showMembers")
+        m.isAccessible = true
+        m.invoke(a)
+        idle()
+        val content = a.findViewById<ViewGroup>(android.R.id.content)
+        assertNotNull("点看看成员必须马上弹出成员层", findText(content, "群成员"))
+        c.pause().stop().destroy()
+    }
+
+    @Test
+    fun globalBubbleKeepsPerChatOverrides() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = ChatPrefs(app)
+        val id = "bubble-" + (SEQ++)
+        prefs.setBubble(id, "@a:example.org", "PILL")
+        prefs.setGlobalBubble("MINIMAL")
+        assertEquals(1, prefs.bubbleOverrideCount(id))
+        assertEquals("PILL", prefs.effectiveBubble(id, "@a:example.org"))
+        assertEquals("MINIMAL", prefs.effectiveBubble(id, "@b:example.org"))
+        prefs.clearAllBubbles(id)
     }
 
     @Test
@@ -1334,6 +1369,37 @@ class Ui4Test {
         assertEquals(4, seenBg.size)
         assertEquals(4, seenAccent.size)
         assertEquals(4, seenRadius.size)
+    }
+
+
+    @Test
+    fun outgoingEchoBindsExactBodyInsteadOfSubstring() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = MsgStore.get(app)
+        val acc = "echo-test"
+        val peer = "@peer:test"
+        val t = System.currentTimeMillis()
+        val short = Msg()
+        short.accountId = acc
+        short.peerId = peer
+        short.localId = "local-short"
+        short.body = "好"
+        short.ts = t
+        short.outgoing = true
+        short.state = "sending"
+        store.insert(short)
+        val long = Msg()
+        long.accountId = acc
+        long.peerId = peer
+        long.localId = "local-long"
+        long.body = "好吗"
+        long.ts = t + 1
+        long.outgoing = true
+        long.state = "sending"
+        store.insert(long)
+        assertEquals("local-short", store.findOutgoingEcho(acc, peer, "好", t)?.localId)
+        assertEquals("local-long", store.findOutgoingEcho(acc, peer, "好吗", t + 1)?.localId)
+        store.deleteMessages(acc, peer)
     }
 
     private object Ui4TestDp {

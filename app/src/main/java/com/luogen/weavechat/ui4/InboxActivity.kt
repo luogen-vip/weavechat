@@ -454,7 +454,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             // 以前只比 lastText，所以只能搜到“最后一条”。
             // 现在直接查消息库，任何一条历史消息命中，都会把对应会话带出来。
             searchSnippets.clear()
-            val seen = ArrayList<String>()
+            // 会话多时 contains 是 O(n)，放进 HashSet 后搜索不再卡主线程。
+            val seen = HashSet<String>()
             val hits = core.db.searchMessages(account.id, "", filter, "", 500)
             for (h in hits) {
                 val m = h.msg
@@ -490,13 +491,17 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         val empty = out.isEmpty()
         list.visibility = if (empty) View.GONE else View.VISIBLE
         Perf.mark("列表刷新", android.os.SystemClock.uptimeMillis() - t0)
-        if (empty) showEmpty(
-            if (filter.isEmpty()) {
-                arrayOf("还没有会话", "右上角搜人，或者点右下角发起第一个对话")
-            } else {
-                arrayOf("没找到", "换个关键词试试")
-            }
-        )
+        if (empty) {
+            showEmpty(
+                if (filter.isEmpty()) {
+                    arrayOf("还没有会话", "右上角搜人，或者点右下角发起第一个对话")
+                } else {
+                    arrayOf("没找到", "换个关键词试试")
+                }
+            )
+        } else {
+            emptyView?.visibility = View.GONE
+        }
     }
 
     private fun showEmpty(texts: Array<String>) {
@@ -519,6 +524,17 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             s.gravity = Gravity.CENTER
             box.addView(s)
             emptyView = box
+            content.addView(
+                box,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        // 切到“发现/我”再切回首页时 content 被 removeAllViews，emptyView 还记着但已经没爹了；
+        // 不重新挂回去，空列表就只剩一片背景。
+        if (box.parent == null) {
             content.addView(
                 box,
                 LinearLayout.LayoutParams(
@@ -598,9 +614,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 if (b != null && avatarTried.add(s.peerId)) {
                     b.enrichSession(s, object : ChatBackend.Callback<Session> {
                         override fun onOk(v: Session) {
-                            runOnUiThread {
-                                if (!isFinishing) refreshList()
-                            }
+                            // 多个会话同时补头像时只合并成一次列表刷新，以前每回来一个就整表重画。
+                            runOnUiThread { scheduleListRefresh() }
                         }
 
                         override fun onErr(message: String) {
@@ -919,6 +934,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
     // ---------------- Core 回调 ----------------
 
+    private fun scheduleListRefresh() {
+        if (isFinishing) return
+        listHandler.removeCallbacks(refreshRunnable)
+        listHandler.postDelayed(refreshRunnable, 180)
+    }
+
     override fun onSessionsChanged() {
         runOnUiThread {
             if (isFinishing) return@runOnUiThread
@@ -950,6 +971,11 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     }
 
     override fun onTyping(accountId: String, peerId: String, typing: Boolean) {
+    }
+
+    override fun onToast(text: String) {
+        if (text.isEmpty() || isFinishing) return
+        runOnUiThread { if (!isFinishing) Ui.notice(this, text) }
     }
 
     // ---------------- 给两页用的回调 ----------------
@@ -1016,7 +1042,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         }
         if (req == 2001 && res == RESULT_OK && data != null && profile != null) {
             profile?.onPicked(data.data)
-        } else if ((req == 2002 || req == 2003) && res == RESULT_OK && data != null && profile != null) {
+        } else if ((req == 2002 || req == 2003 || req == 2004) && res == RESULT_OK && data != null && profile != null) {
             val uri = data.getParcelableExtra<Uri>(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
             profile?.onTonePicked(req, uri)
         }

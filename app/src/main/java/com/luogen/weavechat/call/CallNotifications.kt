@@ -133,6 +133,17 @@ object CallNotifications {
             .build()
     }
 
+    /** 服务被启动但当前没有通话时，必须先有一个前台通知，否则 26+ 会直接抛异常崩溃。 */
+    fun idle(ctx: Context): Notification =
+        Notification.Builder(ctx, ONGOING)
+            .setSmallIcon(R.drawable.ic_call)
+            .setContentTitle("织语")
+            .setContentText("正在整理通话状态…")
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .build()
+
     fun cancel(ctx: Context, call: CallCenter.Call) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.cancel(call.callId.hashCode())

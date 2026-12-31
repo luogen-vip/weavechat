@@ -154,7 +154,11 @@ class XmppBackend(
         val c = con
         con = null
         core.setState(acc.id, Core.ST_OFFLINE, "已退出登录")
-        if (c == null) return
+        if (c == null) {
+            // 没连上也要关线程池，否则退出后线程一直留着
+            io.shutdown()
+            return
+        }
         // Smack 的 disconnect 会等 socket 关闭，放到后台，别卡住“退出”按钮
         val t = Thread({
             try {

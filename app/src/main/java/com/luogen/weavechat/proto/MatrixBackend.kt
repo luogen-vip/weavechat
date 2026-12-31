@@ -79,8 +79,16 @@ class MatrixBackend(
     private var running = false
     private var ownProfileTried = false
     private var syncThread: Thread? = null
+    @Volatile
+    private var syncGeneration = 0
     private var since: String = ""
+    private var syncFailKey: String = ""
+    private var syncFailCount = 0
     private var nextBatchSaved: String = ""
+
+    /** 最近一次取到的成员名单原文：加密和界面共用，60 秒内不重复下载。 */
+    private val joinedCache = HashMap<String, Pair<Long, JSONObject>>()
+    private val joinedLock = Any()
 
     private val encryptedRooms: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
@@ -123,19 +131,22 @@ class MatrixBackend(
     override fun connect() {
         if (running) return
         running = true
+        val gen = ++syncGeneration
         core.setState(acc.id, Core.ST_CONNECTING, "正在连接 Matrix…")
-        syncThread = Thread({ syncLoop() }, "matrix-sync-" + acc.host())
+        syncThread = Thread({ syncLoop(gen) }, "matrix-sync-" + acc.host())
         syncThread?.start()
     }
 
     override fun disconnect() {
         running = false
+        syncGeneration++
         syncThread?.interrupt()
         core.setState(acc.id, Core.ST_OFFLINE, "已断开")
     }
 
     override fun logout() {
         running = false
+        syncGeneration++
         syncThread?.interrupt()
         io.execute {
             try {
@@ -149,10 +160,10 @@ class MatrixBackend(
 
     override fun isConnected(): Boolean = running && core.stateOf(acc.id) == Core.ST_ONLINE
 
-    private fun syncLoop() {
+    private fun syncLoop(gen: Int) {
         var backoff = 1
         var failures = 0
-        while (running) {
+        while (running && gen == syncGeneration) {
             try {
                 // 加密初始化失败不能把普通消息同步一起拖死：先照常 sync，
                 // 把错误显示在界面上，用户至少还能收发未加密房间。
@@ -180,6 +191,7 @@ class MatrixBackend(
                     break
                 }
                 if (!resp.isSuccessful) throw IOException("sync http " + resp.code)
+                if (gen != syncGeneration) break
                 core.setState(acc.id, Core.ST_ONLINE, "已连接")
                 backoff = 1
                 failures = 0
@@ -210,10 +222,25 @@ class MatrixBackend(
                 val initialSync = since.isEmpty()
                 try {
                     handleSync(json, initialSync)
+                    syncFailKey = ""
+                    syncFailCount = 0
                 } catch (he: Exception) {
                     // 处理失败绝不能推进 since：否则这批消息永远补不回来。
-                    // 保持原游标重试，服务器会把同一批再发一次。
-                    core.toast("同步中有数据没处理成功，正在重试：" + msg(he))
+                    // 同一条坏数据重试多少次都一样；连续 5 次仍失败就跳过这一批，
+                    // 否则整个账号会永远卡在这里，后面的消息全收不到。
+                    if (syncFailKey == since) syncFailCount++ else { syncFailKey = since; syncFailCount = 1 }
+                    if (syncFailCount >= 5) {
+                        core.toast("有一批消息无法处理，已跳过：" + msg(he))
+                        syncFailKey = ""
+                        syncFailCount = 0
+                        val skip = json.optString("next_batch", "")
+                        if (skip.isNotEmpty() && skip != since) {
+                            since = skip
+                            saveSince(skip)
+                        }
+                    } else {
+                        core.toast("同步中有数据没处理成功，正在重试：" + msg(he))
+                    }
                     if (!running) break
                     try {
                         Thread.sleep(600)
@@ -1122,7 +1149,7 @@ class MatrixBackend(
     override fun sendImage(s: Session, file: File, local: Msg) {
         io.execute {
             try {
-                val bytes = readAll(file)
+                val bytes = readAllChecked(file)
                 var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
                 if (mime == null || !mime.startsWith("image/")) mime = "image/jpeg"
                 val o = BitmapFactory.Options()
@@ -1180,7 +1207,7 @@ class MatrixBackend(
     override fun sendFile(s: Session, file: File, local: Msg) {
         io.execute {
             try {
-                val bytes = readAll(file)
+                val bytes = readAllChecked(file)
                 var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
                 if (mime == null) mime = "application/octet-stream"
                 val info = JSONObject()
@@ -1216,7 +1243,7 @@ class MatrixBackend(
     override fun sendVideo(s: Session, file: File, local: Msg) {
         io.execute {
             try {
-                val bytes = readAll(file)
+                val bytes = readAllChecked(file)
                 var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
                 if (mime == null || !mime.startsWith("video/")) mime = "video/mp4"
                 val info = JSONObject()
@@ -1252,7 +1279,7 @@ class MatrixBackend(
     override fun sendAudio(s: Session, file: File, local: Msg) {
         io.execute {
             try {
-                val bytes = readAll(file)
+                val bytes = readAllChecked(file)
                 var mime = java.net.URLConnection.guessContentTypeFromName(file.name)
                 if (mime == null || !mime.startsWith("audio/")) mime = "audio/mp4"
                 val info = JSONObject()
@@ -1814,7 +1841,7 @@ class MatrixBackend(
     override fun setRoomAvatar(roomId: String, file: File, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
-                val bytes = readAll(file)
+                val bytes = readAllChecked(file)
                 val mime = java.net.URLConnection.guessContentTypeFromName(file.name) ?: "image/jpeg"
                 val mxc = rawUpload(
                     "/_matrix/media/v3/upload?filename=" + Uri.encode(file.name),
@@ -1940,7 +1967,7 @@ class MatrixBackend(
                     acc.displayName = displayName
                 }
                 if (avatar != null && avatar.exists()) {
-                    val bytes = readAll(avatar)
+                    val bytes = readAllChecked(avatar)
                     val mime = java.net.URLConnection.guessContentTypeFromName(avatar.name) ?: "image/jpeg"
                     val mxc = rawUpload(
                         "/_matrix/media/v3/upload?filename=" + Uri.encode(avatar.name),
@@ -1974,59 +2001,80 @@ class MatrixBackend(
         }
     }
 
+    /**
+     * 取房间成员。三件事一起改：
+     * 1. joined_members 只请求一次并缓存 60 秒，加密和界面共用；
+     * 2. 创建者、权限表并行请求，且最多等 1.5 秒，不再让名单被这两个附属请求拖住；
+     * 3. 先拿到成员就回调，界面立刻能显示，不再等三个接口串行跑完。
+     */
+    private fun fetchJoined(roomId: String): JSONObject? {
+        synchronized(joinedLock) {
+            val c = joinedCache[roomId]
+            if (c != null && System.currentTimeMillis() - c.first < 60_000L) return c.second
+        }
+        val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(roomId) + "/joined_members", null)
+        val joined = r.optJSONObject("joined") ?: return null
+        synchronized(joinedLock) { joinedCache[roomId] = System.currentTimeMillis() to joined }
+        return joined
+    }
+
     override fun members(peerId: String, cb: ChatBackend.Callback<List<UserInfo>>) {
         io.execute {
             try {
-                val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/joined_members", null)
-                val joined = r.optJSONObject("joined")
-                var creator = ""
-                val power = HashMap<String, Int>()
-                var adminLevel = 50
-                try {
-                    val create = raw(
-                        "GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/state/m.room.create", null
-                    )
-                    creator = create.optString("creator", "")
-                } catch (_: Exception) {
-                }
-                try {
-                    val pl = raw(
-                        "GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/state/m.room.power_levels", null
-                    )
-                    val users = pl.optJSONObject("users")
-                    if (users != null) {
-                        for (uid in keys(users)) power[uid] = users.optInt(uid, 0)
+                val creatorRef = java.util.concurrent.atomic.AtomicReference("")
+                val powerRef = java.util.concurrent.atomic.AtomicReference(HashMap<String, Int>())
+                val createThread = Thread {
+                    try {
+                        val create = raw(
+                            "GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/state/m.room.create", null
+                        )
+                        creatorRef.set(create.optString("creator", ""))
+                    } catch (_: Exception) {
                     }
-                    adminLevel = 50
-                } catch (_: Exception) {
                 }
+                val powerThread = Thread {
+                    try {
+                        val pl = raw(
+                            "GET", "/_matrix/client/v3/rooms/" + enc(peerId) + "/state/m.room.power_levels", null
+                        )
+                        val users = pl.optJSONObject("users")
+                        val out = HashMap<String, Int>()
+                        if (users != null) for (uid in keys(users)) out[uid] = users.optInt(uid, 0)
+                        powerRef.set(out)
+                    } catch (_: Exception) {
+                    }
+                }
+                createThread.isDaemon = true
+                powerThread.isDaemon = true
+                createThread.start()
+                powerThread.start()
+
+                val joined = fetchJoined(peerId) ?: throw IOException("没有取到成员名单")
+                // 附属信息慢就先用空角色显示，不能为了“创建者/管理员”标签让整张名单等几秒。
+                try { createThread.join(1500) } catch (_: InterruptedException) {}
+                try { powerThread.join(1500) } catch (_: InterruptedException) {}
+                val creator = creatorRef.get()
+                val power = powerRef.get()
                 val list = ArrayList<UserInfo>()
-                if (joined != null && joined.length() == 2) {
-                    for (uid in keys(joined)) {
-                        if (uid == acc.userId) continue
-                        val dm = core.db.session(acc.id, peerId)
-                        if (dm != null && !dm.isGroup()) {
-                            val tag = "peer:$uid"
-                            if (!dm.extra.contains(tag)) {
-                                dm.extra = if (dm.extra.isEmpty()) tag else dm.extra + "," + tag
-                                core.db.upsertSession(dm)
-                                core.refreshSessions()
-                            }
+                val dm = core.db.session(acc.id, peerId)
+                for (uid in keys(joined)) {
+                    val o = joined.optJSONObject(uid)
+                    val u = UserInfo()
+                    u.id = uid
+                    u.name = if (o == null) localpart(uid) else o.optString("display_name", localpart(uid))
+                    u.avatar = if (o == null) "" else o.optString("avatar_url")
+                    u.friend = uid == acc.userId
+                    u.power = power[uid] ?: 0
+                    u.creator = creator.isNotEmpty() && creator == uid
+                    u.admin = u.creator || u.power >= 50
+                    list.add(u)
+                    if (dm != null && !dm.isGroup() && uid != acc.userId) {
+                        val tag = "peer:$uid"
+                        if (!dm.extra.contains(tag)) {
+                            dm.extra = if (dm.extra.isEmpty()) tag else dm.extra + "," + tag
+                            core.db.upsertSession(dm)
+                            core.refreshSessions()
                         }
-                    }
-                }
-                if (joined != null) {
-                    for (uid in keys(joined)) {
-                        val o = joined.optJSONObject(uid)
-                        val u = UserInfo()
-                        u.id = uid
-                        u.name = if (o == null) localpart(uid) else o.optString("display_name", localpart(uid))
-                        u.avatar = if (o == null) "" else o.optString("avatar_url")
-                        u.friend = uid == acc.userId
-                        u.power = power[uid] ?: 0
-                        u.creator = creator.isNotEmpty() && creator == uid
-                        u.admin = u.creator || u.power >= adminLevel
-                        list.add(u)
                     }
                 }
                 cb.onOk(list)
@@ -2034,6 +2082,13 @@ class MatrixBackend(
                 cb.onErr(msg(e))
             }
         }
+    }
+
+    /** 只把 token 发给自己配置的 homeserver；第三方图片/文件地址一律不带。 */
+    private fun sameServer(raw: String): Boolean {
+        val u = raw.toHttpUrlOrNull() ?: return false
+        val b = baseUrl().toHttpUrlOrNull() ?: return false
+        return u.scheme == b.scheme && u.host == b.host && u.port == b.port
     }
 
     override fun openMedia(url: String): InputStream {
@@ -2074,7 +2129,12 @@ class MatrixBackend(
         var resp: okhttp3.Response? = null
         var lastCode = 0
         for (u in candidates) {
-            val req = Request.Builder().url(u).header("Authorization", "Bearer " + token()).build()
+            // 登录凭证只发给自己的 homeserver。聊天里的普通网址可能指向任何网站，
+            // 以前对它们也带 Authorization，等于把 token 泄露给第三方。
+            val own = sameServer(u)
+            val rb = Request.Builder().url(u).header("User-Agent", "WeaveChat/2.5.6")
+            if (own) rb.header("Authorization", "Bearer " + token())
+            val req = rb.build()
             val r = mediaHttp.newCall(req).execute()
             if (r.isSuccessful) {
                 resp = r
@@ -2237,8 +2297,7 @@ class MatrixBackend(
         var m: MutableMap<String, Array<String>>? = null
         // 加密必须发给房间里的每一个人；这里不省这次请求，避免懒加载成员不全导致别人解不开
         try {
-            val r = raw("GET", "/_matrix/client/v3/rooms/" + enc(roomId) + "/joined_members", null)
-            val joined = r.optJSONObject("joined")
+            val joined = fetchJoined(roomId)
             if (joined != null) {
                 val fresh = HashMap<String, Array<String>>()
                 val it = joined.keys()
@@ -2513,6 +2572,18 @@ class MatrixBackend(
         private fun msg(e: Exception): String {
             val m = e.message
             return if (m.isNullOrEmpty()) e.javaClass.simpleName else m
+        }
+
+        /** 单个上传文件最大 150MB；再大整体读进内存会把应用撑爆。 */
+        private const val MAX_UPLOAD = 150L * 1024 * 1024
+
+        private fun readAllChecked(f: File): ByteArray {
+            if (f.length() > MAX_UPLOAD) throw IOException("文件超过 150MB，无法发送")
+            return try {
+                readAll(f)
+            } catch (e: OutOfMemoryError) {
+                throw IOException("文件太大，手机内存不够")
+            }
         }
 
         private fun readAll(f: File): ByteArray {

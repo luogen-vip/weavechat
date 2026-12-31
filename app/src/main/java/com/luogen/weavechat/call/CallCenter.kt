@@ -72,6 +72,11 @@ object CallCenter {
 
     @Volatile private var app: Context? = null
     @Volatile var current: Call? = null
+
+    /** 通话信令发送放到单线程：ICE 候选回调在主线程，这里不能再去读数据库。 */
+    private val sendIo = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "call-send").apply { isDaemon = true }
+    }
     @Volatile var listener: Listener? = null
     private val main = Handler(Looper.getMainLooper())
 
@@ -241,12 +246,14 @@ object CallCenter {
     }
 
     fun send(call: Call, type: String, content: JSONObject, cb: ChatBackend.Callback<String>? = null) {
-        val c = core() ?: return
-        val payload = JSONObject(content.toString())
-        payload.put("call_id", call.callId)
-        payload.put("ts", System.currentTimeMillis())
-        payload.put("party_id", (c.accounts.get(call.accountId)?.userId ?: "") + ":" + call.callId)
-        rawSend(c, call.accountId, call.roomId, type, payload, cb)
+        sendIo.execute {
+            val c = core() ?: return@execute
+            val payload = JSONObject(content.toString())
+            payload.put("call_id", call.callId)
+            payload.put("ts", System.currentTimeMillis())
+            payload.put("party_id", (c.accounts.get(call.accountId)?.userId ?: "") + ":" + call.callId)
+            rawSend(c, call.accountId, call.roomId, type, payload, cb)
+        }
     }
 
     private fun rawSend(

@@ -402,7 +402,17 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         parties[peerId] = partyId
         runOnUiThread {
             ensureCell(peerId)
-            engine?.addPeer(peerId, cells[peerId], null)
+            // 两人同时加入时不能双方都发 offer（glare 会连不上）：
+            // 用户 ID 小的先发，ID 大的等对方的 offer；等不到再兜底自己发。
+            if (account.userId <= peerId) {
+                if (engine?.hasPeer(peerId) != true) engine?.addPeer(peerId, cells[peerId], null)
+            } else {
+                main.postDelayed({
+                    if (!isFinishing && engine?.hasPeer(peerId) != true) {
+                        engine?.addPeer(peerId, cells[peerId], null)
+                    }
+                }, 2500L)
+            }
             flushIce(peerId)
         }
     }
@@ -589,8 +599,11 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
         }
     }
 
+    private var pipNow = false
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipNow = isInPictureInPictureMode
         controls?.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
     }
 
@@ -611,7 +624,7 @@ class GroupCallActivity : Activity(), CallCenter.Listener {
             focus?.let { am.abandonAudioFocusRequest(it) }
             focus = null
         } catch (_: Exception) {}
-        if (!call.ended && !isChangingConfigurations && !isInPictureInPictureMode) {
+        if (::call.isInitialized && !call.ended && !isChangingConfigurations && !pipNow) {
             if (isHost()) CallCenter.hangup(this, call) else CallCenter.leaveGroup(call)
         }
     }

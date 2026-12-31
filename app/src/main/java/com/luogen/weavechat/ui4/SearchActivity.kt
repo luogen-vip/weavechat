@@ -67,6 +67,9 @@ class SearchActivity : Activity() {
         }
     }
 
+    private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val searchRunnable = Runnable { search() }
+
     private fun build(): View {
         val root = FrameLayout(this)
         root.background = Theme.canvas()
@@ -88,7 +91,10 @@ class SearchActivity : Activity() {
         field.edit.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) { search() }
+            override fun afterTextChanged(s: Editable?) {
+                searchHandler.removeCallbacks(searchRunnable)
+                searchHandler.postDelayed(searchRunnable, 250)
+            }
         })
 
         val chipRow = Ui.row(this)
@@ -276,6 +282,8 @@ class SearchActivity : Activity() {
         }
 
         private fun applyAvatar(view: Ui.Avatar, name: String, url: String) {
+            val key = url + "|" + name
+            view.tag = key
             val mem = ImageCache.get(this@SearchActivity).peek(url)
             if (mem != null) {
                 view.bitmap(mem)
@@ -283,7 +291,7 @@ class SearchActivity : Activity() {
             }
             view.bitmap(null)
             ImageCache.get(this@SearchActivity).load(account.id, url) { bmp ->
-                if (bmp != null) runOnUiThread { view.bitmap(bmp) }
+                if (bmp != null && key == view.tag) runOnUiThread { view.bitmap(bmp) }
             }
         }
     }
@@ -324,5 +332,10 @@ class SearchActivity : Activity() {
         col.addView(time)
         row.layoutParams = RecyclerView.LayoutParams(-1, -2)
         return row
+    }
+
+    override fun onDestroy() {
+        searchHandler.removeCallbacks(searchRunnable)
+        super.onDestroy()
     }
 }

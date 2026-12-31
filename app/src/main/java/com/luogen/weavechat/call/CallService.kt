@@ -24,6 +24,7 @@ class CallService : Service() {
     }
 
     override fun onDestroy() {
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         try { wake?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
         wake = null
         super.onDestroy()
@@ -32,6 +33,11 @@ class CallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val call = CallCenter.current
         if (call == null) {
+            // 没有通话时也要先进入前台再退出，否则部分系统会报“没调用 startForeground”直接崩。
+            try {
+                startForeground(7001, CallNotifications.idle(this))
+            } catch (_: Exception) {
+            }
             stopSelf()
             return START_NOT_STICKY
         }

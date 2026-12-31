@@ -646,8 +646,11 @@ class CallActivity : Activity(), CallCenter.Listener {
         }
     }
 
+    private var pipNow = false
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipNow = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             controlBar?.visibility = View.GONE
             incomingBar?.visibility = View.GONE
@@ -677,9 +680,10 @@ class CallActivity : Activity(), CallCenter.Listener {
             focus?.let { am.abandonAudioFocusRequest(it) }
             focus = null
         } catch (_: Exception) {}
-        if (!call.ended && !isChangingConfigurations) {
+        // 页面可能还没走完 onCreate 就被销毁，call 未必初始化；小窗里被系统回收也不能挂断。
+        if (::call.isInitialized && !call.ended && !isChangingConfigurations && !pipNow) {
             // 通话页被系统销毁时不能让对方一直等；正常按返回/小窗不会走到这里。
-            if (!isInPictureInPictureMode) CallCenter.hangup(this, call)
+            CallCenter.hangup(this, call)
         }
     }
 }

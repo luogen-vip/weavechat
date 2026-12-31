@@ -45,6 +45,8 @@ class SignInActivity : Activity() {
     private var auth: AuthInfo? = null
     private var authFor = ""
     private var detecting = false
+    /** 连续改服务器地址时，只让最后一次探测的结果落地；旧线程回来直接丢掉。 */
+    private var detectReq = 0
     private lateinit var chipsRow: LinearLayout
     private var detectPending: Runnable? = null
 
@@ -425,7 +427,7 @@ class SignInActivity : Activity() {
             showAuth(auth)
             return
         }
-        if (detecting) return
+        val req = ++detectReq
         detecting = true
         cap.setTextColor(Theme.SUB)
         cap.text = "正在检测 $host 的登录方式…"
@@ -434,6 +436,7 @@ class SignInActivity : Activity() {
             val a = if (asXmpp) AuthDiscovery.xmpp(host) else AuthDiscovery.matrix(host)
             val wrong = asXmpp && AuthDiscovery.looksMatrix(host)
             runOnUiThread {
+                if (req != detectReq) return@runOnUiThread
                 detecting = false
                 if (k != key() + "|" + Addr.host(serverField.value())) return@runOnUiThread
                 auth = a

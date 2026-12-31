@@ -34,6 +34,8 @@ class Core private constructor(private val app: Context) {
         fun onTyping(accountId: String, peerId: String, typing: Boolean)
         fun onTypingUsers(accountId: String, peerId: String, users: MutableList<String>) {
         }
+        /** 后台失败/同步提示；没有页面在前台时自然没人接收，不能影响协议线程。 */
+        fun onToast(text: String) {}
     }
 
     @JvmField val accounts: AccountStore = AccountStore(app)
@@ -87,6 +89,12 @@ class Core private constructor(private val app: Context) {
     }
 
     fun logout(a: Account) {
+        // 退出登录前先结束这个账号正在进行的通话，否则麦克风/摄像头会一直占着，之后的来电全被当成“忙”
+        try {
+            val c = com.luogen.weavechat.call.CallCenter.current
+            if (c != null && c.accountId == a.id) com.luogen.weavechat.call.CallCenter.hangup(app, c)
+        } catch (_: Exception) {
+        }
         val b = backends.remove(a.id)
         if (b != null) {
             try {
@@ -522,7 +530,12 @@ class Core private constructor(private val app: Context) {
     }
 
     fun toast(text: String) {
-        for (l in listeners) l.onConnectionChanged(null, -1, text)
+        for (l in listeners) {
+            try {
+                l.onToast(text)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     // ---------------- 通知 ----------------

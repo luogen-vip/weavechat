@@ -94,6 +94,10 @@ class ChatPrefs(ctx: Context) {
         sp.edit().remove("bubble:" + key(accountId, peerId)).apply()
     }
 
+    /** 有多少个会话单独设过气泡（包括明确选择“跟随界面”的会话）。 */
+    fun bubbleOverrideCount(accountId: String): Int =
+        sp.all.keys.count { it.startsWith("bubble:$accountId|") }
+
     /** 全部聊天统一气泡；空字符串表示全部跟随当前界面。 */
     fun globalBubble(): String = sp.getString("bubble:global", "").orEmpty()
 
