@@ -455,6 +455,12 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
     private fun refreshList() {
         val t0 = android.os.SystemClock.uptimeMillis()
         if (!::account.isInitialized || !::adapter.isInitialized) return
+        // 搜索框关掉/清空后，旧命中必须一起丢掉。否则正常点会话还会带着
+        // 上一次搜索的 msgId/jumpTs，自动跳回那条消息。
+        if (filter.isEmpty()) {
+            searchHits.clear()
+            searchSnippets.clear()
+        }
         val all = core.db.sessions(account.id)
         val out = ArrayList<Session>()
         var unread = 0
@@ -672,7 +678,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 badge.visibility = View.GONE
             }
             av.setOnClickListener { avatarInfo(s) }
-            val hit = searchHits[s.peerId]
+            // 只有当前仍在搜索时才允许带搜到的消息时间和 ID；正常点会话必须回到底部。
+            val hit = if (filter.isNotEmpty()) searchHits[s.peerId] else null
             Ui.press(row) {
                 openChat(
                     s.peerId, s.name, s.kind,
@@ -1006,6 +1013,8 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             fab.visibility = View.VISIBLE
             titleView.visibility = View.VISIBLE
             countView.visibility = View.VISIBLE
+            // 从“我”页切回来必须立刻重读手动状态，不能等下一次系统 onResume。
+            refreshHeader()
             if (adapter.itemCount == 0) refreshList()
         } else if (i == 1) {
             if (discover == null) discover = DiscoverPane(this, core, account, this)
@@ -1180,6 +1189,7 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         // 返回收件箱时绝不整页重建：重建会重新 build 全套视图，低端机上就是 2–3 秒黑屏。
         // 这里只把账号字段换成最新的，列表用现有视图刷新；真正切号仍走 onSwitched 的 recreate。
         if (!::core.isInitialized) return
+        core.updateBadge()
         val cur = core.accounts.current()
         if (cur != null && ::account.isInitialized && cur.id != account.id) {
             account = cur

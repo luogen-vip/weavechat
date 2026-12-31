@@ -621,6 +621,7 @@ class XmppBackend(
         if (takeCallEvent(m, fromBare, outgoing)) return
         if (takeWeaveEvent(m, fromBare, outgoing, if (outgoing) acc.userId else fromBare)) return
         val geo = geoUriOf(m)
+        if (m.type == Message.Type.error) return
         if (m.body == null && m.getExtension(NS_CHATSTATES) == null && geo == null) return
         val peer = fromBare
 
@@ -632,9 +633,9 @@ class XmppBackend(
         }
 
         val body = m.body ?: ""
-        if (DeliveryReceipt.NAMESPACE == (if (m.getExtension(DeliveryReceipt.NAMESPACE) == null) "" else "x")) {
-            return
-        }
+        // 纯送达回执没有正文，不能当聊天消息入库；旧判断比较的是命名空间字符串，
+        // 永远不可能成立，等于没有过滤。
+        if (body.isEmpty() && m.getExtension(DeliveryReceipt.NAMESPACE) != null) return
         val id = stanzaId(m)
         if (core.db.exists(acc.id, id)) return
 
@@ -646,7 +647,8 @@ class XmppBackend(
         msg.msgId = id
         msg.senderId = if (outgoing) acc.userId else peer
         msg.senderName = if (outgoing) (acc.displayName.ifEmpty { localpart(acc.userId) }) else displayFor(peer)
-        msg.ts = System.currentTimeMillis()
+        // 离线补发/服务器转发会带 XEP-0203 delay；用原始时间，不能全排成“刚刚”。
+        msg.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
         msg.outgoing = outgoing
         msg.state = "ok"
         val media = oobUrl(m) ?: if (isMediaUrl(body)) body.trim() else null

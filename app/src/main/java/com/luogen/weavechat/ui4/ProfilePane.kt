@@ -1,12 +1,16 @@
 package com.luogen.weavechat.ui4
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -148,7 +152,27 @@ class ProfilePane(
         })
         addSwitch(prefs, "新消息通知", "锁屏和通知栏提醒", core.accounts.notifyEnabled(), Bool { v ->
             core.accounts.setNotifyEnabled(v)
+            if (v) ensureNotificationPermission()
         })
+        addSwitch(prefs, "桌面图标角标", "未读数字显示在桌面图标上", core.accounts.badgeEnabled(), Bool { v ->
+            core.accounts.setBadgeEnabled(v)
+            core.updateBadge()
+        })
+        row(prefs, Glyph.BELL, "系统通知设置", "权限、通知渠道与桌面图标角标") {
+            val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            try {
+                context.startActivity(i)
+            } catch (_: Exception) {
+                try {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+                    )
+                } catch (_: Exception) {
+                    Ui.notice(context as Activity, "系统没有开放通知设置页")
+                }
+            }
+        }
         addSwitch(prefs, "发送已读回执", "告诉对方你已经看过", core.accounts.sendReadReceipts(), Bool { v ->
             core.accounts.setSendReadReceipts(v)
         })
@@ -382,8 +406,23 @@ class ProfilePane(
         d.cancelRow().show()
     }
 
+    /** Android 13 起通知是运行时权限；开关打开时顺带补申请，避免只改了本地布尔值。 */
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val act = context as? Activity ?: return
+        if (act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 9102)
+    }
+
     private fun applyStatus(p: String, text: String, visibility: String = core.chatPrefs.statusVisibility(account.id)) {
         val act = context as Activity
+        // 本地先落盘并刷新，切回消息页立刻就是新状态；服务器回包只负责确认同步，
+        // 不再让界面等 presence 往返。失败时会恢复旧值并在 onErr 里提示。
+        val oldP = core.chatPrefs.myPresence(account.id)
+        val oldT = core.chatPrefs.myStatus(account.id)
+        val oldV = core.chatPrefs.statusVisibility(account.id)
+        core.chatPrefs.setMyStatus(account.id, p, text, visibility)
+        statusValue?.text = statusSummary()
         core.ensureBackend(account).setStatus(p, text, visibility, object : ChatBackend.Callback<String> {
             override fun onOk(value: String) {
                 act.runOnUiThread {
@@ -394,6 +433,7 @@ class ProfilePane(
 
             override fun onErr(message: String) {
                 act.runOnUiThread {
+                    core.chatPrefs.setMyStatus(account.id, oldP, oldT, oldV)
                     statusValue?.text = statusSummary()
                     Ui.notice(act, "状态没有同步：" + message)
                 }

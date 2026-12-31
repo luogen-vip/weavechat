@@ -271,7 +271,25 @@ internal class MatrixCrypto private constructor(
             }
             else -> return false
         }
-        val resp = backend.api(method, path, body)
+        val resp = try {
+            backend.api(method, path, body)
+        } catch (e: Exception) {
+            // matrix-rust-sdk 的已知 OTK ID 冲突：旧安装/旧加密库已经在服务器
+            // 留下 signed_curve25519:<id>，重建 store 后又生成了同一个 ID。
+            // 直接重试会永远 400。按上游 workaround：先把 device_keys 单独上传，
+            // 再用空的 one_time_key_counts 告诉 OlmMachine 这批 key 已处理，
+            // 它下一轮会生成新的 OTK ID；不能把整包错误吞掉。
+            if (type == RequestType.KEYS_UPLOAD && body != null &&
+                e.message.orEmpty().contains("already exists", true)) {
+                val deviceOnly = JSONObject(body.toString())
+                deviceOnly.remove("one_time_keys")
+                deviceOnly.remove("fallback_keys")
+                if (deviceOnly.has("device_keys")) backend.api(method, path, deviceOnly)
+                JSONObject().put("one_time_key_counts", JSONObject())
+            } else {
+                throw e
+            }
+        }
         machine.markRequestAsSent(requestId(r), type, resp.toString())
         // 任意一个密钥/房间密钥请求成功，就说明链路已经恢复，别让旧错误一直挂在提示条上。
         lastError = ""

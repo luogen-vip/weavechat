@@ -182,13 +182,16 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
         var dx = 0f
         var dy = 0f
         if (bounds.width() <= width) {
-            dx = (width - bounds.centerX())
+            // 居中公式必须是“视口中心 - 图片中心”，不是“视口宽 - 图片中心”。
+            // 旧公式把 720 宽的图在 720 宽的屏幕里硬向右推 360px，
+            // 高图再向下推半屏，于是所有图片一缩放就掉到右下角。
+            dx = width / 2f - bounds.centerX()
         } else {
             if (bounds.left > 0f) dx = -bounds.left
             if (bounds.right < width) dx = width - bounds.right
         }
         if (bounds.height() <= height) {
-            dy = (height - bounds.centerY())
+            dy = height / 2f - bounds.centerY()
         } else {
             if (bounds.top > 0f) dy = -bounds.top
             if (bounds.bottom < height) dy = height - bounds.bottom

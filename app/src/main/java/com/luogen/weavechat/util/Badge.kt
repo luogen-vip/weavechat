@@ -55,15 +55,19 @@ object Badge {
     }
 
     private fun launcherComponent(ctx: Context): ComponentName? {
+        // 先问自己的启动 Intent；targetSdk 34 的包可见性会限制 queryIntentActivities，
+        // 但查询自己包的启动入口是允许的，避免广播里的 class 变成空字符串。
+        val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+        launch?.component?.let { return it }
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(ctx.packageName)
         val list = ctx.packageManager.queryIntentActivities(i, 0)
-        val first = list.firstOrNull() ?: return null
+        val first = list.firstOrNull() ?: return ComponentName(ctx.packageName, "com.luogen.weavechat.ui4.SignInActivity")
         return ComponentName(first.activityInfo.packageName, first.activityInfo.name)
     }
 
-    private fun send(ctx: Context, action: String, pkg: String, cls: String, n: Int, extras: (Intent) -> Unit) {
+    private fun send(ctx: Context, action: String, targetPkg: String, pkg: String, cls: String, n: Int, extras: (Intent) -> Unit) {
         val i = Intent(action)
-        i.setPackage(pkg)
+        i.setPackage(targetPkg)
         extras(i)
         i.putExtra("badge_count", n)
         i.putExtra("badge_count_package_name", pkg)
@@ -86,6 +90,8 @@ object Badge {
 
     private fun huawei(ctx: Context, pkg: String, cls: String, n: Int) {
         val i = Intent("com.huawei.launcher.action.UPDATE_BADGE")
+        i.setPackage(if (Build.MANUFACTURER.contains("Honor", true) || Build.BRAND.contains("Honor", true))
+            "com.hihonor.android.launcher" else "com.huawei.android.launcher")
         i.putExtra("package", pkg)
         i.putExtra("class", cls)
         i.putExtra("badge_count", n)
@@ -95,10 +101,11 @@ object Badge {
     }
 
     private fun samsung(ctx: Context, pkg: String, cls: String, n: Int) =
-        send(ctx, "com.samsung.android.launcher.action.UPDATE_BADGE", pkg, cls, n) { }
+        send(ctx, "com.samsung.android.launcher.action.UPDATE_BADGE", "com.sec.android.app.launcher", pkg, cls, n) { }
 
     private fun sony(ctx: Context, pkg: String, cls: String, n: Int) {
         val i = Intent("com.sonyericsson.home.action.UPDATE_BADGE")
+        i.setPackage("com.sonyericsson.home")
         i.putExtra("com.sonyericsson.home.intent.extra.badge.SHOW_MESSAGE", n > 0)
         i.putExtra("com.sonyericsson.home.intent.extra.badge.MESSAGE", n.toString())
         i.putExtra("com.sonyericsson.home.intent.extra.badge.PACKAGE_NAME", pkg)
@@ -108,6 +115,7 @@ object Badge {
 
     private fun oppo(ctx: Context, pkg: String, cls: String, n: Int) {
         val i = Intent("com.oppo.launcher.action.UPDATE_BADGE")
+        i.setPackage("com.oppo.launcher")
         i.putExtra("package", pkg)
         i.putExtra("class", cls)
         i.putExtra("badge_count", n)
@@ -116,6 +124,7 @@ object Badge {
 
     private fun vivo(ctx: Context, pkg: String, cls: String, n: Int) {
         val i = Intent("com.vivo.notification.action.UPDATE_BADGE")
+        i.setPackage("com.vivo.launcher")
         i.putExtra("package", pkg)
         i.putExtra("class", cls)
         i.putExtra("badge_count", n)
@@ -124,6 +133,7 @@ object Badge {
 
     private fun htc(ctx: Context, pkg: String, cls: String, n: Int) {
         val i = Intent("com.htc.launcher.action.SET_NOTIFICATION")
+        i.setPackage("com.htc.launcher")
         i.putExtra("com.htc.launcher.extra.COMPONENT", ComponentName(pkg, cls).flattenToString())
         i.putExtra("com.htc.launcher.extra.COUNT", n)
         ctx.sendBroadcast(i)

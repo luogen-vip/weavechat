@@ -55,6 +55,26 @@ class Core private constructor(private val app: Context) {
     var openAccount: String? = null   // 当前打开会话所属账号，避免另一个账号的同名会话被误判为“正在看”
 
     private val lastNotify = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 已挂到通知栏的消息通知 ID；已读时按会话撤掉，桌面角标才会跟着消失。 */
+    private val notifiedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
+    private fun messageNid(accountId: String, peerId: String): Int =
+        (accountId + "|" + peerId).hashCode()
+
+    init {
+        // 系统通知设置里的“桌面图标角标”开关依赖一个带 setShowBadge(true) 的消息渠道。
+        // 如果只等第一条消息才创建，用户进设置时可能只看到“气泡通知”，看不到角标入口。
+        try {
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            if (nm != null && android.os.Build.VERSION.SDK_INT >= 26) {
+                val ch = NotificationChannel("msg", "新消息", android.app.NotificationManager.IMPORTANCE_HIGH)
+                ch.setShowBadge(true)
+                ch.enableVibration(true)
+                nm.createNotificationChannel(ch)
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun addListener(l: Listener) {
         if (!listeners.contains(l)) listeners.add(l)
@@ -718,7 +738,35 @@ class Core private constructor(private val app: Context) {
         try {
             var total = 0
             for (a in accounts.accounts()) total += db.totalUnread(a.id)
-            com.luogen.weavechat.util.Badge.update(app, total)
+            // 已读会话必须同时撤掉它的消息通知。只发角标广播、不撤通知的话，
+            // 启动器会继续按旧通知的 number 显示数字，表现为“读了还在”。
+            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val keep = HashSet<Int>()
+            for (a in accounts.accounts()) {
+                for (s in db.sessions(a.id)) {
+                    val nid = messageNid(a.id, s.peerId)
+                    if (s.unread > 0) {
+                        keep.add(nid)
+                    } else {
+                        try { nm?.cancel(nid) } catch (_: Exception) {}
+                        notifiedIds.remove(nid)
+                    }
+                }
+            }
+            if (total == 0) {
+                for (nid in notifiedIds.toList()) {
+                    try { nm?.cancel(nid) } catch (_: Exception) {}
+                    notifiedIds.remove(nid)
+                }
+            } else {
+                for (nid in notifiedIds.toList()) {
+                    if (!keep.contains(nid)) {
+                        try { nm?.cancel(nid) } catch (_: Exception) {}
+                        notifiedIds.remove(nid)
+                    }
+                }
+            }
+            com.luogen.weavechat.util.Badge.update(app, if (accounts.badgeEnabled()) total else 0)
         } catch (_: Exception) {
         }
     }
@@ -814,7 +862,7 @@ class Core private constructor(private val app: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val nid = (accountId + s.peerId).hashCode()
+        val nid = messageNid(accountId, s.peerId)
         val multiAccount = accounts.accounts().size > 1
         val notifierAccount = accounts.get(accountId)
         val accountLabel = notifierAccount?.shortName() ?: accountId
@@ -871,7 +919,7 @@ class Core private constructor(private val app: Context) {
                 .setContentIntent(pi)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setPriority(Notification.PRIORITY_HIGH)
-            com.luogen.weavechat.util.Badge.number(b, unreadTotal)
+            com.luogen.weavechat.util.Badge.number(b, if (accounts.badgeEnabled()) unreadTotal else 0)
             if (icon != null) b.setLargeIcon(icon)
             if (big != null) {
                 b.setStyle(
@@ -885,6 +933,7 @@ class Core private constructor(private val app: Context) {
         try {
             val fallback = letterAvatar(if (TextUtils.isEmpty(s.name)) s.peerId else s.name, 192, avatarColor(s.peerId))
             nm.notify(nid, make(fallback))
+            notifiedIds.add(nid)
             fun loadAvatar() {
                 if (s.avatar.isEmpty()) return
                 ImageCache.get(app).load(accountId, s.avatar) { bmp ->

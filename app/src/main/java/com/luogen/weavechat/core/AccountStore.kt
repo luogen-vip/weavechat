@@ -177,6 +177,13 @@ class AccountStore(ctx: Context) {
         sp.edit().putBoolean(S_NOTIFY_OTHER, v).apply()
     }
 
+    /** 桌面图标数字角标；关掉后通知不再带 number，并清掉厂商角标。 */
+    fun badgeEnabled(): Boolean = sp.getBoolean(S_BADGE, true)
+
+    fun setBadgeEnabled(v: Boolean) {
+        sp.edit().putBoolean(S_BADGE, v).apply()
+    }
+
     companion object {
         /** 所有 AccountStore 实例共用一把锁：保存是读-改-写，不能各写各的。 */
         private val LOCK = Any()
@@ -187,6 +194,7 @@ class AccountStore(ctx: Context) {
         const val S_STYLE = "ui_style"        // custom / native
         const val S_NOTIFY = "notify_enabled"
         const val S_NOTIFY_OTHER = "notify_other_accounts"
+        const val S_BADGE = "launcher_badge_enabled"
         const val S_READ_RECEIPT = "send_read_receipts"
         const val S_SEND_ON_ENTER = "send_on_enter"
         const val S_SHOW_TYPING = "send_typing"

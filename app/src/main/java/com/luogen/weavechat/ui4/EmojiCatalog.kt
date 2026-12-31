@@ -1311,6 +1311,88 @@ object EmojiCatalog {
 📿|念珠|prayer beads
 🧿|蓝眼|evil eye
 """
+    ) + pack(
+        FACE, """
+🥹|忍住眼泪|holding back tears
+🫠|融化|melting face
+🫡|敬礼|saluting face
+🫢|捂嘴惊讶|face with open eyes and hand over mouth
+🫣|偷看|face peeking
+🫤|斜嘴|face with diagonal mouth
+🫥|虚线脸|dotted line face
+🫨|摇晃脸|shaking face
+🫪|歪脸|distorted face
+🫯|打斗云|fight cloud
+🫰|比心|finger heart
+🫱|右手|rightward hand
+🫲|左手|leftward hand
+🫳|掌心向下|palm down hand
+🫴|掌心向上|palm up hand
+🫵|指向你|pointing at viewer
+🫶|双手比心|heart hands
+🫷|向左推|leftwards pushing hand
+🫸|向右推|rightwards pushing hand
+"""
+    ) + pack(
+        ANIMAL, """
+🪿|鹅|goose
+🪭|扇子|folding fan
+🪮|梳子|hair pick
+🪇|沙锤|maracas
+🪈|长笛|flute
+🪉|竖琴|harp
+🪊|长号|trombone
+🪏|铲子|shovel
+🐦‍🔥|凤凰|phoenix
+🐦‍⬛|黑鸟|black bird
+🦤|渡渡鸟|dodo
+🪶|羽毛|feather
+"""
+    ) + pack(
+        FOOD, """
+🫚|姜|ginger
+🫛|豌豆|pea pod
+🫜|根菜|root vegetable
+🫝|豆子|beans
+🫘|红豆|kidney beans
+🫗|倒水|pouring liquid
+🫙|罐子|jar
+🫓|馕|flatbread
+🫔|玉米粽|tamale
+🫕|奶酪锅|fondue
+🫖|茶壶|teapot
+🧋|奶茶|bubble tea
+"""
+    ) + pack(
+        WEATHER, """
+🌤️|晴间多云|sun behind small cloud
+🌥️|多云|sun behind large cloud
+🌦️|阵雨|sun behind rain cloud
+🌨️|阵雪|cloud with snow
+🌩️|闪电|cloud with lightning
+🌪️|龙卷风|tornado
+🌫️|雾|fog
+🌬️|风|wind face
+🫧|泡泡|bubbles
+☄️|彗星|comet
+🌌|银河|milky way
+🌠|流星|shooting star
+"""
+    ) + pack(
+        OBJECT, """
+🪑|椅子|chair
+🪒|剃刀|razor
+🪓|斧头|axe
+🪔|油灯|diya lamp
+🪧|牌子|placard
+🪪|证件|identification card
+🪫|低电量|low battery
+🪬|护身符|hamsa
+🪭|折扇|folding fan
+🪮|梳子|hair pick
+🪯|坎达|khanda
+🛜|无线|wireless
+"""
     )
 
     fun tab(t: Int): List<EmojiEntry> = all.filter { it.tab == t }

@@ -1292,7 +1292,9 @@ class ThreadActivity : Activity(), Core.Listener {
             }
             if (::input.isInitialized) {
                 input.isEnabled = true
-                input.hint = "说点什么…"
+                // 占位文字只由 inputWrap 里那层单行 hint 画；EditText 自己再带一个
+                // hint 会出现两个“说点什么…”，光标进去后原生 hint 还会折行。
+                input.hint = null
             }
         }
         avatarInto(avatar, session.name, session.avatar)
@@ -5283,7 +5285,14 @@ class ThreadActivity : Activity(), Core.Listener {
             openMap(m, lat, lon, name)
         }
         h.locationBox.setOnLongClickListener {
-            msgMenu(m)
+            // 长按正在共享的实时位置直接停止；普通位置仍走消息菜单。
+            if (live && mine && fresh && liveId.isNotEmpty()) {
+                core.stopLiveLocation(account, session, liveId, account.userId, account.shortName())
+                Ui.notice(this, "已停止共享实时位置")
+                reload(false)
+            } else {
+                msgMenu(m)
+            }
             true
         }
         // 实时共享卡片上直接给“停止共享”，不用再进地图页找按钮。
