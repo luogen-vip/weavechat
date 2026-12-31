@@ -40,6 +40,9 @@ class ServerLinksTest {
 
         val jabberFr = ServerLinks.knownXmpp("jabber.fr")
         assertEquals("https://jabber.fr/inscription/", jabberFr!!.register)
+        // 没有网页登录/账号管理页，不能把官网首页伪装成入口。
+        assertTrue(jabberFr.login.isEmpty())
+        assertTrue(jabberFr.manage.isEmpty())
 
         val conversations = ServerLinks.knownXmpp("conversations.im")
         assertEquals("https://account.conversations.im/", conversations!!.manage)
@@ -51,6 +54,8 @@ class ServerLinksTest {
     fun unknownServerDoesNotPretendToHaveElementPages() {
         val links = ServerLinks.fallback("chat.example.org")
         assertEquals("https://chat.example.org/", links.manage)
+        assertTrue(links.login.isEmpty())
+        assertTrue(links.register.isEmpty())
         assertTrue(links.note.contains("主页"))
     }
 }

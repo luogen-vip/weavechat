@@ -101,40 +101,28 @@ object ServerLinks {
                 note = "conversations.im 没有网页注册表单，注册要在 XMPP 客户端内完成；网页只用于登录和账号管理。"
             )
             h == "jabber.fr" || h == "jabberfr.org" -> links(
-                login = "https://jabber.fr/",
                 register = "https://jabber.fr/inscription/",
-                manage = "https://jabber.fr/",
-                reset = "https://jabber.fr/",
-                note = "jabber.fr 有网页注册；它没有独立的网页账号管理，改密码要在 XMPP 客户端里做。"
+                note = "jabber.fr 只有网页注册入口；它没有网页登录和网页账号管理，登录和改密码请在 XMPP 客户端里做。"
             )
             h == "xmpp.jp" -> links(
-                login = "https://www.xmpp.jp/",
                 register = "https://www.xmpp.jp/signup?lang=zh-cn",
-                manage = "https://www.xmpp.jp/",
-                reset = "https://www.xmpp.jp/",
-                note = "xmpp.jp 有中文网页注册页；账号管理和改密码以它的网页/客户端说明为准。"
+                note = "xmpp.jp 有中文网页注册页；它没有网页登录和网页账号管理，登录和改密码请在 XMPP 客户端里做。"
             )
             h == "jabber.org" -> links(
-                login = "https://jabber.org/",
                 register = "https://register.jabber.org/",
-                manage = "https://jabber.org/",
-                reset = "https://jabber.org/",
-                note = "jabber.org 已停止公开注册；已有账号请用客户端登录，注册页仅作说明。"
+                note = "jabber.org 已停止公开注册，也没有网页登录和账号管理；已有账号请用 XMPP 客户端登录。"
             )
             else -> null
         }
     }
 
-    /** 未知服务器：只给服务器主页，不硬拼可能 404 的 #/login。 */
+    /** 未知服务器：只给服务器主页一个入口，不把同一个首页重复成“登录/注册/重置”。 */
     @JvmStatic
     fun fallback(host: String): Links = Links().also {
         val h = host.trim().substringBefore(':')
         if (h.isNotEmpty()) {
-            it.login = "https://$h/"
-            it.register = "https://$h/"
             it.manage = "https://$h/"
-            it.reset = "https://$h/"
-            it.note = "没有探测到这台服务器自己的网页入口；先打开服务器主页，找登录 / 注册 / 账号管理。"
+            it.note = "没有探测到这台服务器自己的网页登录、注册或重置页；只能先打开服务器主页，再按它的说明操作。"
         }
     }
 }

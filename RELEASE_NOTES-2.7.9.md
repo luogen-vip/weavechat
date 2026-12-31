@@ -14,6 +14,8 @@
 - 登录页新增“忘记密码 / 重置账户”入口；“我”页新增“账号网页入口”，可以分别打开登录、注册、账号管理、重置四项。
 - `envs.net` 不是独立的 Matrix homeserver，Matrix 会话实际在 `matrix.org`，账号也按 `matrix.org` 管理；代码已按这个事实处理。
 - `conversations.im` 没有网页注册表单，注册要在 XMPP 客户端内完成；因此注册入口留空并在界面说明，不用账号页假装注册页。
+- `jabber.fr`、`xmpp.jp`、`jabber.org` 没有独立的网页登录 / 账号管理页；界面不再放会跳到官网首页的“网页登录”，只保留真实存在的网页注册页或说明。
+- 未知 XMPP 服务器也不再拿服务器主页同时冒充登录、注册、管理、重置四个入口。
 
 ### 2. Matrix 恢复密钥
 
@@ -54,7 +56,7 @@
 - versionCode：42
 - versionName：2.7.9
 - APK 大小：163,649,770 字节
-- APK SHA-256：`19eb9789c3090091e155a6593cd1cad163040ae8cefe5acfdc176bda1aab5a5c`
+- APK SHA-256：`eef78ad098576db0238806491b592deb15ed45507c9e5e1d2f50d796552a2d6d`
 - 签名证书 SHA-256：`eec7728ad8a6ba1277be59013472e1af05a708f5e229a0dbfd1447bfcb781795`
 
 ## 还需要真机确认

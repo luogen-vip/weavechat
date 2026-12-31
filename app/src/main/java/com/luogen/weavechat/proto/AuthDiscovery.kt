@@ -162,9 +162,12 @@ object AuthDiscovery {
             a.webVerified = true
         }
 
-        if (a.registerUrl.isEmpty() && a.registerNeedsWeb && a.baseUrl.isNotEmpty()) {
-            val root = probePage(trimSlash(a.baseUrl) + "/")
-            if (root != null) a.registerUrl = root.url
+        if (a.registerUrl.isEmpty() && a.registerNeedsWeb) {
+            // 服务器要求网页注册，但没探到真正的注册页：宁可留空并说明，
+            // 也不能把服务器营销首页冒充成注册页。
+            if (a.note.isEmpty()) {
+                a.note = "这台服务器要求在网页注册，但没有探测到独立注册页；请打开服务器主页按说明操作。"
+            }
         }
 
         if (a.note.isEmpty()) a.note = describe(a)
@@ -210,21 +213,20 @@ object AuthDiscovery {
             a.resetUrl = known.reset
             a.note = known.note
             a.webVerified = true
+            // 已核对过的服务器以事实表为准：没有的入口就是没有，不再去探测营销页。
+            return a
         }
 
-        // 已核对过的服务器有明确结论：没有网页注册就留空，别再把主页当注册页。
-        val knownXmpp = known != null
-        if (!knownXmpp && a.registerUrl.isEmpty()) {
+        if (a.registerUrl.isEmpty()) {
             val fixed = XMPP_WEB[host.lowercase()]
             val probe = fixed?.let { probeHtml(it) }
             if (probe != null) {
                 a.registerUrl = probe
-                if (a.loginUrl.isEmpty()) a.loginUrl = probe
                 a.webVerified = true
             }
         }
 
-        if (!knownXmpp && a.registerUrl.isEmpty()) {
+        if (a.registerUrl.isEmpty()) {
             val candidates = arrayOf(
                 "https://$host/register",
                 "https://$host/signup",
@@ -234,8 +236,8 @@ object AuthDiscovery {
             for (u in candidates) {
                 val ok = probeHtml(u)
                 if (ok != null) {
+                    // 这是注册页，不是网页登录页；只填注册，不要把同一页伪装成登录。
                     a.registerUrl = ok
-                    if (a.loginUrl.isEmpty()) a.loginUrl = ok
                     a.webVerified = true
                     break
                 }
@@ -258,15 +260,8 @@ object AuthDiscovery {
             ) ?: ""
         }
 
-        if (!knownXmpp && (a.registerUrl.isEmpty() || a.loginUrl.isEmpty())) {
-            val root = probeHtml("https://$host/")
-            if (root != null) {
-                if (a.registerUrl.isEmpty()) a.registerUrl = root
-                if (a.loginUrl.isEmpty()) a.loginUrl = root
-                if (a.accountUrl.isEmpty()) a.accountUrl = root
-                if (a.resetUrl.isEmpty()) a.resetUrl = root
-            }
-        }
+        // 不再把服务器主页同时当成登录、注册、管理、重置四个入口；
+        // 没有独立页面就留空，由界面提示去服务器主页按说明操作。
 
         // XMPP 正常都允许客户端登录，注册要看服务器；具体能不能注册由 XEP-0077 在真正注册时判断
         a.password = true
