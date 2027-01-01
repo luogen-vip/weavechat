@@ -56,6 +56,9 @@ internal class MatrixCrypto private constructor(
     private var lastDecryptError: String = ""
     @Volatile
     private var warnedKeyUpload: Boolean = false
+    /** 服务器一次性密钥已满时，后续上传只补设备/回退密钥，避免每轮 sync 都撞 400。 */
+    @Volatile
+    private var keyUploadLimited: Boolean = false
     private val vreqs = LinkedHashMap<String, VerificationRequest>()
     private val sasMap = LinkedHashMap<String, Sas>()
     private val verifiedNotice = HashSet<String>()
@@ -194,6 +197,7 @@ internal class MatrixCrypto private constructor(
         return try {
             val c = machine.roomKeyCounts()
             "设备 " + acc.deviceId + " · 本机密钥 " + c.total + " 条" +
+                (if (keyUploadLimited) " · 服务器旧一次性密钥已满，已改用回退密钥" else "") +
                 (if (lastError.isEmpty()) "" else " · " + lastError) +
                 (if (lastDecryptError.isEmpty()) "" else " · " + lastDecryptError)
         } catch (_: Exception) {
@@ -352,6 +356,13 @@ internal class MatrixCrypto private constructor(
     }
 
     /** 发送一个加密机请求；成功交给 markRequestAsSent。返回是否处理成功。 */
+    private fun isOneTimeKeyLimit(msg: String): Boolean {
+        val m = msg.lowercase()
+        return (m.contains("one-time key") || m.contains("one_time_key") || m.contains("signed_curve25519")) &&
+            (m.contains("over the limit") || m.contains("would leave the device holding") ||
+                (m.contains("uploading") && m.contains("more ")))
+    }
+
     private fun sendOne(r: Request): Boolean {
         var body: JSONObject? = null
         val method: String
@@ -440,13 +451,41 @@ internal class MatrixCrypto private constructor(
         val resp = try {
             backend.api(method, path, body)
         } catch (e: Exception) {
-            // matrix-rust-sdk 的已知 OTK ID 冲突：旧安装/旧加密库已经在服务器
-            // 留下 signed_curve25519:<id>，重建 store 后又生成了同一个 ID。
-            // 直接重试会永远 400。按上游 workaround：先把 device_keys 单独上传，
-            // 再用空的 one_time_key_counts 告诉 OlmMachine 这批 key 已处理，
-            // 它下一轮会生成新的 OTK ID；不能把整包错误吞掉。
-            if (type == RequestType.KEYS_UPLOAD && body != null &&
-                e.message.orEmpty().contains("already exists", true)) {
+            val msg = e.message.orEmpty()
+            // Synapse 对同一设备的一次性密钥有 500 个上限。旧版本反复上传后，
+            // 服务器已经存满，但本机加密库还认为“只有 0 个”，于是每轮 sync 都拿
+            // 50 个新 OTK 去撞 400，报 “Uploading 50 more signed_curve25519 ... over the limit”。
+            // 这时不能把整包丢掉：device_keys 和 fallback_keys 仍要上传，否则别的客户端
+            // 拿到的是旧设备密钥/旧 OTK，房间密钥永远发不过来，表现就是“已加密但无法解密”。
+            if (type == RequestType.KEYS_UPLOAD && body != null && isOneTimeKeyLimit(msg)) {
+                keyUploadLimited = true
+                val fallbackOnly = JSONObject(body.toString())
+                fallbackOnly.remove("one_time_keys")
+                if (fallbackOnly.has("device_keys") || fallbackOnly.has("fallback_keys")) {
+                    try {
+                        backend.api(method, path, fallbackOnly)
+                    } catch (e2: Exception) {
+                        // 设备密钥本身也冲突时交给后端处理；否则把空计数交回加密库，
+                        // 让它下一轮重新生成 OTK，至少不会一直卡在同一批 ID 上。
+                        if (!e2.message.orEmpty().contains("already exists", true)) throw e2
+                        backend.onDeviceKeyRejected(e2.message.orEmpty())
+                    }
+                }
+                // 拿一次服务器真实计数。markRequestAsSent 会把 500 写回本机，
+                // 下一轮 sync 就不会再生成 50 个 OTK 来撞上限。
+                // 若服务器连空请求也拒绝，至少用空计数让这批 key 结束，不能无限重试。
+                try {
+                    backend.api("POST", path, JSONObject())
+                } catch (_: Exception) {
+                    JSONObject().put("one_time_key_counts", JSONObject())
+                }
+            } else if (type == RequestType.KEYS_UPLOAD && body != null &&
+                msg.contains("already exists", true)) {
+                // matrix-rust-sdk 的已知 OTK ID 冲突：旧安装/旧加密库已经在服务器
+                // 留下 signed_curve25519:<id>，重建 store 后又生成了同一个 ID。
+                // 直接重试会永远 400。按上游 workaround：先把 device_keys 单独上传，
+                // 再用空的 one_time_key_counts 告诉 OlmMachine 这批 key 已处理，
+                // 它下一轮会生成新的 OTK ID；不能把整包错误吞掉。
                 val deviceOnly = JSONObject(body.toString())
                 deviceOnly.remove("one_time_keys")
                 deviceOnly.remove("fallback_keys")
@@ -455,7 +494,6 @@ internal class MatrixCrypto private constructor(
             } else {
                 // 服务器拒绝设备密钥（同一设备 ID 已经有另一套密钥）：本机身份已失效，交给后端记录并提示重新登录。
                 if (type == RequestType.KEYS_UPLOAD && body != null && body.has("device_keys")) {
-                    val msg = e.message.orEmpty()
                     if (Regex("already|exist|duplicate|M_UNKNOWN|device key", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
                         backend.onDeviceKeyRejected(msg)
                     }

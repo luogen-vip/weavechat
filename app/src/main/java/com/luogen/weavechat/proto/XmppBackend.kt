@@ -781,6 +781,73 @@ class XmppBackend(
         }
     }
 
+    /** Conversations 在找不到对方 OMEMO 设备时，会把这段英文当普通正文发出来。 */
+    private fun isOmemoFallbackText(body: String?): Boolean {
+        if (body.isNullOrBlank()) return false
+        val b = body.lowercase(Locale.US)
+        return b.contains("i sent you an omemo encrypted message") &&
+            (b.contains("doesn't seem to support") || b.contains("does not seem to support"))
+    }
+
+    /**
+     * 把 Conversations 的英文“你的客户端不支持 OMEMO”回退正文换成中文系统提示。
+     * 这不是对方真正说的话，不能原样当聊天气泡展示；同时顺手刷新一次本机
+     * PEP 设备列表，避免对方一直用旧的空列表发回退。
+     */
+    private fun handlePlainOmemoFallback(m: Message, fromBare: String, outgoing: Boolean): Boolean {
+        if (outgoing || !isOmemoFallbackText(m.body)) return false
+        val sid = stanzaId(m)
+        val nid = "omemo-fallback:" + sid
+        if (!core.db.exists(acc.id, nid)) {
+            val n = Msg()
+            n.accountId = acc.id
+            n.peerId = fromBare
+            n.msgId = nid
+            n.senderId = fromBare
+            n.senderName = displayFor(fromBare)
+            n.ts = DelayInformation.from(m)?.stamp?.time ?: System.currentTimeMillis()
+            n.outgoing = false
+            n.state = "ok"
+            n.kind = "notice"
+            n.body = "🔒 对方没能加密这条消息：对方的 OMEMO 设备列表里没有找到本机。" +
+                "已在后台刷新本机设备列表，请让对方重新打开会话后再发一次。"
+            n.extra = org.json.JSONObject().put("omemoUnsupported", true).toString()
+            core.onIncoming(acc.id, fromBare, n, n.senderName, "dm", !core.isOpen(acc.id, fromBare))
+        }
+        refreshOwnOmemoList()
+        return true
+    }
+
+    @Volatile
+    private var omemoRefreshing = false
+
+    /** 只在发现本机不在自己的 PEP 设备列表时重发列表；有其它设备时不擅自清空。 */
+    private fun refreshOwnOmemoList() {
+        val mgr = omemo ?: return
+        if (omemoRefreshing) return
+        omemoRefreshing = true
+        Thread {
+            try {
+                val own = JidCreate.entityBareFrom(acc.userId)
+                val listed = try {
+                    mgr.getDevicesOf(own)
+                } catch (_: Exception) {
+                    emptySet<OmemoDevice>()
+                }
+                val ownId = try { mgr.ownDevice.deviceId } catch (_: Exception) { -1 }
+                if (ownId > 0 && listed.none { it.deviceId == ownId }) {
+                    try { mgr.purgeDeviceList() } catch (_: Exception) {}
+                }
+                try { mgr.requestDeviceListUpdateFor(own) } catch (_: Exception) {}
+            } finally {
+                omemoRefreshing = false
+            }
+        }.apply {
+            name = "omemo-refresh"
+            isDaemon = true
+        }.start()
+    }
+
     private fun handleAnyMessage(m: Message?, fromBare: String?, outgoing: Boolean = false) {
         if (m == null || fromBare == null) return
         // OMEMO 的密文 stanza 往往还带一段 fallback 正文
@@ -788,6 +855,7 @@ class XmppBackend(
         // 这段正文不是对方真正发的内容，绝不能再当普通文字入库；解密交给 OMEMO 监听器，
         // 解不开由下面的 6 秒兜底写“无法解密”，不能把“您的客户端不支持”冒充成对方的话。
         if (hasOmemoEncrypted(m)) return
+        if (handlePlainOmemoFallback(m, fromBare, outgoing)) return
         if (takeCallEvent(m, fromBare, outgoing)) return
         if (takeWeaveEvent(m, fromBare, outgoing, if (outgoing) acc.userId else fromBare)) return
         if (takeRetraction(m, fromBare)) return

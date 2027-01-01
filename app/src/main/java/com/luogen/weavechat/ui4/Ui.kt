@@ -606,6 +606,10 @@ object Ui {
             tx.textAlign = Paint.Align.CENTER
             edge.style = Paint.Style.STROKE
             edge.strokeWidth = Theme.dp(c, 1.5f).toFloat()
+            // 这是纯 Canvas 控件，没有 background，默认 onMeasure 会按 0 高处理。
+            // 放进 Sheet.custom 的 WRAP_CONTENT 后整条分段开关会直接消失，
+            // “加密设置”里就只剩一句说明，看起来像没有开关。
+            minimumHeight = Theme.dp(c, 44f)
         }
 
         fun select(i: Int) {
