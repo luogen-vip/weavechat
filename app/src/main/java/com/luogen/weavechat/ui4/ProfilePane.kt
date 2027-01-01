@@ -159,6 +159,33 @@ class ProfilePane(
             core.accounts.setNotifyEnabled(v)
             if (v) ensureNotificationPermission()
         })
+        addSwitch(prefs, "私聊消息通知", "一对一聊天是否弹通知", core.notifyCategory("dm"), Bool { v ->
+            core.setNotifyCategory("dm", v)
+        })
+        addSwitch(prefs, "群聊消息通知", "群/房间的普通消息是否弹通知", core.notifyCategory("group"), Bool { v ->
+            core.setNotifyCategory("group", v)
+        })
+        addSwitch(prefs, "提及通知", "群里的 @我 / @所有人 是否弹通知", core.notifyCategory("mention"), Bool { v ->
+            core.setNotifyCategory("mention", v)
+        })
+        addSwitch(prefs, "媒体消息通知", "图片、视频、语音、文件、贴纸是否弹通知", core.notifyCategory("media"), Bool { v ->
+            core.setNotifyCategory("media", v)
+        })
+        addSwitch(prefs, "位置消息通知", "位置和实时位置是否弹通知", core.notifyCategory("location"), Bool { v ->
+            core.setNotifyCategory("location", v)
+        })
+        addSwitch(prefs, "锁屏显示消息内容", "关闭后锁屏只显示有通知，不显示具体内容", core.lockScreenContentEnabled(), Bool { v ->
+            core.setLockScreenContentEnabled(v)
+        })
+        addSwitch(prefs, "通知显示群名称", "关闭后群通知只写「群聊」，不暴露群名", core.notifyShow("group"), Bool { v ->
+            core.setNotifyShow("group", v)
+        })
+        addSwitch(prefs, "通知显示发送者", "关闭后不显示是谁发的", core.notifyShow("sender"), Bool { v ->
+            core.setNotifyShow("sender", v)
+        })
+        addSwitch(prefs, "通知显示消息内容", "关闭后只提示有新消息，不显示正文", core.notifyShow("content"), Bool { v ->
+            core.setNotifyShow("content", v)
+        })
         addSwitch(prefs, "桌面图标角标", "未读数字显示在桌面图标上", core.accounts.badgeEnabled(), Bool { v ->
             core.accounts.setBadgeEnabled(v)
             core.updateBadge()

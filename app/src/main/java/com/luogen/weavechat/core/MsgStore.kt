@@ -34,7 +34,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
             "CREATE TABLE messages(" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT, peer_id TEXT, msg_id TEXT," +
                 " local_id TEXT, sender_id TEXT, sender_name TEXT, body TEXT, ts INTEGER, outgoing INTEGER," +
-                " kind TEXT, media_url TEXT, local_path TEXT, media_size INTEGER, state TEXT, read_by_peer INTEGER," +
+                " kind TEXT, media_url TEXT, local_path TEXT, media_size INTEGER, state TEXT, read_by_peer INTEGER, delivered INTEGER," +
                 " reply_to TEXT, reply_sender TEXT, reply_body TEXT, reply_kind TEXT, reply_media TEXT, extra TEXT)"
         )
         createLive(db)
@@ -58,6 +58,9 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         if (oldVersion < 4) {
             try { db.execSQL("ALTER TABLE sessions ADD COLUMN status TEXT") } catch (_: Exception) {}
             createLive(db)
+        }
+        if (oldVersion < 5) {
+            try { db.execSQL("ALTER TABLE messages ADD COLUMN delivered INTEGER DEFAULT 0") } catch (_: Exception) {}
         }
     }
 
@@ -241,7 +244,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
             arrayOf<Any>(ts, accountId, peerId)
         )
         writableDatabase.execSQL(
-            "UPDATE messages SET read_by_peer=1 WHERE account_id=? AND peer_id=? AND outgoing=1 AND ts<=?",
+            "UPDATE messages SET read_by_peer=1, delivered=1 WHERE account_id=? AND peer_id=? AND outgoing=1 AND ts<=?",
             arrayOf<Any>(accountId, peerId, ts)
         )
     }
@@ -372,6 +375,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         v.put("media_size", m.mediaSize)
         v.put("state", m.state)
         v.put("read_by_peer", if (m.readByPeer) 1 else 0)
+        v.put("delivered", if (m.delivered || m.readByPeer) 1 else 0)
         v.put("reply_to", m.replyTo)
         v.put("reply_sender", m.replySender)
         v.put("reply_body", m.replyBody)
@@ -440,7 +444,15 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
 
     fun markReadByMsgId(accountId: String, msgId: String) {
         writableDatabase.execSQL(
-            "UPDATE messages SET read_by_peer=1 WHERE account_id=? AND msg_id=?",
+            "UPDATE messages SET read_by_peer=1, delivered=1 WHERE account_id=? AND msg_id=?",
+            arrayOf<Any>(accountId, msgId)
+        )
+    }
+
+    /** XEP-0184 回执：只代表送达，不能当成已读。 */
+    fun markDeliveredByMsgId(accountId: String, msgId: String) {
+        writableDatabase.execSQL(
+            "UPDATE messages SET delivered=1 WHERE account_id=? AND msg_id=?",
             arrayOf<Any>(accountId, msgId)
         )
     }
@@ -479,6 +491,15 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
             "UPDATE messages SET kind='notice', body='', state='redacted', extra=? WHERE account_id=? AND msg_id=?",
             arrayOf<Any>(ex.toString(), accountId, msgId)
         )
+    }
+
+    /** 按服务器消息 ID 查一条；解密占位替换时用。 */
+    fun msgByMsgIdOrNull(accountId: String, msgId: String): Msg? = byMsgId(accountId, msgId)
+
+    /** 按服务器消息 ID 删除一条（只用于替换解密占位，不删正常历史）。 */
+    fun deleteByMsgId(accountId: String, msgId: String) {
+        if (msgId.isEmpty()) return
+        writableDatabase.delete("messages", "account_id=? AND msg_id=?", arrayOf(accountId, msgId))
     }
 
     fun deleteMessage(accountId: String, id: Long) {
@@ -715,6 +736,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         m.mediaSize = c.getLong(c.getColumnIndexOrThrow("media_size"))
         m.state = str(c, "state")
         m.readByPeer = c.getInt(c.getColumnIndexOrThrow("read_by_peer")) == 1
+        m.delivered = c.getInt(c.getColumnIndexOrThrow("delivered")) == 1 || m.readByPeer
         m.replyTo = str(c, "reply_to")
         m.replySender = str(c, "reply_sender")
         m.replyBody = str(c, "reply_body")
@@ -774,7 +796,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
 
     companion object {
         private const val NAME = "weavechat.db"
-        private const val VERSION = 4
+        private const val VERSION = 5
 
         @Volatile
         private var instance: MsgStore? = null

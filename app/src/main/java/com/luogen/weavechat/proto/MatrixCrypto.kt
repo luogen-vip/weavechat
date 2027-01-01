@@ -96,6 +96,15 @@ internal class MatrixCrypto private constructor(
             if (e.optString("type").isEmpty()) continue
             cleanEvents.put(e)
         }
+        // 先把 to_device 的发送者登记为跟踪用户。验证请求/房间密钥都从这些
+        // 设备来；不登记的话，加密库不会主动查询它们的设备，回执/验证会一直排队。
+        val tdSenders = ArrayList<String>()
+        for (i in 0 until cleanEvents.length()) {
+            val e = cleanEvents.optJSONObject(i) ?: continue
+            val s = e.optString("sender")
+            if (s.isNotEmpty() && s != acc.userId) tdSenders.add(s)
+        }
+        if (tdSenders.isNotEmpty()) trackUsers(tdSenders)
         val toDevice = cleanEvents.toString()
 
         val dl = sync.optJSONObject("device_lists")
@@ -161,15 +170,37 @@ internal class MatrixCrypto private constructor(
     fun encryptForRoom(roomId: String, clear: JSONObject, eventType: String = "m.room.message"): JSONObject {
         val users = backend.memberIds(roomId)
         if (users.isEmpty()) users.add(acc.userId)
-        // 设备密钥查询/一次性密钥认领可能要来回几轮，别只发一次就急着加密
+        // 关键：先把房间成员登记为“需要跟踪的用户”。加密库不会自动从 /sync
+        // 的成员事件里知道该给谁查询设备；不调用它，getMissingSessions 永远返回空，
+        // shareRoomKey 也不会给成员发房间密钥，对方只能看到“无法解密”。
+        trackUsers(users)
+        // 设备密钥查询/一次性密钥认领可能要来回几轮，别只发一次就急着加密。
+        // 每一轮都重新登记，成员刚加入/刚换设备时也能被覆盖。
         for (i in 0 until 4) {
+            trackUsers(users)
             val missing = machine.getMissingSessions(users) ?: break
+            if (missing == null) break
             sendOne(missing)
+            // 让本轮 to-device 回执有机会推进；下一轮 getMissingSessions 才会反映新设备。
+            try { Thread.sleep(120L) } catch (_: InterruptedException) { }
         }
         val share = machine.shareRoomKey(roomId, users, settings())
         if (share != null) for (r in share) sendOne(r)
         val enc = machine.encrypt(roomId, eventType, clear.toString())
         return JSONObject(enc)
+    }
+
+    /** 把用户登记进加密库的设备跟踪列表；失败不能让整条发送链路直接崩。 */
+    @Synchronized
+    fun trackUsers(ids: Collection<String>) {
+        val clean = ids.mapNotNull { it.trim().takeIf { v -> v.isNotEmpty() } }.distinct()
+        if (clean.isEmpty()) return
+        try {
+            machine.updateTrackedUsers(clean)
+        } catch (e: Exception) {
+            // 记录但不抛出：网络稍好后下一轮还会再登记，不能让一次失败把消息卡死。
+            lastError = "登记加密设备失败：" + (e.message ?: e.toString())
+        }
     }
 
     /**
@@ -179,6 +210,11 @@ internal class MatrixCrypto private constructor(
     @Synchronized
     fun decrypt(event: JSONObject, roomId: String): JSONObject? {
         return try {
+            // 收到谁的消息，就把谁登记为被跟踪用户：对方发来消息说明双方已经有
+            // 加密会话，后续房间密钥轮换/设备变更必须继续包含对方。
+            event.optString("sender").takeIf { it.isNotEmpty() }?.let {
+                if (it != acc.userId) trackUsers(listOf(it))
+            }
             val clear = machine.decryptRoomEvent(event.toString(), roomId, false, false, decryptSettings)
                 .clearEvent
             JSONObject(clear)
@@ -612,7 +648,9 @@ internal class MatrixCrypto private constructor(
         val out = ArrayList<Int>()
         try {
             val r = findRequest(flowId) ?: throw IllegalStateException("这个验证请求已经失效")
-            if (!r.isReady()) throw IllegalStateException("对方还没准备好，过几秒再试")
+            // 不要在“接受”前检查 isReady：isReady 表示对方已经进入 SAS，
+            // 而对方只有收到我们的 accept 后才会进入 SAS。先检查会把所有验证
+            // 永久卡在“对方还没准备好”，双方互相等待。
             // Matrix SAS 规范：接收方只发 accept；m.key.verification.start 必须由
             // 发起方发送。以前接收方 accept 后也 start，双方各自开一套 SAS，
             // 结果就是界面一直停在“等待对方”，永远对不上数字。

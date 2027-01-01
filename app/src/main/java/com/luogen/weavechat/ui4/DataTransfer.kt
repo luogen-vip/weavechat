@@ -61,6 +61,7 @@ object DataTransfer {
                     put("extra", m.extra)
                     put("state", m.state)
                     put("readByPeer", m.readByPeer)
+                    put("delivered", m.delivered)
                     put("replyTo", m.replyTo)
                     put("replySender", m.replySender)
                     put("replyBody", m.replyBody)
@@ -135,6 +136,7 @@ object DataTransfer {
                     m.extra = o.optString("extra")
                     m.state = o.optString("state", "ok")
                     m.readByPeer = o.optBoolean("readByPeer")
+                    m.delivered = o.optBoolean("delivered") || m.readByPeer
                     m.replyTo = o.optString("replyTo")
                     m.replySender = o.optString("replySender")
                     m.replyBody = o.optString("replyBody")

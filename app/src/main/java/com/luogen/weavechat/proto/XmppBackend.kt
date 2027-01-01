@@ -53,6 +53,7 @@ import org.jivesoftware.smackx.omemo.OmemoService
 import org.jivesoftware.smackx.omemo.internal.OmemoDevice
 import org.jivesoftware.smackx.omemo.listener.OmemoMessageListener
 import org.jivesoftware.smackx.omemo.signal.SignalOmemoService
+import org.jivesoftware.smackx.omemo.signal.SignalFileBasedOmemoStore
 import org.jivesoftware.smackx.omemo.trust.OmemoFingerprint
 import org.jivesoftware.smackx.omemo.trust.OmemoTrustCallback
 import org.jivesoftware.smackx.omemo.trust.TrustState
@@ -117,6 +118,7 @@ class XmppBackend(
     /** 已经给哪个 MultiUserChat 对象挂过监听，防止重复加入时同一条群消息被处理多次。 */
     private val mucBound = Collections.synchronizedMap(WeakHashMap<MultiUserChat, Boolean>())
     @Volatile private var omemo: OmemoManager? = null
+    @Volatile private var omemoListener: OmemoMessageListener? = null
     @Volatile private var omemoReady = false
     @Volatile private var omemoInfo = "尚未初始化"
     @Volatile private var omemoLastError = ""
@@ -299,6 +301,13 @@ class XmppBackend(
                     SignalOmemoService.acknowledgeLicense()
                     SignalOmemoService.setup()
                 }
+                // Smack 默认 OMEMO 存储只在内存里：进程一被杀，身份密钥、预密钥
+                // 和会话全部丢失，对方就会看到“设备变了/无法解密”。这里改成真正的
+                // 文件存储（按账号 JID + 设备 ID 分子目录，多账号也不会互相覆盖）。
+                val svc = OmemoService.getInstance()
+                if (svc.getOmemoStoreBackend() !is SignalFileBasedOmemoStore) {
+                    OmemoStoreInstaller.install(java.io.File(app.filesDir, "omemo"))
+                }
                 startOmemoManager(c, omemoDeviceId(), 0)
             } catch (e: Exception) {
                 omemoReady = false
@@ -339,14 +348,16 @@ class XmppBackend(
 
     private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int, attempt: Int) {
         omemoReady = false
-        omemo = null
         val om = OmemoManager.getInstanceFor(c, deviceId)
+        // 同一个 manager 反复初始化时，旧监听器必须摘掉，否则一条消息会被
+        // 回调多次、入库多次，通知也会重复。
+        omemoListener?.let { old -> try { om.removeOmemoMessageListener(old) } catch (_: Exception) {} }
         om.setTrustCallback(object : OmemoTrustCallback {
             override fun getTrust(device: OmemoDevice, fingerprint: OmemoFingerprint): TrustState =
                 TrustState.trusted
             override fun setTrust(device: OmemoDevice, fingerprint: OmemoFingerprint, state: TrustState) {}
         })
-        om.addOmemoMessageListener(object : OmemoMessageListener {
+        val listener = object : OmemoMessageListener {
             override fun onOmemoMessageReceived(stanza: org.jivesoftware.smack.packet.Stanza, msg: OmemoMessage.Received) {
                 val raw = stanza as? Message ?: return
                 val body = msg.body ?: return
@@ -378,7 +389,9 @@ class XmppBackend(
                 copyPlainExtensions(wrapped, m)
                 handleAnyMessage(m, peer, outgoing)
             }
-        })
+        }
+        om.addOmemoMessageListener(listener)
+        omemoListener = listener
         // OMEMO 解密失败时 Smack 不会回调 onOmemoMessageReceived，界面上会“什么都没有”。
         // 这里兜底：看到加密消息但几秒后还没有入库，就写一条明确的“暂时无法解密”，
         // 不让对方的消息像丢失一样静默消失。
@@ -553,7 +566,9 @@ class XmppBackend(
             val jid = JidCreate.entityBareFrom(peer)
             val now = System.currentTimeMillis()
             val cached = omemoSupport[peer]
-            val supports = if (cached != null && now - cached.second < 10 * 60_000L) cached.first
+            // 对方刚换设备/刚启用 OMEMO 时，10 分钟缓存会让第一条消息仍走旧结论；
+            // 缩短到 1 分钟，失败时再直接清缓存。
+            val supports = if (cached != null && now - cached.second < 60_000L) cached.first
             else om.contactSupportsOmemo(jid).also { omemoSupport[peer] = it to now }
             if (!supports) return 0
             val sent = om.encrypt(jid, text)
@@ -561,6 +576,12 @@ class XmppBackend(
                 MessageBuilder.buildMessage().ofType(Message.Type.chat).to(jid),
                 jid
             )
+            // Smack 默认把 "I sent you an OMEMO encrypted message..." 塞进
+            // 明文 body 作为不支持客户端的提示。它会被 Conversations 等客户端
+            // 当成对方说的话显示，也会让我们的“加密消息”看起来带一段英文。
+            // 删除这段 fallback 正文；真正不支持 OMEMO 的客户端应显示自己的提示，
+            // 而不是把英文误当成聊天内容。
+            msg.body = null
             chat.sendMessage(msg)
             core.db.updateState(acc.id, local.localId, local.localId, "ok")
             core.dispatchMessages(acc.id, peer)
@@ -694,7 +715,7 @@ class XmppBackend(
         rm.autoReceiptMode = if (core.accounts.sendReadReceipts()) AutoReceiptMode.always else AutoReceiptMode.disabled
         rm.addReceiptReceivedListener { fromJid, _, receiptId, _ ->
             if (receiptId == null) return@addReceiptReceivedListener
-            core.db.markReadByMsgId(acc.id, receiptId)
+            core.db.markDeliveredByMsgId(acc.id, receiptId)
             core.refreshSessions()
             core.dispatchMessages(acc.id, fromJid.asEntityBareJidIfPossible().toString())
         }
@@ -930,7 +951,15 @@ class XmppBackend(
         // 永远不可能成立，等于没有过滤。
         if (body.isEmpty() && m.getExtension(DeliveryReceipt.NAMESPACE) != null) return
         val id = stanzaId(m)
-        if (core.db.exists(acc.id, id)) return
+        val old = core.db.msgByMsgIdOrNull(acc.id, id)
+        if (old != null) {
+            // 之前 OMEMO 解密失败写下的“暂时无法解密”占位，不能被当成
+            // 真正的历史消息永久占位；真实明文到达时必须替换掉它。
+            val isPlaceholder = old.kind == "notice" &&
+                (old.extra.contains("decryptFailed") || old.body.contains("暂时无法解密"))
+            if (!isPlaceholder) return
+            core.db.deleteByMsgId(acc.id, id)
+        }
 
         if (!outgoing && peer.equals(acc.userId, ignoreCase = true)) return
 

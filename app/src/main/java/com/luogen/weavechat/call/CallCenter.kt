@@ -129,8 +129,15 @@ object CallCenter {
         ctx.startActivity(i)
     }
 
-    /** 后端从 timeline / XMPP 扩展里解出通话事件后统一送到这里。 */
+    /** 后端从 timeline / XMPP 扩展里解出通话事件后统一送到这里。
+     *  同步线程只负责解析，真正的通知/WebRTC 操作必须切回主线程，
+     *  否则通话信令会卡住整个账号的消息同步。 */
     fun onCallEvent(accountId: String, roomId: String, type: String, content: JSONObject, sender: String) {
+        val copy = try { JSONObject(content.toString()) } catch (_: Exception) { content }
+        main.post { handleCallEvent(accountId, roomId, type, copy, sender) }
+    }
+
+    private fun handleCallEvent(accountId: String, roomId: String, type: String, content: JSONObject, sender: String) {
         val c = core() ?: return
         val acc = c.accounts.get(accountId) ?: return
         if (sender == acc.userId) return
@@ -257,6 +264,12 @@ object CallCenter {
             payload.put("call_id", call.callId)
             payload.put("ts", System.currentTimeMillis())
             payload.put("party_id", (c.accounts.get(call.accountId)?.userId ?: "") + ":" + call.callId)
+            // 标准 Matrix 1:1 通话邀请需要 version/lifetime；Element 等客户端
+            // 缺少这两个字段时会直接丢弃邀请，表现就是“打过去完全没反应”。
+            if (type == INVITE) {
+                payload.put("version", "1")
+                payload.put("lifetime", 60_000L)
+            }
             rawSend(c, call.accountId, call.roomId, type, payload, cb)
         }
     }
@@ -392,11 +405,21 @@ object CallCenter {
             val last = c.db.lastMessage(call.accountId, call.roomId)
             if (last != null) {
                 sess.lastTs = last.ts
-                sess.lastText = if (!call.incoming) "你发起了" + type else "收到" + type
+                val missed = call.incoming && !call.answered
+                sess.lastText = when {
+                    missed -> "未接" + type
+                    !call.incoming -> "你发起了" + type
+                    else -> "收到" + type
+                }
                 c.db.upsertSession(sess)
             }
             c.refreshSessions()
             c.refreshMessages(call.accountId, call.roomId)
+            // 未接来电不能只在聊天里留一条灰记录：通知栏也要提示，
+            // 否则用户锁屏没看到响铃就完全不知道错过了什么。
+            val missed = call.incoming && !call.answered &&
+                (reason.contains("未接") || reason.contains("无应答"))
+            if (missed) c.notifyMissedCall(call.accountId, sess, call.video, true)
         } catch (_: Exception) {
         }
     }

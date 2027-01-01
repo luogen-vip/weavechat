@@ -70,6 +70,16 @@ class ChatPrefs(ctx: Context) {
         sp.edit().remove("deleted:" + key(accountId, peerId)).apply()
     }
 
+    /** 上次读到哪条消息（服务器 ID 或本地 ID），用于“一键定位未读”。 */
+    fun readAnchor(accountId: String, peerId: String): String =
+        sp.getString("readAnchor:" + key(accountId, peerId), "").orEmpty()
+
+    fun setReadAnchor(accountId: String, peerId: String, msgKey: String) {
+        val k = "readAnchor:" + key(accountId, peerId)
+        if (msgKey.isEmpty()) sp.edit().remove(k).apply()
+        else sp.edit().putString(k, msgKey).apply()
+    }
+
     /** XMPP 会话加密偏好：auto（对方支持就加密）/ on（必须加密）/ off（明文）。 */
     fun encryptMode(accountId: String, peerId: String): String =
         sp.getString("enc:" + key(accountId, peerId), "auto") ?: "auto"

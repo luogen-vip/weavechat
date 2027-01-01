@@ -20,6 +20,8 @@ class Msg {
     @JvmField var extra: String = ""
     @JvmField var state: String = "ok"     // ok | sending | failed | redacted
     @JvmField var readByPeer: Boolean = false
+    /** XEP-0184 只证明“对方设备收到了”，不等于“对方看了”。 */
+    @JvmField var delivered: Boolean = false
 
     /** 回复：目标消息的事件 id / 本地 id，以及引用摘要 */
     @JvmField var replyTo: String = ""

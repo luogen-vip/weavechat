@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -18,6 +19,7 @@ import android.text.TextUtils
 import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.proto.XmppBackend
+import com.luogen.weavechat.service.NotifyActionReceiver
 import com.luogen.weavechat.ui4.InboxActivity
 import com.luogen.weavechat.ui4.MapActivity
 import com.luogen.weavechat.ui4.ThreadActivity
@@ -67,6 +69,12 @@ class Core private constructor(private val app: Context) {
 
     private fun messageNid(accountId: String, peerId: String): Int =
         (accountId + "|" + peerId).hashCode()
+
+    /** 快捷回复/标记已读后，把对应会话的通知撤掉。 */
+    fun cancelMessageNotification(accountId: String, peerId: String) {
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        try { nm.cancel(messageNid(accountId, peerId)) } catch (_: Exception) {}
+    }
 
     init {
         ensureNotificationChannels()
@@ -738,7 +746,44 @@ class Core private constructor(private val app: Context) {
         for (l in listeners) l.onMessagesChanged(accountId, peerId)
         for (l in listeners) l.onSessionsChanged()
         if (unread && !isOpen(accountId, peerId)) notifyMessage(accountId, s, m, preview)
+        if (!m.outgoing) relayBridge(accountId, peerId, s, m)
         return m
+    }
+
+    /**
+     * 客户端侧桥接：把本机收到的消息转发到用户指定的另一个会话/账号。
+     * 不是服务端 bridge，织语离线时不会转发；界面会明确提示这一点。
+     */
+    private fun relayBridge(accountId: String, peerId: String, source: Session, m: Msg) {
+        val target = BridgeStore.target(app, accountId, peerId) ?: return
+        val cut = target.indexOf('|')
+        if (cut <= 0) return
+        val targetAccount = target.substring(0, cut)
+        val targetPeer = target.substring(cut + 1)
+        if (targetAccount == accountId && targetPeer == peerId) return
+        val ta = accounts.get(targetAccount) ?: return
+        val ts = db.session(targetAccount, targetPeer) ?: return
+        val from = if (source.name.isNotEmpty()) source.name else peerId
+        val proto = if (accounts.get(accountId)?.isMatrix() == true) "Matrix" else "XMPP"
+        val body = when (m.kind) {
+            "text", "notice" -> m.body
+            "image" -> "[图片] " + m.body
+            "sticker" -> "[贴纸] " + m.body
+            "video" -> "[视频] " + m.body
+            "audio" -> "[语音] " + m.body
+            "file" -> "[文件] " + m.body
+            "location" -> "[位置] " + m.body
+            "poll" -> "[投票] " + m.body
+            "card" -> "[名片] " + m.body
+            else -> m.body
+        }
+        if (body.isBlank()) return
+        // 明确标识来源，接收方一眼知道这是桥接消息，不会误以为是对方本人打的字。
+        val text = "🌉 桥接 · " + from + "（" + proto + "）：" + body
+        try {
+            sendText(ta, ts, text)
+        } catch (_: Exception) {
+        }
     }
 
     fun isOpen(accountId: String, peerId: String): Boolean =
@@ -829,13 +874,52 @@ class Core private constructor(private val app: Context) {
     // ---------------- 通知 ----------------
 
     /** 会话级静音只影响这台手机的通知，不改服务器状态，也不影响对方发消息。 */
-    fun isSessionMuted(accountId: String, peerId: String): Boolean =
-        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
-            .getBoolean("mute:$accountId|$peerId", false)
+    fun isSessionMuted(accountId: String, peerId: String): Boolean {
+        val sp = app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+        if (sp.getBoolean("mute:$accountId|$peerId", false)) return true
+        val until = sp.getLong("muteUntil:$accountId|$peerId", 0L)
+        if (until > 0L && System.currentTimeMillis() < until) return true
+        if (until > 0L && System.currentTimeMillis() >= until) {
+            // 到点自动恢复，不需要用户再进设置里关一次。
+            sp.edit().remove("muteUntil:$accountId|$peerId").apply()
+        }
+        return false
+    }
 
     fun setSessionMuted(accountId: String, peerId: String, muted: Boolean) {
+        val ed = app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE).edit()
+        if (muted) ed.putBoolean("mute:$accountId|$peerId", true)
+        else ed.remove("mute:$accountId|$peerId").remove("muteUntil:$accountId|$peerId")
+        ed.apply()
+    }
+
+    /** 指定时间静音；0 或负数表示取消。 */
+    fun setSessionMutedUntil(accountId: String, peerId: String, until: Long) {
+        val ed = app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE).edit()
+        ed.remove("mute:$accountId|$peerId")
+        if (until > System.currentTimeMillis()) ed.putLong("muteUntil:$accountId|$peerId", until)
+        else ed.remove("muteUntil:$accountId|$peerId")
+        ed.apply()
+    }
+
+    /** 会话级通知规则：all / mentions / none。默认 all。 */
+    fun sessionRule(accountId: String, peerId: String): String =
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .getString("rule:$accountId|$peerId", "all") ?: "all"
+
+    fun setSessionRule(accountId: String, peerId: String, rule: String) {
         app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE).edit()
-            .putBoolean("mute:$accountId|$peerId", muted).apply()
+            .putString("rule:$accountId|$peerId", rule).apply()
+    }
+
+    /** 全局通知分类开关；默认全部开启。key: dm/group/mention/media/location/call */
+    fun notifyCategory(key: String): Boolean =
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .getBoolean("cat:$key", true)
+
+    fun setNotifyCategory(key: String, on: Boolean) {
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE).edit()
+            .putBoolean("cat:$key", on).apply()
     }
 
     /** 别的客户端发来设备验证时，不能只躺在「设备验证」页里；要像消息一样弹通知。 */
@@ -909,8 +993,88 @@ class Core private constructor(private val app: Context) {
         try { nm.notify(("verify-ready:" + flowId).hashCode(), b.build()) } catch (_: SecurityException) {}
     }
 
-    private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {        if (isSessionMuted(accountId, s.peerId)) return
+    /** 通知里是否显示群名/发送者/正文；默认都显示。 */
+    fun notifyShow(key: String): Boolean =
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .getBoolean("show:$key", true)
+
+    fun setNotifyShow(key: String, on: Boolean) {
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .edit().putBoolean("show:$key", on).apply()
+    }
+
+    /** 锁屏是否显示具体消息内容；默认显示，用户可在通知设置里关闭。 */
+    fun lockScreenContentEnabled(): Boolean =
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .getBoolean("lockscreen_content", true)
+
+    fun setLockScreenContentEnabled(on: Boolean) {
+        app.getSharedPreferences("weavechat-notify", Context.MODE_PRIVATE)
+            .edit().putBoolean("lockscreen_content", on).apply()
+    }
+
+    /** 锁屏显示通知本身；关闭时只隐藏内容，不取消通知。 */
+    fun lockScreenVisibility(): Int = Notification.VISIBILITY_PRIVATE
+
+    private fun isMentionForMe(s: Session, m: Msg, accountId: String): Boolean {
+        val acc = accounts.get(accountId) ?: return false
+        val body = m.body
+        val replied = m.replySender.equals(acc.shortName(), true) ||
+            m.replySender.equals(acc.displayName, true) ||
+            m.replySender.equals(acc.userId, true)
+        return replied || body.contains("@" + acc.shortName()) || body.contains("@" + acc.userId) ||
+            body.contains("@所有人") || body.contains("@all") || body.contains("@here")
+    }
+
+    /** 未接语音/视频通话：聊天列表留记录、通知栏也要明确告诉用户错过了什么。 */
+    fun notifyMissedCall(accountId: String, s: Session, video: Boolean, incoming: Boolean) {
+        if (!incoming || isSessionMuted(accountId, s.peerId)) return
         if (!accounts.notifyEnabled()) return
+        if (!accounts.notifyOtherAccounts() && accountId != accounts.currentId()) return
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ensureNotificationChannels()
+        val i = Intent(app, ThreadActivity::class.java)
+        i.putExtra("account", accountId)
+        i.putExtra("peer", s.peerId)
+        i.putExtra("name", s.name)
+        i.putExtra("kind", s.kind)
+        i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val pi = PendingIntent.getActivity(
+            app, ("missed:" + accountId + s.peerId).hashCode(), i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val who = if (s.name.isNotEmpty()) s.name else s.peerId
+        val title = if (video) "未接视频通话" else "未接语音通话"
+        val b = Notification.Builder(app, "msg")
+            .setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(who)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setCategory(Notification.CATEGORY_MISSED_CALL)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setVisibility(lockScreenVisibility())
+            .setWhen(System.currentTimeMillis())
+        try { nm.notify(("missed:" + accountId + s.peerId).hashCode(), b.build()) } catch (_: SecurityException) {}
+    }
+
+    private fun notifyMessage(accountId: String, s: Session, m: Msg, preview: String) {
+        if (isSessionMuted(accountId, s.peerId)) return
+        if (sessionRule(accountId, s.peerId) == "none") return
+        if (!accounts.notifyEnabled()) return
+        // 全局分类：私聊/群聊/提及/媒体/位置。默认全开，关掉哪类就真的不再弹哪类。
+        if (s.isGroup() && !notifyCategory("group")) return
+        if (!s.isGroup() && !notifyCategory("dm")) return
+        val mention = isMentionForMe(s, m, accountId)
+        val groupEvent = m.kind == "notice" && m.extra.contains("groupEvent")
+        // “仅 @我”不应该吞掉群名/成员/权限变更这类系统事件；它们不是聊天噪音。
+        if (sessionRule(accountId, s.peerId) == "mentions" && !mention && !groupEvent) return
+        if (s.isGroup() && !notifyCategory("mention") && mention) return
+        when (m.kind) {
+            "image", "video", "audio", "file", "sticker" -> if (!notifyCategory("media")) return
+            "location" -> if (!notifyCategory("location")) return
+        }
         // 多账号时，用户可能只想让“当前正在用的账号”弹通知。
         // 关掉关联后，其他账号的消息照常同步入库，只是不弹通知，避免混淆。
         if (!accounts.notifyOtherAccounts() && accountId != accounts.currentId()) return
@@ -971,7 +1135,7 @@ class Core private constructor(private val app: Context) {
             } else {
                 Notification.Builder(app)
             }
-            val who = if (!TextUtils.isEmpty(m.senderName)) m.senderName + " " else ""
+            val who = if (!TextUtils.isEmpty(m.senderName) && notifyShow("sender")) m.senderName + " " else ""
             val acc = accounts.get(accountId)
             val mention = acc != null && s.isGroup() &&
                 (m.body.contains("@" + acc.shortName()) || m.body.contains("@所有人") ||
@@ -993,8 +1157,9 @@ class Core private constructor(private val app: Context) {
                 "location" -> if (isLiveMessage(m)) "开始共享实时位置" else "发来一个位置"
                 else -> preview
             }
-            val text = whoMention + who + action
-            val sessionTitle = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val text = if (!notifyShow("content")) "有新消息" else whoMention + who + action
+            val sessionTitle = if (!notifyShow("group") && s.isGroup()) "群聊"
+                else if (TextUtils.isEmpty(s.name)) s.peerId else s.name
             val kindTitle = when (m.kind) {
                 "poll" -> "投票"
                 "card" -> "名片"
@@ -1018,6 +1183,7 @@ class Core private constructor(private val app: Context) {
                 .setContentIntent(pi)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setPriority(Notification.PRIORITY_HIGH)
+                .setVisibility(lockScreenVisibility())
             com.luogen.weavechat.util.Badge.number(b, if (accounts.badgeEnabled()) unreadTotal else 0)
             if (icon != null) b.setLargeIcon(icon)
             if (big != null) {
@@ -1026,6 +1192,47 @@ class Core private constructor(private val app: Context) {
                         .bigPicture(big)
                         .setSummaryText(if (TextUtils.isEmpty(s.name)) s.peerId else s.name)
                 )
+            }
+            // 通知栏直接回复：回复走同一个后端，发到当前这个会话。
+            val replyKey = "reply_text"
+            val replyIntent = Intent(app, NotifyActionReceiver::class.java)
+                .setAction(NotifyActionReceiver.ACTION_REPLY)
+                .putExtra("account", accountId)
+                .putExtra("peer", s.peerId)
+            val replyPi = PendingIntent.getBroadcast(
+                app, ("reply:" + accountId + s.peerId).hashCode(), replyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            val remote = RemoteInput.Builder(replyKey).setLabel("回复").build()
+            b.addAction(
+                Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(app, com.luogen.weavechat.R.drawable.ic_send),
+                    "回复", replyPi
+                ).addRemoteInput(remote).build()
+            )
+            val readIntent = Intent(app, NotifyActionReceiver::class.java)
+                .setAction(NotifyActionReceiver.ACTION_READ)
+                .putExtra("account", accountId)
+                .putExtra("peer", s.peerId)
+            val readPi = PendingIntent.getBroadcast(
+                app, ("read:" + accountId + s.peerId).hashCode(), readIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            b.addAction(
+                Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(app, com.luogen.weavechat.R.drawable.ic_check),
+                    "标记已读", readPi
+                ).build()
+            )
+            if (!lockScreenContentEnabled()) {
+                // 锁屏不显示内容，但不是把通知整条藏掉：系统仍显示“有新消息”。
+                val pub = Notification.Builder(app, chId)
+                    .setSmallIcon(com.luogen.weavechat.R.drawable.ic_notification)
+                    .setContentTitle("织语")
+                    .setContentText("有新消息")
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .build()
+                b.setPublicVersion(pub)
             }
             return b.build()
         }

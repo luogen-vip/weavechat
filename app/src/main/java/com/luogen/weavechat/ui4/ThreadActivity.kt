@@ -1,6 +1,7 @@
 package com.luogen.weavechat.ui4
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -45,6 +46,7 @@ import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.luogen.weavechat.core.Account
+import com.luogen.weavechat.core.BridgeStore
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.core.FavoriteStore
 import com.luogen.weavechat.call.CallCenter
@@ -274,6 +276,24 @@ class ThreadActivity : Activity(), Core.Listener {
         core.openAccount = account.id
         lastConnState = core.stateOf(account.id)
         loadMemberAvatars()
+        // 打开房间时补拉一次 Matrix 房间状态：只靠 /sync 的精简 state 可能
+        // 还没拿到成员/名称/join_rules，界面就会短暂把群当成私聊。
+        try {
+            backend.enrichSession(session, object : ChatBackend.Callback<Session> {
+                override fun onOk(value: Session) {
+                    runOnUiThread {
+                        if (value.kind != session.kind) {
+                            session.kind = value.kind
+                            subtitle?.text = (if (session.isGroup()) "群聊" else "私聊") + " · " +
+                                (if (account.isMatrix()) "Matrix" else "XMPP")
+                        }
+                        if (value.name.isNotEmpty() && value.name != session.name) session.name = value.name
+                    }
+                }
+                override fun onErr(message: String) {}
+            })
+        } catch (_: Exception) {
+        }
         if (b != null) {
             // 旋转后保留已经展开的历史数量，不能又缩回 80 条。
             localLimit = b.getInt("local_limit", localLimit).coerceIn(80, 5000)
@@ -1564,6 +1584,10 @@ class ThreadActivity : Activity(), Core.Listener {
                 break
             }
         }
+        // 记住“这次读到哪里”，以后一键定位未读时从这里往后找，不会把已读又算成未读。
+        if (lastIncoming != null) {
+            core.chatPrefs.setReadAnchor(account.id, session.peerId, keyOf(lastIncoming))
+        }
         if (receipts && lastIncoming != null) {
             backend.markRead(session, if (TextUtils.isEmpty(lastIncoming.msgId)) null else lastIncoming.msgId)
         }
@@ -2368,6 +2392,7 @@ class ThreadActivity : Activity(), Core.Listener {
         val s = Sheet.of(this).title(if (TextUtils.isEmpty(session.name)) session.peerId else session.name)
             .note((if (session.isGroup()) "群聊" else "私聊") + " · " + peerAddress)
         s.item(Glyph.USERS, "会话资料", Theme.INK) { showInfo() }
+        s.item(Glyph.SEND, "分享这个会话", Theme.INK) { shareSession() }
         s.item(
             Glyph.LOCK,
             "加密设置 · " + encryptionMenuLabel(),
@@ -2383,6 +2408,10 @@ class ThreadActivity : Activity(), Core.Listener {
             editRemark()
         }
         s.item(Glyph.SEARCH, "查找聊天记录", Theme.INK) { openSearch() }
+        s.item(Glyph.BELL, "定位未读消息", Theme.INK) { jumpToUnread() }
+        s.item(Glyph.BELL, "通知规则 · " + sessionRuleLabel(), Theme.INK) { sessionRuleMenu() }
+        val bridgeTarget = BridgeStore.target(this, account.id, session.peerId)
+        s.item(Glyph.CHAT, if (bridgeTarget == null) "桥接到另一个会话" else "管理桥接", Theme.INK) { bridgeMenu() }
         s.item(Glyph.HASH, "本会话投票", Theme.INK) {
             val i = Intent(this, PollCenterActivity::class.java)
             i.putExtra("account", account.id)
@@ -2397,8 +2426,11 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         val muted = core.isSessionMuted(account.id, session.peerId)
         s.item(Glyph.BELL, if (muted) "恢复这个会话的通知" else "静音这个会话", Theme.INK) {
-            core.setSessionMuted(account.id, session.peerId, !muted)
-            Ui.notice(this, if (muted) "已恢复通知" else "已静音：这个会话来消息不再弹通知")
+            if (muted) {
+                core.setSessionMuted(account.id, session.peerId, false)
+                core.setSessionMutedUntil(account.id, session.peerId, 0L)
+                Ui.notice(this, "已恢复通知")
+            } else muteDurationMenu()
         }
         if (session.isGroup()) s.item(Glyph.USERS, "看看成员", Theme.INK) { showMembers() }
         if (!session.isGroup() && account.isMatrix()) {
@@ -2586,8 +2618,28 @@ class ThreadActivity : Activity(), Core.Listener {
         lines.append("\n类型：").append(if (session.isGroup()) "群聊/房间" else "私聊")
         lines.append("\n协议：").append(if (account.isMatrix()) "Matrix" else "XMPP")
         if (session.isGroup()) {
-            lines.append("\n加入方式：").append(joinLabel(backend.joinRuleOf(session.peerId)))
+            val jr = backend.joinRuleOf(session.peerId)
+            lines.append("\n房间类型：").append(
+                when (jr) {
+                    "public" -> "公开房间，任何人都可以加入"
+                    "knock" -> "申请加入房间，管理员批准后进入"
+                    "invite" -> "仅邀请房间，只有成员能拉人"
+                    "restricted" -> "受限房间，只允许空间成员加入"
+                    else -> "未设置加入规则（服务器默认通常为仅邀请）"
+                }
+            )
+            lines.append("\n加入方式：").append(joinLabel(jr))
             lines.append("\n历史可见：").append(historyLabel(backend.historyVisibilityOf(session.peerId)))
+            lines.append("\n端到端加密：").append(if (backend.isEncrypted(session.peerId)) "已开启" else "未开启")
+            val power = backend.myPower(session.peerId)
+            lines.append("\n你的权限：").append(
+                when {
+                    power >= 100 -> "创建者/最高管理员"
+                    power >= 50 -> "管理员"
+                    power > 0 -> "协管员"
+                    else -> "普通成员"
+                }
+            )
         }
         if (topic.isNotEmpty()) lines.append("\n简介：").append(topic)
         if (session.isGroup()) lines.append("\n成员：正在读取…")
@@ -4105,6 +4157,22 @@ class ThreadActivity : Activity(), Core.Listener {
         } else base
     }
 
+    /** 分享房间/用户链接；别的客户端和浏览器也能识别，选织语则直接定位。 */
+    private fun shareSession() {
+        val link = if (account.isMatrix()) {
+            val user = session.extra.split(',').firstOrNull { it.startsWith("peer:") }
+                ?.removePrefix("peer:")
+            if (!session.isGroup() && !user.isNullOrEmpty()) "https://matrix.to/#/" + user
+            else "https://matrix.to/#/" + session.peerId
+        } else {
+            "xmpp:" + session.peerId + (if (session.isGroup()) "?join" else "")
+        }
+        val name = if (session.name.isEmpty()) session.peerId else session.name
+        val text = name + "\n" + link
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(i, "分享这个会话"))
+    }
+
     private fun shareMessage(m: Msg) {
         val text = shareTextOf(m)
         val local = localFileOf(m)
@@ -4147,6 +4215,168 @@ class ThreadActivity : Activity(), Core.Listener {
             val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
             startActivity(Intent.createChooser(i, "分享这条消息"))
         }
+    }
+
+    /** 让用户只复制想复制的那一段：系统原生的文字选择、拖动手柄、复制都可用。 */
+    private fun selectTextToCopy(m: Msg) {
+        val tv = TextView(this)
+        tv.text = m.body
+        tv.textSize = 15f
+        tv.setTextColor(Theme.INK)
+        tv.setTextIsSelectable(true)
+        tv.setPadding(Ui.dp(this, 18f), Ui.dp(this, 12f), Ui.dp(this, 18f), Ui.dp(this, 12f))
+        val scroll = ScrollView(this)
+        scroll.addView(tv)
+        AlertDialog.Builder(this)
+            .setTitle("选择要复制的文字")
+            .setView(scroll)
+            .setPositiveButton("复制全部") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("msg", m.body))
+                Ui.notice(this, "已复制全部文字")
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    /** Matrix 用标准 matrix.to 消息链接；XMPP 没有标准消息链接，用织语自己的深链。 */
+    private fun messageLink(m: Msg): String {
+        if (account.isMatrix() && m.msgId.isNotEmpty()) {
+            return "https://matrix.to/#/" + session.peerId + "/" + m.msgId
+        }
+        val q = "peer=" + Uri.encode(session.peerId) +
+            "&account=" + Uri.encode(account.id) +
+            (if (m.msgId.isEmpty()) "" else "&msgId=" + Uri.encode(m.msgId))
+        return "weavechat://chat?" + q
+    }
+
+    private fun copyMessageLink(m: Msg) {
+        val link = messageLink(m)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("message link", link))
+        Ui.notice(this, if (account.isMatrix()) "消息链接已复制，其他客户端也能打开" else "织语消息链接已复制")
+    }
+
+    /**
+     * 定位未读：有未读时找第一条未读；已经全部读过时，从“上次读到的那条”
+     * 往后找第一条新消息，绝不把已读消息重新当成未读。
+     */
+    private fun jumpToUnread() {
+        val all = core.db.messages(account.id, session.peerId, 5000)
+        if (all.isEmpty()) {
+            Ui.notice(this, "还没有可定位的消息")
+            return
+        }
+        val s = core.db.session(account.id, session.peerId)
+        val unread = s?.unread ?: 0
+        var target: Msg? = null
+        if (unread > 0) {
+            target = all[(all.size - unread).coerceIn(0, all.size - 1)]
+        } else {
+            val anchor = core.chatPrefs.readAnchor(account.id, session.peerId)
+            if (anchor.isNotEmpty()) {
+                val at = all.indexOfFirst { keyOf(it) == anchor || it.msgId == anchor || it.localId == anchor }
+                if (at >= 0 && at < all.size - 1) target = all[at + 1]
+                else if (at < 0) {
+                    // 锚点消息可能被清理，按时间找它之后的第一条。
+                    target = all.firstOrNull { it.ts > (s?.lastTs ?: 0L) }
+                }
+            }
+        }
+        if (target == null) {
+            Ui.notice(this, "没有新的未读消息；上次读到的位置就是最新")
+            return
+        }
+        val id = if (target.msgId.isNotEmpty()) target.msgId else target.localId
+        if (adapter.data.any { keyOf(it) == keyOf(target) }) jumpToMessage(id)
+        else loadAround(target.ts, id)
+    }
+
+    private fun sessionRuleLabel(): String = when (core.sessionRule(account.id, session.peerId)) {
+        "mentions" -> "仅 @我"
+        "none" -> "不通知"
+        else -> "全部消息"
+    }
+
+    private fun sessionRuleMenu() {
+        val s = Sheet.of(this).title("这个会话怎么通知")
+        s.note("只影响这台手机。默认全部通知；选择“仅 @我”后，普通群消息不再弹，只有 @你、@所有人、回复你或关键词命中才提醒。")
+        val cur = core.sessionRule(account.id, session.peerId)
+        fun mark(v: String) = if (cur == v) " ✓" else ""
+        s.item(Glyph.BELL, "全部消息" + mark("all"), Theme.INK) {
+            core.setSessionRule(account.id, session.peerId, "all")
+            core.setSessionMuted(account.id, session.peerId, false)
+            Ui.notice(this, "已设为全部通知")
+        }
+        s.item(Glyph.AT, "仅 @我 / @所有人" + mark("mentions"), Theme.INK) {
+            core.setSessionRule(account.id, session.peerId, "mentions")
+            core.setSessionMuted(account.id, session.peerId, false)
+            Ui.notice(this, "只提醒 @你 和 @所有人")
+        }
+        s.item(Glyph.BELL, "不通知" + mark("none"), Theme.INK) {
+            core.setSessionRule(account.id, session.peerId, "none")
+            Ui.notice(this, "这个会话已不通知")
+        }
+        s.cancelRow().show()
+    }
+
+    /**
+     * 选择桥接目标。这里只做“本机在线时转发”，不假装是服务端 bridge；
+     * 这样用户在织语里就能把 XMPP 和 Matrix 的会话互通。
+     */
+    private fun bridgeMenu() {
+        val cur = BridgeStore.target(this, account.id, session.peerId)
+        val sh = Sheet.of(this).title("桥接这个会话")
+        sh.note(
+            "选择另一个账号/会话后，这里收到的消息会自动转发过去，并在前面标「🌉 桥接」。" +
+                "这是本机客户端转发：织语必须保持在线，离线期间不会补发；" +
+                "真正的服务端 XMPP↔Matrix 桥接需要部署 bridge，织语没有服务器，不能冒充。"
+        )
+        if (cur != null) {
+            sh.danger(Glyph.TRASH, "关闭当前桥接") {
+                BridgeStore.clear(this, account.id, session.peerId)
+                Ui.notice(this, "已关闭这个会话的桥接")
+            }
+        }
+        val items = ArrayList<Triple<Account, Session, String>>()
+        for (a in core.accounts.accounts()) {
+            for (x in core.db.sessions(a.id)) {
+                if (a.id == account.id && x.peerId == session.peerId) continue
+                if (!x.joined) continue
+                items.add(Triple(a, x, a.shortName() + " · " + (if (x.name.isEmpty()) x.peerId else x.name) +
+                    " · " + (if (a.isMatrix()) "Matrix" else "XMPP")))
+            }
+        }
+        if (items.isEmpty()) {
+            sh.note("现在没有其他已加入的会话可桥接。先登录另一个协议账号，或先加入一个房间。")
+        }
+        for ((a, x, label) in items.take(40)) {
+            sh.item(Glyph.CHAT, label, Theme.INK) {
+                BridgeStore.set(this, account.id, session.peerId, a.id, x.peerId)
+                Ui.notice(this, "已桥接到「" + (if (x.name.isEmpty()) x.peerId else x.name) + "」；本机在线时双向转发")
+            }
+        }
+        sh.cancelRow().show()
+    }
+
+    private fun muteDurationMenu() {
+        val s = Sheet.of(this).title("静音这个会话")
+        s.note("默认不静音。静音只影响这台手机的通知，不会改变服务器状态，对方仍可正常发消息。")
+        val items = listOf(
+            3600_000L to "静音 1 小时",
+            8 * 3600_000L to "静音 8 小时",
+            24 * 3600_000L to "静音 1 天",
+            7 * 24 * 3600_000L to "静音 7 天",
+            -1L to "一直静音，直到手动恢复"
+        )
+        for ((ms, label) in items) {
+            s.item(Glyph.BELL, label, Theme.INK) {
+                if (ms < 0) core.setSessionMuted(account.id, session.peerId, true)
+                else core.setSessionMutedUntil(account.id, session.peerId, System.currentTimeMillis() + ms)
+                Ui.notice(this, label + "，已生效")
+            }
+        }
+        s.cancelRow().show()
     }
 
     private fun msgMenu(m: Msg) {
@@ -4256,11 +4486,17 @@ class ThreadActivity : Activity(), Core.Listener {
             s.item(Glyph.COPY, "复制链接", Theme.INK) { copyLinks(links) }
         }
         s.item(Glyph.SEND, "分享这条消息", Theme.INK) { shareMessage(m) }
-        s.item(Glyph.COPY, "复制文字", Theme.INK) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("msg", m.body))
-            Ui.notice(this, "已复制")
+        if (m.body.isNotEmpty()) {
+            s.item(Glyph.COPY, "复制文字", Theme.INK) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("msg", m.body))
+                Ui.notice(this, "已复制")
+            }
+            if (m.kind == "text" || m.kind == "notice") {
+                s.item(Glyph.EDIT, "选择文字复制", Theme.INK) { selectTextToCopy(m) }
+            }
         }
+        s.item(Glyph.COPY, "复制消息链接", Theme.INK) { copyMessageLink(m) }
         if (!m.outgoing && session.isGroup() && account.isMatrix() && backend.myPower(session.peerId) >= 50) {
             s.item(Glyph.TRASH, "管理员撤回这条消息", Theme.DANGER) {
                 backend.deleteMessage(session, m)
@@ -5681,7 +5917,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 else if ("failed" == m.state) state = " · 没发出去"
                 else if (session.isGroup() && finalReadUsers != null && finalReadUsers.isNotEmpty()) {
                     state = " · " + finalReadUsers.size + " 人已读"
-                } else state = if (m.readByPeer) " · 已读" else " · 已送达"
+                } else state = if (m.readByPeer) " · 已读"
+                else if (m.delivered) " · 已送达" else " · 已发送"
             }
             meta.setOnClickListener(
                 if (out && session.isGroup() && finalReadUsers != null && finalReadUsers.isNotEmpty()) {

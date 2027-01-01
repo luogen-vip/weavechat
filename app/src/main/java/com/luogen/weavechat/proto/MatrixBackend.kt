@@ -124,7 +124,13 @@ class MatrixBackend(
     private val roomJoinRules = ConcurrentHashMap<String, String>()
     private val roomHistory = ConcurrentHashMap<String, String>()
     private val myPowers = ConcurrentHashMap<String, Int>()
+    private val roomPowerUsers = ConcurrentHashMap<String, MutableMap<String, Int>>()
     private val roomCreators = ConcurrentHashMap<String, String>()
+    // 真正由创建者标记为私聊的房间。仅凭“2 个成员”判断私聊会把两人群、
+    // 未命名房间都误判成 dm，进而隐藏“看看成员”和群设置。
+    private val directRooms = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val createDirectRooms = ConcurrentHashMap<String, Boolean>()
+    @Volatile private var directLoaded = false
     @Volatile private var statusPushedAt = 0L
     @Volatile private var statusPushedOnce = false
     private val eventTs: MutableMap<String, Long> = Collections.synchronizedMap(
@@ -286,6 +292,12 @@ class MatrixBackend(
                 if (!running || gen != syncGeneration) break
                 try {
                     handleSync(json, initialSync)
+                    // 重新连上以后旧的 end token 可能已经失效；清掉“已到底/页码”
+                    // 标记，否则群历史翻页会以为没数据，永远不再请求。
+                    if (syncFailCount > 0) {
+                        historyDone.clear()
+                        historyEnd.clear()
+                    }
                     syncFailKey = ""
                     syncFailCount = 0
                     identityTicks++
@@ -524,7 +536,9 @@ class MatrixBackend(
             if (!fresh) return
         }
         val state = room.optJSONObject("state")
-        applyStateEvents(roomId, state?.optJSONArray("events"), null)
+        // 首次 sync 的 state 是完整快照，不是“刚刚发生的变化”；
+        // 在快照上通知会把所有历史成员都当成新加入，直接刷屏。
+        applyStateEvents(roomId, state?.optJSONArray("events"), null, !initialSync)
 
         val s = core.ensureSession(acc.id, roomId, displayName(roomId), kindOf(roomId))
         var changed = false
@@ -609,7 +623,7 @@ class MatrixBackend(
         }
     }
 
-    private fun applyStateEvents(roomId: String, events: JSONArray?, session: Session?) {
+    private fun applyStateEvents(roomId: String, events: JSONArray?, session: Session?, notifyChanges: Boolean = false) {
         if (events != null && containsEncryption(events)) encryptedRooms.add(roomId)
         if (events == null) return
         for (i in 0 until events.length()) {
@@ -617,28 +631,92 @@ class MatrixBackend(
             val type = ev.optString("type")
             val content = ev.optJSONObject("content") ?: continue
             when (type) {
-                "m.room.name" -> roomNames[roomId] = content.optString("name")
-                "m.room.avatar" -> roomAvatars[roomId] = content.optString("url")
-                "m.room.topic" -> roomTopics[roomId] = content.optString("topic")
-                "m.room.join_rules" -> roomJoinRules[roomId] = content.optString("join_rule")
+                "m.room.name" -> {
+                    val old = roomNames[roomId]
+                    val now = content.optString("name")
+                    roomNames[roomId] = now
+                    if (notifyChanges && old != null && old != now) {
+                        groupNotice(roomId, "群名改为「" + now.ifEmpty { "未命名群聊" } + "」")
+                    }
+                }
+                "m.room.avatar" -> {
+                    val old = roomAvatars[roomId]
+                    val now = content.optString("url")
+                    roomAvatars[roomId] = now
+                    if (notifyChanges && old != null && old != now) groupNotice(roomId, "群头像已更新")
+                }
+                "m.room.topic" -> {
+                    val old = roomTopics[roomId]
+                    val now = content.optString("topic")
+                    roomTopics[roomId] = now
+                    if (notifyChanges && old != null && old != now) groupNotice(roomId, "群公告已更新")
+                }
+                "m.room.join_rules" -> {
+                    val old = roomJoinRules[roomId]
+                    val now = content.optString("join_rule")
+                    roomJoinRules[roomId] = now
+                    if (notifyChanges && old != null && old != now) {
+                        groupNotice(roomId, "加入方式已改为「" + joinRuleLabel(now) + "」")
+                    }
+                }
                 "m.room.history_visibility" -> roomHistory[roomId] = content.optString("history_visibility")
-                "m.room.create" -> roomCreators[roomId] = content.optString("creator")
+                "m.room.create" -> {
+                    roomCreators[roomId] = content.optString("creator")
+                    createDirectRooms[roomId] = content.optBoolean("is_direct", false)
+                }
                 "m.room.power_levels" -> {
+                    val old = myPowers[roomId]
+                    val oldUsers = roomPowerUsers[roomId]?.toMap()
                     val users = content.optJSONObject("users")
+                    val nowUsers = HashMap<String, Int>()
+                    if (users != null) {
+                        val it = users.keys()
+                        while (it.hasNext()) {
+                            val uid = it.next()
+                            nowUsers[uid] = users.optInt(uid, 0)
+                        }
+                    }
+                    roomPowerUsers[roomId] = nowUsers
                     if (users != null && users.has(acc.userId)) myPowers[roomId] = users.optInt(acc.userId, 0)
+                    if (notifyChanges && old != null && old != myPowers[roomId]) {
+                        groupNotice(roomId, "你在本群的权限已变更为「" + powerLabel(myPowers[roomId] ?: 0) + "」")
+                    }
+                    // 其他成员的管理员/协管员变化也告诉用户，不只盯自己。
+                    if (notifyChanges && oldUsers != null) {
+                        for ((uid, p) in nowUsers) {
+                            if (uid == acc.userId) continue
+                            if (oldUsers[uid] != p) {
+                                val who = memberMap(roomId)[uid]?.firstOrNull() ?: localpart(uid)
+                                groupNotice(roomId, who + " 的权限变更为「" + powerLabel(p) + "」")
+                            }
+                        }
+                        for (uid in oldUsers.keys) {
+                            if (uid == acc.userId || nowUsers.containsKey(uid)) continue
+                            val who = memberMap(roomId)[uid]?.firstOrNull() ?: localpart(uid)
+                            groupNotice(roomId, who + " 的权限已移除")
+                        }
+                    }
                 }
                 "m.room.member" -> {
                     val uid = ev.optString("state_key")
                     // 邀请/精简同步里可能没有 state_key；空 ID 不能当成一个成员，
                     // 否则房间会被多算一个人，名字和私聊判断都会错。
                     if (uid.isEmpty()) continue
-                    if ("join" == content.optString("membership")) {
-                        memberMap(roomId)[uid] = arrayOf(
-                            content.optString("displayname", localpart(uid)),
-                            content.optString("avatar_url", "")
-                        )
+                    if (content.optBoolean("is_direct", false)) directRooms.add(roomId)
+                    val membership = content.optString("membership")
+                    val oldMember = memberMap(roomId)[uid]
+                    val display = content.optString("displayname", localpart(uid)).ifEmpty { localpart(uid) }
+                    if ("join" == membership) {
+                        memberMap(roomId)[uid] = arrayOf(display, content.optString("avatar_url", ""))
+                        if (notifyChanges && oldMember == null && memberMap(roomId).size > 1) {
+                            groupNotice(roomId, display + " 加入群聊")
+                        }
                     } else {
                         memberMap(roomId).remove(uid)
+                        if (notifyChanges && oldMember != null) {
+                            val who = if (uid == acc.userId) "你" else display
+                            groupNotice(roomId, who + if (membership == "ban") " 被移出群聊" else " 退出群聊")
+                        }
                     }
                 }
                 "m.beacon_info", "org.matrix.msc3672.beacon_info" -> {
@@ -657,6 +735,39 @@ class MatrixBackend(
                 }
             }
         }
+    }
+
+    /** 群名/公告/成员/权限变化写成一条真正的时间线通知，不伪装成某个人说的话。 */
+    private fun groupNotice(roomId: String, text: String) {
+        val s = core.db.session(acc.id, roomId) ?: return
+        if (!s.isGroup()) return
+        val m = Msg()
+        m.accountId = acc.id
+        m.peerId = roomId
+        m.msgId = "group:" + roomId + ":" + System.currentTimeMillis() + ":" + Math.abs(text.hashCode())
+        m.body = text
+        m.kind = "notice"
+        m.ts = System.currentTimeMillis()
+        m.senderId = ""
+        m.senderName = "系统"
+        m.extra = JSONObject().put("groupEvent", true).toString()
+        core.onIncoming(acc.id, roomId, m, null, null, true)
+    }
+
+    private fun joinRuleLabel(rule: String): String = when (rule) {
+        "public" -> "公开"
+        "invite" -> "仅邀请"
+        "knock" -> "申请加入"
+        "restricted" -> "受限"
+        "knock_restricted" -> "受限+申请"
+        else -> rule.ifEmpty { "未知" }
+    }
+
+    private fun powerLabel(power: Int): String = when {
+        power >= 100 -> "创建者"
+        power >= 50 -> "管理员"
+        power >= 25 -> "协管员"
+        else -> "成员"
     }
 
     /** 把 Matrix 的各种 msgtype 落到本地消息模型上；加密附件把密钥拼进 mediaUrl 供下载时解密。 */
@@ -1124,7 +1235,7 @@ class MatrixBackend(
             if (content == null) continue
 
             if ("m.room.member" == type) {
-                applyStateEvents(roomId, JSONArray().put(ev), null)
+                applyStateEvents(roomId, JSONArray().put(ev), null, false)
                 continue
             }
             if ("m.room.redaction" == type) {
@@ -1234,15 +1345,39 @@ class MatrixBackend(
         return members.computeIfAbsent(roomId) { ConcurrentHashMap() }
     }
 
+    /** 读取账号级 m.direct。服务器不返回时不影响普通消息，只是私聊判定更保守。 */
+    private fun loadDirectRooms() {
+        if (directLoaded) return
+        directLoaded = true
+        try {
+            val r = raw(
+                "GET",
+                "/_matrix/client/v3/user/" + enc(acc.userId) + "/account_data/m.direct",
+                null
+            )
+            val it = r.keys()
+            while (it.hasNext()) {
+                val room = it.next()
+                if (room.isEmpty()) continue
+                directRooms.add(room)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun kindOf(roomId: String): String {
-        val m = members[roomId] ?: return "dm"
-        if (m.size > 2) return "group"
-        val name = roomNames[roomId]
-        return if (name != null && name.isNotEmpty()) "group" else (if (m.size <= 2) "dm" else "group")
+        // 1) m.direct / m.room.create.is_direct 是唯一可靠的私聊标记。
+        if (directRooms.contains(roomId) || createDirectRooms[roomId] == true) return "dm"
+        val m = members[roomId]
+        // 2) 没有私聊标记时，默认是群/房间。哪怕只有 2 个人、没有名字，
+        //    也可能是两人群；不能靠人数猜成私聊。
+        if (m == null) return "group"
+        return "group"
     }
 
     /** 私聊房间里的对方用户 ID；群聊/找不到返回 null。 */
     private fun dmPeer(roomId: String): String? {
+        if (!directRooms.contains(roomId) && createDirectRooms[roomId] != true) return null
         val m = members[roomId]
         if (m == null || m.size > 2) return null
         for (uid in m.keys) {
@@ -2281,6 +2416,7 @@ class MatrixBackend(
     /** 打开房间时补一次状态：名字、头像、成员、是否加密。懒加载成员时 sync 里可能没有这些。 */
     private fun loadRoomMeta(s: Session?) {
         if (s == null) return
+        loadDirectRooms()
         try {
             val st = rawArray("GET", "/_matrix/client/v3/rooms/" + enc(s.peerId) + "/state", null) ?: return
             applyStateEvents(s.peerId, st, s)
@@ -2296,7 +2432,9 @@ class MatrixBackend(
                 changed = true
             }
             val kd = kindOf(s.peerId)
-            if (kd.isNotEmpty() && kd != s.kind && !s.isGroup()) {
+            // 已判为 dm 的房间允许纠正成 group；已判为 group 的房间也允许
+            // 在发现 m.direct/is_direct 后纠正成 dm，但必须两个方向都写回。
+            if (kd.isNotEmpty() && kd != s.kind) {
                 s.kind = kd
                 changed = true
             }
@@ -2451,6 +2589,7 @@ class MatrixBackend(
                 body.put("invite", invite)
                 val r = raw("POST", "/_matrix/client/v3/createRoom", body)
                 val roomId = r.optString("room_id")
+                directRooms.add(roomId)
                 val s = core.ensureSession(acc.id, roomId, localpart(peer), "dm")
                 // 把真实对端 ID 记进 extra，列表刷新/重启后还能按 @user:server 找回这条私聊。
                 val tag = "peer:" + peer
@@ -3095,11 +3234,12 @@ class MatrixBackend(
     override fun isEncrypted(peerId: String): Boolean = isEncryptedRoom(peerId)
 
     override fun enrichSession(s: Session, cb: ChatBackend.Callback<Session>) {
-        if (s.avatar.isNotEmpty()) {
-            cb.onOk(s)
-            return
-        }
         io.execute {
+            loadRoomMeta(s)
+            if (s.avatar.isNotEmpty()) {
+                cb.onOk(s)
+                return@execute
+            }
             try {
                 // 先看房间自己的头像（群/频道），没有再退到成员头像（私聊）
                 try {
@@ -3305,6 +3445,7 @@ class MatrixBackend(
         if (acc.deviceId.isEmpty()) {
             throw IOException("服务器没有返回 device_id，无法启用端到端加密")
         }
+        loadDirectRooms()
         try {
             crypto = MatrixCrypto.create(this, acc, core)
             cryptoError = ""

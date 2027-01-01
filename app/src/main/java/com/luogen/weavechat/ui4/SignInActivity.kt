@@ -23,6 +23,7 @@ import com.luogen.weavechat.core.CryptoBox
 import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.AuthDiscovery
 import com.luogen.weavechat.proto.AuthInfo
+import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
 import com.luogen.weavechat.proto.ServerLinks
 import com.luogen.weavechat.proto.XmppBackend
@@ -54,6 +55,8 @@ class SignInActivity : Activity() {
     private var linkServer: String? = null
     private var linkUser: String? = null
     private var linkPeer: String? = null
+    private var linkEvent: String? = null
+    private var linkUserTarget: String? = null
     private var linkAccount: String? = null
 
     override fun onCreate(b: Bundle?) {
@@ -79,7 +82,16 @@ class SignInActivity : Activity() {
      * 已登录时当“添加账号”处理，不把当前账号踢掉。
      */
     private fun readLink(intent: Intent?): Boolean {
-        val d = intent?.data ?: return false
+        var d = intent?.data
+        // 系统分享进来的是纯文本，没有 data URI；把里面的第一个链接提取出来。
+        if (d == null && intent?.action == Intent.ACTION_SEND) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val url = Regex("(https?://[^\\s]+|xmpp:[^\\s]+)").find(text)?.value
+            if (url != null) {
+                try { d = Uri.parse(url) } catch (_: Exception) { return false }
+            }
+        }
+        if (d == null) return false
         when (d.scheme?.lowercase()) {
             "weavechat" -> {
                 val mode = d.host?.lowercase() ?: return false
@@ -88,6 +100,7 @@ class SignInActivity : Activity() {
                     linkPeer = d.getQueryParameter("peer")?.trim()?.takeIf { it.isNotEmpty() }
                     linkAccount = d.getQueryParameter("account")?.trim()?.takeIf { it.isNotEmpty() }
                     linkServer = d.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
+                    linkEvent = d.getQueryParameter("msgId")?.trim()?.takeIf { it.isNotEmpty() }
                     return linkPeer != null
                 }
                 if (mode != "login" && mode != "register" && mode != "add") return false
@@ -142,16 +155,23 @@ class SignInActivity : Activity() {
             "https" -> {
                 if (!"matrix.to".equals(d.host, true)) return false
                 xmpp = false
-                linkMode = "login"
-                val frag = d.fragment.orEmpty().removePrefix("/")
-                val user = when {
-                    frag.startsWith("@") -> frag.removePrefix("@")
-                    frag.startsWith("u/") -> frag.removePrefix("u/").removePrefix("@")
-                    else -> ""
-                }.substringBefore('?')
+                linkMode = "chat"
+                val frag = java.net.URLDecoder.decode(d.fragment.orEmpty().removePrefix("/"), "UTF-8")
+                // matrix.to 支持 #/!room:server/$event、#/#alias:server/$event、
+                // #/@user:server 三种。以前只认 @user，房间和消息链接全部被当成登录页。
+                val target = frag.substringBefore('?')
+                if (target.startsWith("!") || target.startsWith("#")) {
+                    val room = target.substringBefore("/")
+                    linkPeer = room
+                    linkEvent = target.substringAfter("/", "").takeIf { it.isNotEmpty() }
+                    return room.length > 1
+                }
+                val user = target.removePrefix("@").removePrefix("u/").removePrefix("@")
                 if (user.contains(':')) {
                     linkUser = user.substringBefore(':')
                     linkServer = user.substringAfter(':')
+                    linkUserTarget = user
+                    linkMode = "chat"
                     return linkUser!!.isNotEmpty() && linkServer!!.isNotEmpty()
                 }
                 return false
@@ -162,17 +182,74 @@ class SignInActivity : Activity() {
 
     /** 已登录时处理 weavechat://chat 或带 peer 的链接，直接进入对应会话。 */
     private fun openLinkedChat(core: Core): Boolean {
+        var acc = core.accounts.get(linkAccount ?: core.accounts.current()?.id ?: "") ?: return false
+        // 链接是 Matrix 房间/用户时，即使用户当前停在 XMPP 账号，也优先用
+        // 已登录的 Matrix 账号打开，不能因为当前账号协议不对就直接失败。
+        val matrixLink = linkPeer?.let { it.startsWith("!") || it.startsWith("#") } == true ||
+            linkUserTarget != null
+        if (matrixLink && !acc.isMatrix()) {
+            val m = core.accounts.accounts().firstOrNull { it.isMatrix() }
+            if (m != null) acc = m
+        }
+        // matrix.to 用户链接：先复用已有私聊，没有就真实创建/复用私聊房间。
+        val targetUser = linkUserTarget
+        if (targetUser != null && linkPeer == null) {
+            val existing = core.findDmSession(acc.id, targetUser)
+            if (existing != null) {
+                openThread(acc, existing.peerId, existing.name, existing.kind, linkEvent)
+                return true
+            }
+            val backend = core.ensureBackend(acc)
+            backend.addContact(targetUser, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    runOnUiThread {
+                        val s = core.db.session(acc.id, value)
+                        openThread(acc, value, s?.name ?: targetUser, s?.kind ?: "dm", linkEvent)
+                    }
+                }
+                override fun onErr(message: String) {
+                    runOnUiThread { Ui.notice(this@SignInActivity, "打开这个用户失败：" + Err.friendly(message)) }
+                }
+            })
+            return true
+        }
         val peer = linkPeer ?: return false
-        val acc = core.accounts.get(linkAccount ?: core.accounts.current()?.id ?: "") ?: return false
-        val s = core.db.session(acc.id, peer) ?: return false
+        val s = core.db.session(acc.id, peer)
+        if (s != null) {
+            openThread(acc, peer, s.name, s.kind, linkEvent)
+            return true
+        }
+        if (!acc.isMatrix()) {
+            Ui.notice(this, "这个链接是 Matrix 房间，但当前账号是 XMPP；请先切换到 Matrix 账号")
+            return false
+        }
+        // 没有这个房间：真实加入（公开/邀请/别名都交给服务器判断），成功后再打开。
+        Ui.notice(this, "正在打开这个房间…")
+        val backend = core.ensureBackend(acc)
+        backend.joinRoom(peer, object : ChatBackend.Callback<String> {
+            override fun onOk(value: String) {
+                runOnUiThread {
+                    val id = value.ifEmpty { peer }
+                    val ns = core.db.session(acc.id, id)
+                    openThread(acc, id, ns?.name ?: peer, ns?.kind ?: "group", linkEvent)
+                }
+            }
+            override fun onErr(message: String) {
+                runOnUiThread { Ui.notice(this@SignInActivity, "打开房间失败：" + Err.friendly(message)) }
+            }
+        })
+        return true
+    }
+
+    private fun openThread(acc: Account, peer: String, name: String, kind: String, eventId: String?) {
         val i = Intent(this, ThreadActivity::class.java)
         i.putExtra("account", acc.id)
         i.putExtra("peer", peer)
-        i.putExtra("name", s.name)
-        i.putExtra("kind", if (s.kind == "group") "group" else "chat")
+        i.putExtra("name", name)
+        i.putExtra("kind", kind)
+        eventId?.let { i.putExtra("msgId", it) }
         startActivity(i)
         finish()
-        return true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1139,7 +1216,10 @@ class SignInActivity : Activity() {
         status.visibility = View.VISIBLE
         status.setTextColor(Theme.ACCENT)
         status.text = "登录成功，正在进入…"
-        Handler(Looper.getMainLooper()).postDelayed({ goInbox() }, 240)
+        Handler(Looper.getMainLooper()).postDelayed({
+            // 深链进入并登录完成后，不能直接回首页；要先打开用户/房间/消息。
+            if (!openLinkedChat(core)) goInbox()
+        }, 240)
     }
 
     private fun goInbox() {
