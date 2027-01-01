@@ -6,4 +6,6 @@
     <!-- 导出聊天记录写在 cache/export，分享附件时缓存在 cache/media；不登记这两个目录，导出和分享会直接失败 -->
     <cache-path name="export" path="export/" />
     <cache-path name="media" path="media/" />
+    <!-- 局域网/设备直连收到的图片、视频和文件 -->
+    <files-path name="lan" path="lan/" />
 </paths>

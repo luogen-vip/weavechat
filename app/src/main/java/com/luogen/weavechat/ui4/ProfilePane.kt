@@ -263,6 +263,23 @@ class ProfilePane(
                 i.putExtra("account", account.id)
                 context.startActivity(i)
             }
+        } else {
+            row(about, Glyph.LOCK, "OMEMO 加密诊断", "设备 ID、指纹、最近错误") {
+                val b = core.ensureBackend(account)
+                if (b is XmppBackend) {
+                    val d = Sheet.of(context as Activity).title("OMEMO 加密诊断")
+                    d.note(b.omemoDiagnostics())
+                    d.item(Glyph.CHECK, "重建本机 OMEMO 设备密钥", Theme.ACCENT) {
+                        d.dismiss()
+                        if (b.rebuildOmemo()) {
+                            Ui.notice(context as Activity, "正在重新发布 OMEMO 设备列表，几秒后再发一条加密消息")
+                        } else {
+                            Ui.notice(context as Activity, "OMEMO 还没就绪或连接已断开，请先确认账号在线")
+                        }
+                    }
+                    d.cancelRow().show()
+                }
+            }
         }
         row(
             about, Glyph.BELL, "后台保活",

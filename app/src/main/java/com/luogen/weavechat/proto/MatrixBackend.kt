@@ -239,6 +239,9 @@ class MatrixBackend(
                     }
                 }
                 val json = JSONObject(body)
+                // 验证请求先于加密库处理弹出来：Rust 的 receiveSync 可能还在补密钥，
+                // 不能让它把“有人正在验证这台设备”压后几分钟。
+                try { notifyRawVerification(json) } catch (_: Exception) {}
                 try {
                     ensureCrypto()
                     crypto?.receiveSync(json)
@@ -342,6 +345,7 @@ class MatrixBackend(
     }
 
     private val rawVerifyNotified = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val rawRecent = HashMap<String, Long>()
 
     /**
      * 加密库报错时的兜底：直接看这批 sync 的 to_device 里有没有验证请求。
@@ -349,9 +353,18 @@ class MatrixBackend(
      */
     private fun notifyRawVerification(sync: JSONObject) {
         val td = sync.optJSONObject("to_device") ?: return
-        val events = td.optJSONArray("events") ?: return
-        for (i in 0 until events.length()) {
-            val ev = events.optJSONObject(i) ?: continue
+        val raw = td.opt("events") ?: return
+        val events = ArrayList<JSONObject>()
+        if (raw is org.json.JSONArray) {
+            for (i in 0 until raw.length()) raw.optJSONObject(i)?.let { events.add(it) }
+        } else if (raw is JSONObject) {
+            val it = raw.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                raw.optJSONObject(k)?.let { events.add(it) }
+            }
+        }
+        for (ev in events) {
             val type = ev.optString("type")
             if (type != "m.key.verification.request" &&
                 type != "org.matrix.msc3882.verification.request"
@@ -362,6 +375,8 @@ class MatrixBackend(
             val txn = c.optString("transaction_id")
             val key = sender + "|" + from + "|" + txn
             if (!rawVerifyNotified.add(key)) continue
+            val now = System.currentTimeMillis()
+            rawRecent[sender + "|" + from] = now
             core.notifyVerification(acc.id, "raw:" + txn, sender, from)
         }
     }
@@ -761,6 +776,20 @@ class MatrixBackend(
         ex.put("expiresAt", expires)
         if (name.isNotEmpty()) ex.put("name", name)
         if (old == null) {
+            // 先留一条明确的“开始共享实时位置”：系统通知的正文就是这句话，
+            // 而不是只有一张位置卡，用户不需要点进来猜这是单次位置还是实时共享。
+            val start = Msg()
+            start.accountId = acc.id
+            start.peerId = roomId
+            start.msgId = "beacon-start:" + liveId
+            start.senderId = sender
+            start.senderName = writer
+            start.ts = ts
+            start.kind = "notice"
+            start.body = writer + " 开始共享实时位置"
+            start.state = "ok"
+            core.onIncoming(acc.id, roomId, start, displayName(roomId), kindOf(roomId), true)
+
             val m = Msg()
             m.accountId = acc.id
             m.peerId = roomId
@@ -772,6 +801,7 @@ class MatrixBackend(
             m.body = name.ifEmpty { "实时位置" }
             m.extra = ex.toString()
             m.state = "ok"
+            // 通知已经由上面那条“开始共享”负责；位置卡只入库，避免同一秒两条通知。
             core.onIncoming(acc.id, roomId, m, displayName(roomId), kindOf(roomId), false)
         } else {
             // 卡片本身只保留最新坐标；地图页会直接读 live 表，所以两边同步。
@@ -791,6 +821,23 @@ class MatrixBackend(
         val ex = try { JSONObject(old.extra) } catch (_: Exception) { JSONObject() }
         ex.put("live", false)
         core.db.updateExtra(acc.id, cardId, ex.toString())
+        // 只在对方停止共享时留一条明确的聊天记录；自己停止共享由本机操作反馈，
+        // 不能因为服务器回显又给自己弹一次“你停止了共享”。
+        if (sender != acc.userId) {
+            val name = displayName(roomId)
+            val n = Msg()
+            n.accountId = acc.id
+            n.peerId = roomId
+            n.msgId = "beacon-stop:" + liveId
+            n.senderId = sender
+            n.senderName = name
+            n.ts = System.currentTimeMillis()
+            n.outgoing = false
+            n.kind = "notice"
+            n.body = name + " 停止了实时位置共享"
+            n.state = "ok"
+            core.onIncoming(acc.id, roomId, n, name, kindOf(roomId), true)
+        }
         core.dispatchMessages(acc.id, roomId)
     }
 
@@ -931,8 +978,14 @@ class MatrixBackend(
                 m.body = body
             }
             else -> {
+                // 其他客户端/服务器扩展可能发来没有 msgtype、也没有正文的 m.room.message。
+                // 以前会拼成字面量“[]”插进聊天，看起来像用户发了空方框；这类事件不是消息，直接跳过。
+                if (body.isBlank() && msgtype.isBlank()) {
+                    m.kind = "skip"
+                    return
+                }
                 m.kind = "text"
-                m.body = if (body.isEmpty()) "[$msgtype]" else body
+                m.body = body.ifBlank { "不支持的消息类型" }
             }
         }
         if (m.kind == "text" && (m.extra ?: "").contains("\"card\":true")) {
@@ -1062,7 +1115,15 @@ class MatrixBackend(
                 continue
             }
             if ("m.room.redaction" == type) {
-                core.db.markRedacted(acc.id, content.optString("redacts"))
+                // Matrix 1.7+ 允许在 redaction 的 content.reason 里说明移除原因；
+                // 不少客户端也会把原因放在 m.relates_to 里。两个位置都要认。
+                val rid = content.optString("redacts").ifEmpty {
+                    content.optJSONObject("m.relates_to")?.optString("event_id").orEmpty()
+                }
+                val reason = content.optString("reason").ifEmpty {
+                    content.optJSONObject("m.relates_to")?.optString("reason").orEmpty()
+                }
+                core.db.markRedacted(acc.id, rid, reason, sender)
                 core.dispatchMessages(acc.id, roomId)
                 continue
             }
@@ -1128,6 +1189,7 @@ class MatrixBackend(
             } else {
                 fillFromContent(m, content.optString("msgtype"), content, m.senderName)
             }
+            if (m.kind == "skip") continue
             if (m.outgoing) {
                 // 本机刚发的投票回显可能比 send 回调先到：先按“同问题、同发送者”的本地卡片绑定，
                 // 否则服务器回显会被当成第二条投票，界面上就出现一张有选项、一张空白的“投票”。
@@ -2082,11 +2144,11 @@ class MatrixBackend(
                 val next = r.optString("end", "")
                 if (next.isEmpty() || next == from) historyDone.add(s.peerId) else historyEnd[s.peerId] = next
                 val chunk = r.optJSONArray("chunk") ?: return@execute
-                val redacted = redactionIds(chunk)
+                val redacted = redactions(chunk)
                 for (i in chunk.length() - 1 downTo 0) {
                     insertHistoryEvent(s, chunk.optJSONObject(i) ?: continue, redacted)
                 }
-                for (id in redacted) core.db.markRedacted(acc.id, id)
+                for ((id, r) in redacted) core.db.markRedacted(acc.id, id, r.reason, r.by)
                 core.dispatchMessages(acc.id, s.peerId)
             } catch (_: Exception) {
             } finally {
@@ -2107,7 +2169,7 @@ class MatrixBackend(
                     "/messages?dir=b&limit=50&from=" + enc(from)
                 val r = raw("GET", path, null)
                 val chunk = r.optJSONArray("chunk") ?: break
-                val redacted = redactionIds(chunk)
+                val redacted = redactions(chunk)
                 var reachedKnown = false
                 for (i in 0 until chunk.length()) {
                     val ev = chunk.optJSONObject(i) ?: continue
@@ -2118,7 +2180,7 @@ class MatrixBackend(
                     }
                     insertHistoryEvent(s, ev, redacted)
                 }
-                for (id in redacted) core.db.markRedacted(acc.id, id)
+                for ((id, r) in redacted) core.db.markRedacted(acc.id, id, r.reason, r.by)
                 if (reachedKnown) break
                 val next = r.optString("end", "")
                 if (next.isEmpty() || next == from) break
@@ -2133,23 +2195,31 @@ class MatrixBackend(
         }
     }
 
-    private fun redactionIds(chunk: JSONArray): MutableSet<String> {
-        val out = HashSet<String>()
+    private data class Redaction(val reason: String, val by: String)
+
+    private fun redactions(chunk: JSONArray): MutableMap<String, Redaction> {
+        val out = HashMap<String, Redaction>()
         for (i in 0 until chunk.length()) {
             val ev = chunk.optJSONObject(i) ?: continue
-            if ("m.room.redaction" == ev.optString("type")) {
-                val id = ev.optJSONObject("content")?.optString("redacts").orEmpty()
-                if (id.isNotEmpty()) out.add(id)
+            if ("m.room.redaction" != ev.optString("type")) continue
+            val c = ev.optJSONObject("content") ?: continue
+            val id = c.optString("redacts").ifEmpty {
+                c.optJSONObject("m.relates_to")?.optString("event_id").orEmpty()
             }
+            if (id.isEmpty()) continue
+            val reason = c.optString("reason").ifEmpty {
+                c.optJSONObject("m.relates_to")?.optString("reason").orEmpty()
+            }
+            out[id] = Redaction(reason, ev.optString("sender"))
         }
         return out
     }
 
     /** 历史消息入库：不通知、不改会话预览，只补本地记录。 */
-    private fun insertHistoryEvent(s: Session, ev: JSONObject, redacted: Set<String>) {
+    private fun insertHistoryEvent(s: Session, ev: JSONObject, redacted: Map<String, Redaction>) {
         var et = ev.optString("type")
         val eid = ev.optString("event_id")
-        if (eid.isEmpty() || redacted.contains(eid)) return
+        if (eid.isEmpty() || redacted.containsKey(eid)) return
         if (!isRenderable(et)) return
         if (core.db.exists(acc.id, eid)) return
         val evTs = ev.optLong("origin_server_ts")
@@ -2190,6 +2260,7 @@ class MatrixBackend(
         } else {
             fillFromContent(m, mt, c, m.senderName)
         }
+        if (m.kind == "skip") return
         core.db.insert(m)
         eventTs[s.peerId + "|" + eid] = m.ts
     }
@@ -3469,6 +3540,17 @@ class MatrixBackend(
         @JvmStatic
         fun encSeg(seg: String): String = Uri.encode(seg)
 
+        /** 新登录设备带上类型和机型，其他客户端/织语设备管理都能看出是手机还是电脑。 */
+        @JvmStatic
+        private fun deviceDisplayName(): String {
+            val cfg = android.content.res.Resources.getSystem().configuration
+            val type = if (cfg.smallestScreenWidthDp >= 600) "平板" else "手机"
+            val maker = android.os.Build.MANUFACTURER.orEmpty().trim()
+            val model = android.os.Build.MODEL.orEmpty().trim()
+            val hw = listOf(maker, model).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { "Android" }
+            return "织语 · $type · $hw"
+        }
+
         // ---------------------------------------------------------------- 静态：登录/注册
 
         /** 用域名或 URL 解析真实 homeserver 地址（支持 .well-known）。 */
@@ -3522,7 +3604,7 @@ class MatrixBackend(
             ident.put("user", user)
             body.put("identifier", ident)
             body.put("password", password)
-            body.put("initial_device_display_name", "织语 WeaveChat")
+            body.put("initial_device_display_name", deviceDisplayName())
             val c = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS).build()
             val req = Request.Builder()
@@ -3554,7 +3636,7 @@ class MatrixBackend(
             val body = JSONObject()
             body.put("username", user)
             body.put("password", password)
-            body.put("initial_device_display_name", "织语 WeaveChat")
+            body.put("initial_device_display_name", deviceDisplayName())
             if ("__dummy__" == token || token.isNullOrEmpty()) {
                 val auth = JSONObject()
                 auth.put("type", "m.login.dummy")
@@ -3610,7 +3692,7 @@ class MatrixBackend(
             val body = JSONObject()
             body.put("type", "m.login.token")
             body.put("token", token)
-            body.put("initial_device_display_name", "织语 WeaveChat")
+            body.put("initial_device_display_name", deviceDisplayName())
             val c = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS).build()
             val req = Request.Builder()

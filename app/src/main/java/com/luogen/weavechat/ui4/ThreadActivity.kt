@@ -2371,6 +2371,12 @@ class ThreadActivity : Activity(), Core.Listener {
             editRemark()
         }
         s.item(Glyph.SEARCH, "查找聊天记录", Theme.INK) { openSearch() }
+        s.item(Glyph.HASH, "本会话投票", Theme.INK) {
+            val i = Intent(this, PollCenterActivity::class.java)
+            i.putExtra("account", account.id)
+            i.putExtra("peer", session.peerId)
+            startActivity(i)
+        }
         s.item(Glyph.IMAGE, "聊天背景", Theme.INK) { backgroundMenu() }
         s.item(Glyph.CHAT, "聊天气泡", Theme.INK) {
             Appearance.showBubblePicker(this, core.chatPrefs, account.id, session.peerId, Runnable {
@@ -4139,8 +4145,15 @@ class ThreadActivity : Activity(), Core.Listener {
             return
         }
         if (m.state == "redacted") {
-            val s = Sheet.of(this).title("已撤回的消息")
-            s.note("这条消息已经被发送者撤回，正文不再显示，也不能编辑、转发或复制。")
+            val rex = extraOf(m)
+            val reason = rex?.optString("redactReason").orEmpty()
+            val by = rex?.optString("redactedBy").orEmpty()
+            val s = Sheet.of(this).title("已移除的消息")
+            s.note(
+                "这条消息已经被移除，正文不再显示，也不能编辑、转发或复制。" +
+                    (if (by.isNotEmpty()) "\n\n操作人：" + by else "") +
+                    (if (reason.isNotEmpty()) "\n移除原因：" + reason else "\n对方没有填写移除原因。")
+            )
             s.danger(Glyph.TRASH, "从本机删除这条记录") {
                 core.db.deleteMessage(account.id, m.id)
                 reload(false)
@@ -4946,6 +4959,8 @@ class ThreadActivity : Activity(), Core.Listener {
         val locationTitle: TextView
         val locationMeta: TextView
         val locationStop: TextView
+        val locationOpen: TextView
+        val locationExt: TextView
         val caption: TextView
         val extraBox: LinearLayout
         val av: Ui.Avatar
@@ -5192,9 +5207,11 @@ class ThreadActivity : Activity(), Core.Listener {
             locActions.setPadding(Ui.dp(this@ThreadActivity, 8f), Ui.dp(this@ThreadActivity, 5f), Ui.dp(this@ThreadActivity, 8f), 0)
             val openMap = Ui.text(this@ThreadActivity, "查看地图", 10.5f, Theme.ACCENT)
             openMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 2f))
+            locationOpen = openMap
             locActions.addView(openMap)
             val extMap = Ui.text(this@ThreadActivity, "外部地图", 10.5f, Theme.SUB)
             extMap.setPadding(0, Ui.dp(this@ThreadActivity, 4f), Ui.dp(this@ThreadActivity, 12f), Ui.dp(this@ThreadActivity, 2f))
+            locationExt = extMap
             locActions.addView(extMap)
             locationStop = Ui.text(this@ThreadActivity, "停止共享", 10.5f, Theme.DANGER)
             locationStop.setPadding(0, Ui.dp(this@ThreadActivity, 4f), 0, Ui.dp(this@ThreadActivity, 2f))
@@ -5550,8 +5567,10 @@ class ThreadActivity : Activity(), Core.Listener {
             } else {
                 caption.visibility = View.GONE
                 if (m.state == "redacted") {
-                    // 独立撤回占位，不会被用户自己发的“消息已撤回”文字混淆。
-                    body.text = "消息撤回"
+                    // 独立移除占位，不会被用户自己发的“消息撤回”文字混淆。
+                    val rex = extraOf(m)
+                    val reason = rex?.optString("redactReason").orEmpty()
+                    body.text = if (reason.isNotEmpty()) "消息已移除\n原因：" + reason else "消息已移除"
                     body.setTextColor(Theme.SUB)
                     body.typeface = Theme.bodyFace
                     body.setOnClickListener(null)
@@ -5675,14 +5694,34 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun bindLocation(m: Msg, h: H) {
         val ex = extraOf(m) ?: JSONObject()
-        val lat = ex.optDouble("lat", Double.NaN)
-        val lon = ex.optDouble("lon", Double.NaN)
+        var lat = ex.optDouble("lat", Double.NaN)
+        var lon = ex.optDouble("lon", Double.NaN)
+        // 其他客户端经常把位置只写成 OpenStreetMap / Google Maps 链接，或者 extra 丢了。
+        // 只要正文里还能解析出坐标，就按位置卡处理，不能直接判成“缺少经纬度”。
         if (lat.isNaN() || lon.isNaN() || lat == 0.0 && lon == 0.0) {
-            // 老客户端只发 geo: 文本时，至少把坐标和原文显示出来，不画假地图。
+            val parsed = latLonFromText(m.body)
+            if (parsed != null) {
+                lat = parsed.first
+                lon = parsed.second
+            }
+        }
+        val hasPoint = !(lat.isNaN() || lon.isNaN() || lat == 0.0 && lon == 0.0)
+        if (!hasPoint) {
+            // 老客户端只发链接或纯文本时，卡片仍然要能长按、能点。
+            // 以前这里直接 return，导致所有监听器都没挂上，用户点“查看地图/外部地图”完全没反应。
             h.locationBox.visibility = View.VISIBLE
             h.locationMap.visibility = View.GONE
             h.locationTitle.text = m.body.ifEmpty { "位置" }
             h.locationMeta.text = "缺少可用的经纬度"
+            h.locationStop.visibility = View.GONE
+            h.locationStop.setOnClickListener(null)
+            h.locationOpen.setOnClickListener { showNoCoordinateLocation(m) }
+            h.locationExt.setOnClickListener { openOriginalLocationLink(m) }
+            h.locationBox.setOnClickListener { showNoCoordinateLocation(m) }
+            h.locationBox.setOnLongClickListener {
+                msgMenu(m)
+                true
+            }
             return
         }
         h.locationBox.visibility = View.VISIBLE
@@ -5717,6 +5756,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 if (bmp != null) h.locationMap.setImageBitmap(bmp) else h.locationMap.setImageBitmap(null)
             }
         }
+        h.locationOpen.setOnClickListener { openMap(m, lat, lon, name) }
+        h.locationExt.setOnClickListener { openExternalMap(lat, lon, name) }
         h.locationBox.setOnClickListener {
             openMap(m, lat, lon, name)
         }
@@ -5741,6 +5782,77 @@ class ThreadActivity : Activity(), Core.Listener {
             }
         } else {
             h.locationStop.setOnClickListener(null)
+        }
+    }
+
+    /** 从 geo:/OSM/Google 链接里尽量解析坐标；解析不到再明确告诉用户。 */
+    private fun latLonFromText(raw: String): Pair<Double, Double>? {
+        if (raw.isBlank()) return null
+        val s = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
+        val patterns = listOf(
+            Regex("geo:(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE),
+            Regex("[?&#](?:mlat|lat)=(-?\\d+(?:\\.\\d+)?)[^\\d-]+(?:mlon|lon)=(-?\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE),
+            Regex("#map=\\d+(?:\\.\\d+)?/(-?\\d+(?:\\.\\d+)?)/(-?\\d+(?:\\.\\d+)?)"),
+            Regex("@(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)(?:,|\\b)")
+        )
+        for (p in patterns) {
+            val hit = p.find(s) ?: continue
+            val a = hit.groupValues[1].toDoubleOrNull() ?: continue
+            val b = hit.groupValues[2].toDoubleOrNull() ?: continue
+            if (a in -90.0..90.0 && b in -180.0..180.0 && !(a == 0.0 && b == 0.0)) return a to b
+        }
+        return null
+    }
+
+    private fun showNoCoordinateLocation(m: Msg) {
+        val sh = Sheet.of(this).title("这条位置没有经纬度")
+        sh.note(
+            "对方发来的位置消息里没有坐标，只有文字或链接。织语不会伪造一个位置。\n\n" +
+                "如果原文里有地图链接，可以用“外部地图”打开原链接；没有链接就只能看到对方发来的文字。"
+        )
+        if (m.body.startsWith("http", true)) {
+            sh.item(Glyph.MAP, "用浏览器打开原链接", Theme.ACCENT) {
+                sh.dismiss()
+                openExternalUrl(m.body)
+            }
+        }
+        sh.item(Glyph.CHAT, "长按菜单 · 复制/转发/收藏", Theme.INK) {
+            sh.dismiss()
+            msgMenu(m)
+        }
+        sh.cancelRow().show()
+    }
+
+    private fun openOriginalLocationLink(m: Msg) {
+        val link = Regex("https?://[^\\s]+").find(m.body)?.value
+        if (link != null) {
+            openExternalUrl(link)
+        } else {
+            Ui.notice(this, "对方这条位置没有经纬度，也没有可打开的地图链接")
+        }
+    }
+
+    private fun openExternalUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            Ui.notice(this, "没有可打开这个链接的应用")
+        }
+    }
+
+    private fun openExternalMap(lat: Double, lon: Double, name: String) {
+        val label = Uri.encode(name.ifEmpty { "位置" })
+        val geo = Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, geo))
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/?mlat=$lat&mlon=$lon#map=16/$lat/$lon"))
+                )
+            } catch (_: Exception) {
+                Ui.notice(this, "没有可打开地图的应用")
+            }
         }
     }
 

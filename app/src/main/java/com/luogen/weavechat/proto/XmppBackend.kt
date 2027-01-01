@@ -118,6 +118,8 @@ class XmppBackend(
     private val mucBound = Collections.synchronizedMap(WeakHashMap<MultiUserChat, Boolean>())
     @Volatile private var omemo: OmemoManager? = null
     @Volatile private var omemoReady = false
+    @Volatile private var omemoInfo = "尚未初始化"
+    @Volatile private var omemoLastError = ""
     private val omemoSupport = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     /** 同一条连接只挂一次“解密失败兜底”监听；换设备 ID 重试会重复调用初始化。 */
     private val omemoFallbackBound = Collections.synchronizedMap(WeakHashMap<AbstractXMPPConnection, Boolean>())
@@ -279,7 +281,7 @@ class XmppBackend(
                     SignalOmemoService.acknowledgeLicense()
                     SignalOmemoService.setup()
                 }
-                startOmemoManager(c, null, 0)
+                startOmemoManager(c, omemoDeviceId(), 0)
             } catch (e: Exception) {
                 omemoReady = false
                 // 不把“明文兜底”说成成功；保留真实原因，便于用户/我们继续排查。
@@ -317,9 +319,10 @@ class XmppBackend(
         }
     }
 
-    private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int?, attempt: Int) {
-        val om = if (deviceId == null) OmemoManager.getInstanceFor(c)
-                 else OmemoManager.getInstanceFor(c, deviceId)
+    private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int, attempt: Int) {
+        omemoReady = false
+        omemo = null
+        val om = OmemoManager.getInstanceFor(c, deviceId)
         om.setTrustCallback(object : OmemoTrustCallback {
             override fun getTrust(device: OmemoDevice, fingerprint: OmemoFingerprint): TrustState =
                 TrustState.trusted
@@ -364,11 +367,11 @@ class XmppBackend(
         if (omemoFallbackBound.put(c, true) == null) c.addAsyncStanzaListener({ stanza ->
             val raw = stanza as? Message ?: return@addAsyncStanzaListener
             if (raw.type != Message.Type.chat && raw.type != Message.Type.normal) return@addAsyncStanzaListener
-            if (!raw.body.isNullOrEmpty()) return@addAsyncStanzaListener
             val enc = raw.getExtension<org.jivesoftware.smack.packet.ExtensionElement>(
                 "encrypted", "eu.siacs.conversations.axolotl"
             )
             if (enc == null) return@addAsyncStanzaListener
+            // 带 fallback 正文也算加密消息：正文可能只是“你的客户端不支持”，不能因为它非空就跳过兜底。
             val sid = raw.stanzaId ?: return@addAsyncStanzaListener
             val from = raw.from?.asEntityBareJidIfPossible()?.toString() ?: return@addAsyncStanzaListener
             if (from == acc.userId) return@addAsyncStanzaListener
@@ -404,6 +407,35 @@ class XmppBackend(
             override fun initializationFinished(manager: OmemoManager) {
                 omemo = manager
                 omemoReady = true
+                omemoLastError = ""
+                val fp = try { manager.ownFingerprint?.toString().orEmpty() } catch (_: Exception) { "" }
+                val devices = try {
+                    manager.getDevicesOf(JidCreate.entityBareFrom(acc.userId)).joinToString(",") { it.deviceId.toString() }
+                } catch (_: Exception) { "" }
+                omemoInfo = "设备 ID ${manager.ownDevice.deviceId}" +
+                    (if (fp.isEmpty()) "" else "\n指纹 $fp") +
+                    (if (devices.isEmpty()) "\n设备列表 读取失败" else "\n设备列表 $devices")
+                // 服务器 PEP 设备列表必须包含本机设备。旧版本随机设备 ID / 半途失败
+                // 会留下“本机不在列表里”的状态：对方客户端因此以为我们没有 OMEMO，
+                // 发回 “your client doesn't seem to support that”。这里自查并重发。
+                val ownId = manager.ownDevice.deviceId
+                val listed = try {
+                    manager.getDevicesOf(JidCreate.entityBareFrom(acc.userId))
+                } catch (_: Exception) {
+                    emptySet<OmemoDevice>()
+                }
+                if (attempt < 2 && listed.isNotEmpty() && listed.none { it.deviceId == ownId }) {
+                    omemoReady = false
+                    omemoLastError = "服务器设备列表里没有本机，正在重新发布"
+                    core.toast("OMEMO 设备列表缺少本机，正在重新发布…")
+                    Thread({
+                        try { manager.purgeDeviceList() } catch (_: Exception) {}
+                        if (wantConnected && con === c && c.isConnected) {
+                            startOmemoManager(c, deviceId, attempt + 1)
+                        }
+                    }, "omemo-selfcheck").start()
+                    return
+                }
                 core.setState(acc.id, Core.ST_ONLINE, "已连接（OMEMO 已就绪）")
             }
 
@@ -425,37 +457,58 @@ class XmppBackend(
                         try {
                             Thread.sleep(1500L * (attempt + 1))
                             if (wantConnected && con === c && c.isConnected && c.isAuthenticated) {
-                                startOmemoManager(c, null, attempt + 1)
+                                startOmemoManager(c, deviceId, attempt + 1)
                             }
                         } catch (_: Exception) {
                         }
                     }, "omemo-retry").start()
                     return
                 }
-                if (attempt == 0 && duplicateKey) {
-                    // 换一个设备 ID 后重新发布；新 ID 记在本地，下一次启动继续用它，
-                    // 不会每开一次 App 就多出一个设备。
-                    val fresh = omemoDeviceId()
-                    core.toast("OMEMO 旧密钥冲突，正在换新设备 ID 重试…")
-                    try {
-                        startOmemoManager(c, fresh, attempt + 1)
+                if (attempt == 0) {
+                    // 服务器上残留的旧设备/旧 bundle 与新本地密钥冲突时，先清掉本设备的
+                    // PEP 设备列表和 bundle，再用同一个持久化设备 ID 重新发布。
+                    // 不能再随机换 ID：每换一次，对方客户端就会多出一台永远收不到消息的“幽灵设备”。
+                    val conflict = duplicateKey || text.contains("bundle") || text.contains("device list") ||
+                        text.contains("prekey") || text.contains("pre-key")
+                    if (conflict) {
+                        omemoLastError = "旧密钥冲突，正在重建服务器设备列表"
+                        core.toast("OMEMO 正在清理旧设备密钥并重新发布…")
+                        Thread({
+                            try {
+                                om.purgeDeviceList()
+                            } catch (e: Exception) {
+                                omemoLastError = "清理失败：" + shortMsg(e)
+                            }
+                            if (con === c && c.isConnected) {
+                                startOmemoManager(c, deviceId, attempt + 1)
+                            }
+                        }, "omemo-republish").start()
                         return
-                    } catch (_: Exception) {
                     }
                 }
                 omemoReady = false
-                core.toast("OMEMO 没初始化成功：" + shortMsg(cause) + "。加密消息不会降级成明文")
+                omemoLastError = shortMsg(cause)
+                core.toast("OMEMO 没初始化成功：" + omemoLastError + "。加密消息不会降级成明文")
             }
         })
     }
 
     private fun omemoDeviceId(): Int {
+        // 设备 ID 必须按账号持久化且永远稳定。旧代码只在“密钥冲突”后才用这个值，
+        // 日常启动走 Smack 默认管理器，容易在重装/清数据后反复生成新设备，
+        // 对方就会一直看到一台没有 bundle 的幽灵设备，最后发回“你的客户端不支持 OMEMO”。
         val sp = app.getSharedPreferences("weavechat-omemo", android.content.Context.MODE_PRIVATE)
-        val saved = sp.getInt("device_id", 0)
+        val key = "device_id:" + acc.id
+        val saved = sp.getInt(key, 0)
         if (saved > 0) return saved
-        var id = OmemoManager.randomDeviceId()
-        while (id == 0) id = OmemoManager.randomDeviceId()
-        sp.edit().putInt("device_id", id).apply()
+        // 兼容旧版本保存过的全局 ID；新账号必须各自有独立 ID。
+        val legacy = sp.getInt("device_id", 0)
+        val id = if (legacy > 0) legacy else {
+            var v = OmemoManager.randomDeviceId()
+            while (v == 0) v = OmemoManager.randomDeviceId()
+            v
+        }
+        sp.edit().putInt(key, id).apply()
         return id
     }
 
@@ -693,11 +746,51 @@ class XmppBackend(
         }
     }
 
+    /**
+     * XEP-0424 撤回 / XEP-0425 群内审核移除。其他客户端可能附带 reason，
+     * 也可能只发一个 retract；两种都要能显示“谁移除了哪条、为什么”。
+     */
+    private fun takeRetraction(m: Message, fromBare: String): Boolean {
+        val direct = m.getExtension("retract", "urn:xmpp:message-retract:1")
+            as? StandardExtensionElement
+        val moderated = m.getExtension("moderated", "urn:xmpp:message-moderate:1")
+            as? StandardExtensionElement
+        if (direct == null && moderated == null) return false
+        val retract = direct ?: moderated?.getFirstElement("retract")
+        val target = retract?.getAttributeValue("id").orEmpty()
+        if (target.isEmpty()) return false
+        val reason = retract?.getFirstElement("reason")?.text
+            ?: moderated?.getFirstElement("reason")?.text
+            ?: m.body.orEmpty().takeIf { !it.contains("retract", true) && !it.contains("deleted", true) }.orEmpty()
+        core.db.markRedacted(acc.id, target, reason.orEmpty(), fromBare)
+        core.dispatchMessages(acc.id, fromBare)
+        return true
+    }
+
     /** 对方发来的消息（包括 carbon 副本）。 */
+    private fun hasOmemoEncrypted(m: Message): Boolean {
+        return try {
+            for (e in m.extensions) {
+                if (e.elementName.equals("encrypted", true) &&
+                    e.namespace == "eu.siacs.conversations.axolotl"
+                ) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun handleAnyMessage(m: Message?, fromBare: String?, outgoing: Boolean = false) {
         if (m == null || fromBare == null) return
+        // OMEMO 的密文 stanza 往往还带一段 fallback 正文
+        // （Conversations 会写“I sent you an OMEMO encrypted message...”）。
+        // 这段正文不是对方真正发的内容，绝不能再当普通文字入库；解密交给 OMEMO 监听器，
+        // 解不开由下面的 6 秒兜底写“无法解密”，不能把“您的客户端不支持”冒充成对方的话。
+        if (hasOmemoEncrypted(m)) return
         if (takeCallEvent(m, fromBare, outgoing)) return
         if (takeWeaveEvent(m, fromBare, outgoing, if (outgoing) acc.userId else fromBare)) return
+        if (takeRetraction(m, fromBare)) return
         val geoExt = geoUriOf(m)
         val rawBody = m.body.orEmpty()
         // 多数 XMPP 客户端发位置时没有 XEP-0080，而是直接把 “geo:lat,lon?q=...” 当正文。
@@ -2366,6 +2459,33 @@ class XmppBackend(
         } else {
             cb.onErr("没有可用的 JID")
         }
+    }
+
+    /** 「我 → 加密诊断」里显示 XMPP 的真实 OMEMO 状态，而不是只写“支持”。 */
+    fun omemoDiagnostics(): String {
+        val om = omemo
+        return "协议：XMPP OMEMO (eu.siacs.conversations.axolotl)\n" +
+            "状态：" + (if (omemoReady) "已就绪" else "未就绪") + "\n" +
+            (if (omemoInfo.isNotEmpty()) omemoInfo + "\n" else "") +
+            (if (omemoLastError.isNotEmpty()) "最近错误：" + omemoLastError + "\n" else "") +
+            "说明：设备 ID 必须稳定；对方只有在你的服务器设备列表里看到它，才会发加密消息。"
+    }
+
+    /** 手动重建：删掉本设备在服务器上的旧 bundle/设备列表，再重新发布。 */
+    fun rebuildOmemo(): Boolean {
+        val om = omemo ?: return false
+        val c = con ?: return false
+        if (!c.isConnected) return false
+        Thread({
+            try {
+                om.purgeDeviceList()
+                startOmemoManager(c, omemoDeviceId(), 1)
+            } catch (e: Exception) {
+                omemoLastError = shortMsg(e)
+                core.toast("重建 OMEMO 失败：" + shortMsg(e))
+            }
+        }, "omemo-rebuild").start()
+        return true
     }
 
     override fun capabilityNote(): String =

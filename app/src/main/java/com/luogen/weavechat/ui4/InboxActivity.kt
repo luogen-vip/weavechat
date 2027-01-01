@@ -866,6 +866,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             i.putExtra("account", account.id)
             startActivity(i)
         }
+        s.item(Glyph.USERS, "附近设备 / 局域网聊天", Theme.ACCENT) {
+            startActivity(Intent(this, NearbyActivity::class.java))
+        }
         s.group("外观与设置")
         s.item(
             if (Theme.dark) Glyph.SUN else Glyph.MOON,
@@ -900,6 +903,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             discover?.openCreate()
         }
         s.item(Glyph.USERS, "看我的资料", Theme.INK) { switchTab(2) }
+        s.item(Glyph.USERS, "附近设备 / 局域网聊天", Theme.ACCENT) {
+            startActivity(Intent(this, NearbyActivity::class.java))
+        }
         s.cancelRow().show()
     }
 

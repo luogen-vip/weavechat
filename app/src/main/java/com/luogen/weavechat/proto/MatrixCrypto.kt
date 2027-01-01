@@ -550,7 +550,7 @@ internal class MatrixCrypto private constructor(
         return out
     }
 
-    /** 接受一个验证请求并启动 SAS；返回三位数字（未就绪时为空）。调用方负责在后台线程跑。 */
+    /** 接受一个验证请求；SAS 由发起方启动，接收方只等待 start。返回已有三位数字（未就绪时为空）。 */
     @Synchronized
     /** 本机加密库里记录的设备信任状态：true=已验证（交叉签名或本机信任）。 */
     fun deviceTrust(userId: String): Map<String, Boolean> {
@@ -569,14 +569,16 @@ internal class MatrixCrypto private constructor(
         try {
             val r = findRequest(flowId) ?: throw IllegalStateException("这个验证请求已经失效")
             if (!r.isReady()) throw IllegalStateException("对方还没准备好，过几秒再试")
+            // Matrix SAS 规范：接收方只发 accept；m.key.verification.start 必须由
+            // 发起方发送。以前接收方 accept 后也 start，双方各自开一套 SAS，
+            // 结果就是界面一直停在“等待对方”，永远对不上数字。
             sendOutgoing(r.accept(listOf("m.sas.v1")))
-            val st = r.startSasVerification()
-            if (st != null) {
-                if (st.sas != null) sasMap[flowId] = st.sas
-                sendOutgoing(st.request)
-            }
-            val sas = sasMap[flowId]
+            // 有些客户端（包括织语自己）会在 accept 回执到达前就发 start；
+            // 这里只读取已经存在的 SAS，不主动再开一套。
+            val v = machine.getVerification(acc.userId, flowId)
+            val sas = v?.asSas()
             if (sas != null) {
+                sasMap[flowId] = sas
                 val d = sas.getDecimals()
                 if (d != null) out.addAll(d)
             }

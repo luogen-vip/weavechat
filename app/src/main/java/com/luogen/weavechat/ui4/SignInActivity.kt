@@ -53,6 +53,8 @@ class SignInActivity : Activity() {
     private var linkMode: String? = null
     private var linkServer: String? = null
     private var linkUser: String? = null
+    private var linkPeer: String? = null
+    private var linkAccount: String? = null
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -63,6 +65,8 @@ class SignInActivity : Activity() {
         val addMode = intent.getBooleanExtra("add", false) || fromLink
         val proto = intent.getStringExtra("protocol")
         if (Account.P_XMPP == proto) xmpp = true
+        // weavechat://chat 或标准地址只用来打开一个已有会话；已经登录时不能把用户踢回登录页。
+        if (openLinkedChat(core)) return
         if (!addMode && core.accounts.current() != null) {
             goInbox()
             return
@@ -76,24 +80,98 @@ class SignInActivity : Activity() {
      */
     private fun readLink(intent: Intent?): Boolean {
         val d = intent?.data ?: return false
-        if (!"weavechat".equals(d.scheme, true)) return false
-        val mode = d.host?.lowercase() ?: return false
-        if (mode != "login" && mode != "register" && mode != "add") return false
-        linkMode = mode
-        linkServer = d.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
-        linkUser = d.getQueryParameter("user")?.trim()?.takeIf { it.isNotEmpty() }
-        val p = d.getQueryParameter("protocol")?.lowercase()
-        when (p) {
-            "xmpp" -> xmpp = true
-            "matrix" -> xmpp = false
-            else -> {
-                val s = linkServer
-                if (!s.isNullOrEmpty()) {
-                    if (ServerLinks.knownXmpp(s) != null) xmpp = true
-                    else if (ServerLinks.knownMatrix(s) != null) xmpp = false
+        when (d.scheme?.lowercase()) {
+            "weavechat" -> {
+                val mode = d.host?.lowercase() ?: return false
+                if (mode == "chat") {
+                    linkMode = "chat"
+                    linkPeer = d.getQueryParameter("peer")?.trim()?.takeIf { it.isNotEmpty() }
+                    linkAccount = d.getQueryParameter("account")?.trim()?.takeIf { it.isNotEmpty() }
+                    linkServer = d.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
+                    return linkPeer != null
                 }
+                if (mode != "login" && mode != "register" && mode != "add") return false
+                linkMode = mode
+                linkServer = d.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
+                linkUser = d.getQueryParameter("user")?.trim()?.takeIf { it.isNotEmpty() }
+                linkPeer = d.getQueryParameter("peer")?.trim()?.takeIf { it.isNotEmpty() }
+                val p = d.getQueryParameter("protocol")?.lowercase()
+                when (p) {
+                    "xmpp" -> xmpp = true
+                    "matrix" -> xmpp = false
+                    else -> {
+                        val s = linkServer
+                        if (!s.isNullOrEmpty()) {
+                            if (ServerLinks.knownXmpp(s) != null) xmpp = true
+                            else if (ServerLinks.knownMatrix(s) != null) xmpp = false
+                        }
+                    }
+                }
+                return true
             }
+            "xmpp" -> {
+                // RFC 6120/5122: xmpp:user@example.com 或 xmpp:example.com
+                xmpp = true
+                linkMode = "login"
+                val raw = (d.schemeSpecificPart ?: d.path.orEmpty()).trim().trimStart('/')
+                if (raw.isEmpty()) return false
+                val at = raw.indexOf('@')
+                if (at > 0) {
+                    linkUser = raw.substring(0, at)
+                    linkServer = raw.substring(at + 1).substringBefore('?').substringBefore('/')
+                } else {
+                    linkServer = raw.substringBefore('?').substringBefore('/')
+                }
+                return true
+            }
+            "matrix" -> {
+                xmpp = false
+                linkMode = "login"
+                val raw = java.net.URLDecoder.decode(
+                    (d.schemeSpecificPart ?: d.path.orEmpty()).trim().trimStart('/'), "UTF-8"
+                )
+                // matrix:u/@user:server 或 matrix:u/user:server
+                val user = raw.removePrefix("u/").removePrefix("@")
+                if (user.contains(':')) {
+                    linkUser = user.substringBefore(':')
+                    linkServer = user.substringAfter(':').substringBefore('?')
+                    return linkUser!!.isNotEmpty() && linkServer!!.isNotEmpty()
+                }
+                return false
+            }
+            "https" -> {
+                if (!"matrix.to".equals(d.host, true)) return false
+                xmpp = false
+                linkMode = "login"
+                val frag = d.fragment.orEmpty().removePrefix("/")
+                val user = when {
+                    frag.startsWith("@") -> frag.removePrefix("@")
+                    frag.startsWith("u/") -> frag.removePrefix("u/").removePrefix("@")
+                    else -> ""
+                }.substringBefore('?')
+                if (user.contains(':')) {
+                    linkUser = user.substringBefore(':')
+                    linkServer = user.substringAfter(':')
+                    return linkUser!!.isNotEmpty() && linkServer!!.isNotEmpty()
+                }
+                return false
+            }
+            else -> return false
         }
+    }
+
+    /** 已登录时处理 weavechat://chat 或带 peer 的链接，直接进入对应会话。 */
+    private fun openLinkedChat(core: Core): Boolean {
+        val peer = linkPeer ?: return false
+        val acc = core.accounts.get(linkAccount ?: core.accounts.current()?.id ?: "") ?: return false
+        val s = core.db.session(acc.id, peer) ?: return false
+        val i = Intent(this, ThreadActivity::class.java)
+        i.putExtra("account", acc.id)
+        i.putExtra("peer", peer)
+        i.putExtra("name", s.name)
+        i.putExtra("kind", if (s.kind == "group") "group" else "chat")
+        startActivity(i)
+        finish()
         return true
     }
 
@@ -101,6 +179,7 @@ class SignInActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!readLink(intent)) return
+        if (openLinkedChat(Core.get(this))) return
         if (::serverField.isInitialized) applyLink()
     }
 

@@ -445,12 +445,17 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         )
     }
 
-    fun markRedacted(accountId: String, msgId: String) {
+    fun markRedacted(accountId: String, msgId: String, reason: String = "", by: String = "") {
         // 不能把正文改成“消息已撤回”：如果用户刚好发了同样一句文字，界面就分不清哪条是真撤回。
         // 这里清空正文并把 state 标成 redacted，由 UI 用独立的撤回占位样式渲染。
+        // 其他客户端可以附带“移除原因/操作人”，保存到 extra 里，长按和占位都能显示。
+        val ex = org.json.JSONObject()
+        ex.put("redacted", true)
+        if (reason.isNotBlank()) ex.put("redactReason", reason.trim())
+        if (by.isNotBlank()) ex.put("redactedBy", by)
         writableDatabase.execSQL(
-            "UPDATE messages SET kind='notice', body='', state='redacted' WHERE account_id=? AND msg_id=?",
-            arrayOf<Any>(accountId, msgId)
+            "UPDATE messages SET kind='notice', body='', state='redacted', extra=? WHERE account_id=? AND msg_id=?",
+            arrayOf<Any>(ex.toString(), accountId, msgId)
         )
     }
 

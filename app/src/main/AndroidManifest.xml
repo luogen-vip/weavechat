@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
@@ -65,6 +67,21 @@
                 <data android:scheme="weavechat" android:host="login" />
                 <data android:scheme="weavechat" android:host="register" />
                 <data android:scheme="weavechat" android:host="add" />
+                <data android:scheme="weavechat" android:host="chat" />
+            </intent-filter>
+            <!-- 标准 XMPP / Matrix 地址：从浏览器或其他 App 点 xmpp:user@server、matrix:u/user:server 能进织语 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="xmpp" />
+                <data android:scheme="matrix" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="matrix.to" />
             </intent-filter>
         </activity>
 
@@ -165,7 +182,9 @@
                 <action android:name="android.intent.action.REBOOT" />
             </intent-filter>
         </receiver>
-            <provider
+            <activity android:name=".ui4.NearbyActivity" android:exported="false" />
+        <activity android:name=".ui4.NearbyThreadActivity" android:exported="false" />
+        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"
             android:exported="false"

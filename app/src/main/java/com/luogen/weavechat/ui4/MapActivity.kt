@@ -77,6 +77,7 @@ class MapActivity : Activity() {
     private var focusLat = Double.NaN
     private var focusLon = Double.NaN
     private var pendingShareMinutes = 0
+    private var pendingLocate = false
     private var searchSeq = 0
     private var lastQueryAt = 0L
     private var searchGen = 0
@@ -273,6 +274,17 @@ class MapActivity : Activity() {
         val llp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 42f))
         llp.gravity = Gravity.CENTER
         mapWrap.addView(loading, llp)
+        // 地图滑到别处后，一键回到“我当前的位置”；不用记住刚才从哪滑走。
+        val recenter = Ui.text(this, "◎", 24f, Theme.ACCENT)
+        recenter.contentDescription = "回到我的当前位置"
+        recenter.gravity = Gravity.CENTER
+        recenter.background = Theme.panel(this, Theme.SURF, Theme.ACCENT, 25f, 1.6f, 4f)
+        Ui.tap(recenter) { locateMe() }
+        val rlp = FrameLayout.LayoutParams(Ui.dp(this, 48f), Ui.dp(this, 48f))
+        rlp.gravity = Gravity.END or Gravity.BOTTOM
+        rlp.rightMargin = Ui.dp(this, 14f)
+        rlp.bottomMargin = Ui.dp(this, 138f)
+        mapWrap.addView(recenter, rlp)
         // 必须先有尺寸再加载页面：反过来会让 WebView 用 0×0 首帧初始化 Leaflet，
         // 地图控件出来了但瓦片一直不铺满。
         // 先探测能最快返回瓦片的 OSM 镜像，再带着 host 加载页面，避免 WebView 对着挂起的连接干等。
@@ -718,6 +730,31 @@ class MapActivity : Activity() {
 
     // ---------------- 操作 ----------------
 
+    private fun locateMe() {
+        if (!LocationHelper.hasPermission(this)) {
+            pendingLocate = true
+            requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                LocationHelper.REQ
+            )
+            return
+        }
+        Ui.notice(this, "正在定位…")
+        LocationHelper.requestOnce(this) { loc ->
+            if (loc == null) {
+                Ui.notice(this, "暂时没有拿到定位。请确认系统定位已开启，或到窗边/室外再试。")
+                return@requestOnce
+            }
+            val lat = loc.latitude
+            val lon = loc.longitude
+            select(lat, lon, "我的位置", String.format(java.util.Locale.US, "%.5f, %.5f", lat, lon))
+            js("focusAt($lat,$lon,16)")
+            js("setPick($lat,$lon,\"我的位置\",16)")
+            searchScroll.visibility = View.GONE
+            meta.text = String.format(java.util.Locale.US, "%.5f, %.5f · 我的位置", lat, lon)
+        }
+    }
+
     private fun askMinutes() {
         if (!LocationHelper.hasPermission(this)) {
             pendingShareMinutes = -1
@@ -831,15 +868,25 @@ class MapActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == LocationHelper.REQ) {
             if (LocationHelper.hasPermission(this)) {
-                if (pendingShareMinutes != 0) {
+                if (pendingLocate) {
+                    pendingLocate = false
+                    locateMe()
+                } else if (pendingShareMinutes != 0) {
                     val m = pendingShareMinutes
                     pendingShareMinutes = 0
                     if (m > 0) startShare(m) else askMinutes()
                 }
             } else {
-                Ui.notice(this, "没有定位权限时仍可浏览地图、搜索地点和分享选点；共享实时位置需要权限。")
+                pendingLocate = false
+                Ui.notice(this, "没有定位权限时仍可浏览地图、搜索地点和分享选点；回到当前位置需要权限。")
             }
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (Sheet.closeTop(this)) return
+        super.onBackPressed()
     }
 
     inner class Bridge {

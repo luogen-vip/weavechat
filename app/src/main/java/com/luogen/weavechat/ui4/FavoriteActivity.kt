@@ -148,4 +148,11 @@ class FavoriteActivity : Activity() {
         i.putExtra("jumpTs", it.ts)
         startActivity(i)
     }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // 弹层优先：返回键先关弹层，再返回上一页。
+        if (Sheet.closeTop(this)) return
+        super.onBackPressed()
+    }
 }

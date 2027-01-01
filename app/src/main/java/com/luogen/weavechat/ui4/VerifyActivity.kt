@@ -123,7 +123,11 @@ class VerifyActivity : Activity() {
                     decimals = dec
                     // 从应用内“立即验证”进来时，直接把这个请求打开；
                     // 对方已就绪就自动接受（只对收到的请求），还没就绪就等下一次轮询。
-                    val wf = wantFlow
+                    // 通知里可能只有 to_device 的 transaction_id（raw:...），
+                    // 真正的 flow id 要等加密库解析后才知道；这里自动落到当前收到的请求上。
+                    val wf = wantFlow?.let { w ->
+                        if (w.startsWith("raw:")) got.firstOrNull { it.getOrNull(5) != "1" }?.get(0) ?: w else w
+                    }
                     if (!autoOpened && wf != null) {
                         val rr = got.firstOrNull { it[0] == wf }
                         if (rr != null && rr.getOrNull(4) == "1") {
@@ -172,7 +176,11 @@ class VerifyActivity : Activity() {
         body.removeAllViews()
         if (rows.isEmpty()) {
             val card = Ui.card(this)
-            val e = Ui.title(this, "现在没有待处理的验证申请", 14f, Theme.INK)
+            val e = Ui.title(
+                this,
+                if (wantFlow?.startsWith("raw:") == true) "正在读取对方发来的验证请求…" else "现在没有待处理的验证申请",
+                14f, Theme.INK
+            )
             card.addView(e)
             val s = Ui.text(
                 this,
@@ -250,7 +258,12 @@ class VerifyActivity : Activity() {
                     act.addView(no, np)
                     card.addView(act)
                 } else {
-                    val wait = Ui.text(this, "已接受，等对方确认…（这一步通常几秒）", 12f, Theme.SUB)
+                    val wait = Ui.text(
+                        this,
+                        "已接受。按 Matrix SAS 规范，下一步等发起方发来 m.key.verification.start，" +
+                            "双方才会出现同一组三位数字；如果一直停在这里，让对方在 Element/FluffyChat 里重新发起一次。",
+                        12f, Theme.SUB
+                    )
                     wait.setPadding(0, Ui.dp(this, 4f), 0, Ui.dp(this, 8f))
                     card.addView(wait)
                     card.addView(btn("取消这次验证", Theme.DANGER) {
@@ -371,5 +384,12 @@ class VerifyActivity : Activity() {
             if (v.contains("cancel")) return "已取消"
             return s
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // 弹层优先：返回键先关弹层，再返回上一页。
+        if (Sheet.closeTop(this)) return
+        super.onBackPressed()
     }
 }

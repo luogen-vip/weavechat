@@ -139,7 +139,8 @@ class DeviceActivity : Activity() {
             card.addView(top)
             val meta = Ui.mono(
                 this,
-                "设备 ID  " + id + "\n" +
+                "设备类型  " + deviceKindLabel(name, current) + "\n" +
+                    "设备 ID  " + id + "\n" +
                     "最近活跃  " + timeText(d.optLong("last_seen_ts", 0L)) +
                     (if (d.optString("last_seen_ip").isNotEmpty()) "\n最近 IP  " + d.optString("last_seen_ip") else ""),
                 10.5f, Theme.SUB
@@ -195,8 +196,37 @@ class DeviceActivity : Activity() {
         }
     }
 
-    private fun renameDevice(id: String, old: String) {
-        val sh = Sheet.of(this).title("修改设备名称")
+    /**
+     * Matrix 的 /devices 只保证 display_name，不提供机型字段。能确定的：
+     * 本机直接读 Build；其他设备按 display_name 里常见的客户端/平台字样判断；
+     * 判断不了就明确写“其他/未知设备”，不猜成手机。
+     */
+    private fun deviceKindLabel(name: String, current: Boolean): String {
+        if (current) {
+            val type = if (resources.configuration.smallestScreenWidthDp >= 600) "平板" else "手机"
+            val maker = android.os.Build.MANUFACTURER.orEmpty().trim()
+            val model = android.os.Build.MODEL.orEmpty().trim()
+            val hw = listOf(maker, model).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { "Android 设备" }
+            return "本机 · Android $type · $hw"
+        }
+        val n = name.lowercase()
+        val desktop = listOf("desktop", "web", "linux", "windows", "macos", "mac os", "电脑", "笔记本", "element web", "cinny")
+        val phone = listOf("android", "iphone", "ipad", "mobile", "phone", "手机", "平板", "fluffychat", "element", "gomuks", "nheko")
+        return when {
+            desktop.any { n.contains(it) } -> "电脑（按设备名称识别）"
+            phone.any { n.contains(it) } -> "手机/平板（按设备名称识别）"
+            else -> "其他/未知设备（服务器未提供机型）"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // 改名/删除弹层打开时，返回键先关弹层，不能直接退回「我」页。
+        if (Sheet.closeTop(this)) return
+        super.onBackPressed()
+    }
+
+    private fun renameDevice(id: String, old: String) {        val sh = Sheet.of(this).title("修改设备名称")
         val f = Ui.field(this, "设备名称", "例如：我的荣耀手机")
         f.edit.setText(old)
         sh.custom(f.box)

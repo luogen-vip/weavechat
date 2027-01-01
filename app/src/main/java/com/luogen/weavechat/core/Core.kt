@@ -61,6 +61,7 @@ class Core private constructor(private val app: Context) {
     var openAccount: String? = null   // 当前打开会话所属账号，避免另一个账号的同名会话被误判为“正在看”
 
     private val lastNotify = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastVerifyNotify = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** 已挂到通知栏的消息通知 ID；已读时按会话撤掉，桌面角标才会跟着消失。 */
     private val notifiedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
@@ -839,6 +840,12 @@ class Core private constructor(private val app: Context) {
 
     /** 别的客户端发来设备验证时，不能只躺在「设备验证」页里；要像消息一样弹通知。 */
     fun notifyVerification(accountId: String, flowId: String, userId: String, deviceId: String) {
+        // 同一台设备 20 秒内只提示一次：原始 to_device 预提示和加密库解析完成后的正式请求
+        // 会各来一次，绝不能变成两条通知/两次弹层。
+        val nk = accountId + "|" + userId + "|" + deviceId
+        val now = System.currentTimeMillis()
+        if (now - (lastVerifyNotify[nk] ?: 0L) < 20_000L) return
+        lastVerifyNotify[nk] = now
         // 应用在前台时先让页面弹应用内确认；通知仍然保留，锁屏/后台也能看到。
         for (l in listeners) {
             try { l.onVerificationRequest(accountId, flowId, userId, deviceId) } catch (_: Exception) {}
@@ -848,6 +855,7 @@ class Core private constructor(private val app: Context) {
         ensureNotificationChannels()
         val i = Intent(app, com.luogen.weavechat.ui4.VerifyActivity::class.java)
         i.putExtra("account", accountId)
+        i.putExtra("flow", flowId)
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pi = PendingIntent.getActivity(
             app, ("verify:" + flowId).hashCode(), i,
@@ -881,6 +889,7 @@ class Core private constructor(private val app: Context) {
         ensureNotificationChannels()
         val i = Intent(app, com.luogen.weavechat.ui4.VerifyActivity::class.java)
         i.putExtra("account", accountId)
+        i.putExtra("flow", flowId)
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pi = PendingIntent.getActivity(
             app, ("verify-ready:" + flowId).hashCode(), i,

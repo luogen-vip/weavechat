@@ -20,6 +20,7 @@ import java.util.Locale
 class PollCenterActivity : Activity() {
     private lateinit var core: Core
     private var account: Account? = null
+    private var peerFilter: String = ""
     private lateinit var list: LinearLayout
 
     override fun onCreate(b: Bundle?) {
@@ -28,6 +29,7 @@ class PollCenterActivity : Activity() {
         Theme.window(this)
         core = Core.get(this)
         account = core.accounts.get(intent.getStringExtra("account") ?: "")
+        peerFilter = intent.getStringExtra("peer") ?: ""
         setContentView(build())
         load()
     }
@@ -43,9 +45,12 @@ class PollCenterActivity : Activity() {
         back.setPadding(Ui.dp(this, 2f), 0, Ui.dp(this, 12f), 0)
         back.setOnClickListener { finish() }
         head.addView(back)
-        head.addView(Ui.title(this, "投票中心", 23f, Theme.INK))
+        head.addView(Ui.title(this, if (peerFilter.isEmpty()) "投票中心" else "本会话投票", 23f, Theme.INK))
         col.addView(head)
-        col.addView(Ui.text(this, "这个账号所有聊天的投票，按进行中 / 已结束分组；点一条回到原消息投票或看结果。", 11f, Theme.SUB))
+        col.addView(Ui.text(this,
+            if (peerFilter.isEmpty()) "按群聊 / 房间 / 私聊归类，每个会话再分进行中 / 已结束；点一条回到原消息投票或看结果。"
+            else "只显示这个会话里的投票，分进行中 / 已结束；点一条回到原消息投票或看结果。",
+            11f, Theme.SUB))
         val sc = ScrollView(this)
         list = Ui.col(this)
         sc.addView(list)
@@ -57,7 +62,7 @@ class PollCenterActivity : Activity() {
     private fun load() {
         val acc = account ?: return
         list.removeAllViews()
-        val hits = core.db.searchMessages(acc.id, "", "", "poll", 500)
+        val hits = core.db.searchMessages(acc.id, peerFilter, "", "poll", 500)
         if (hits.isEmpty()) {
             val e = Ui.text(this, "还没有投票", 12f, Theme.SUB)
             e.gravity = Gravity.CENTER
@@ -65,18 +70,37 @@ class PollCenterActivity : Activity() {
             list.addView(e)
             return
         }
-        val open = ArrayList<Pair<Msg, String>>()
-        val closed = ArrayList<Pair<Msg, String>>()
+        // 不能只按全局“进行中/已结束”堆在一起：用户找的是“那个群/这个人”的投票。
+        // 先按 peerId 分组，组内再分进行中与历史；组顺序按最近一条投票时间。
+        val groups = LinkedHashMap<String, MutableList<Msg>>()
+        val names = HashMap<String, String>()
+        val kinds = HashMap<String, String>()
         for (h in hits) {
-            val o = try { JSONObject(h.msg.extra) } catch (_: Exception) { JSONObject() }
-            if (o.optBoolean("closed", false)) closed.add(h.msg to h.sessionName)
-            else open.add(h.msg to h.sessionName)
+            val k = h.msg.peerId
+            groups.getOrPut(k) { ArrayList() }.add(h.msg)
+            names.putIfAbsent(k, h.sessionName.ifEmpty { k })
+            kinds.putIfAbsent(k, h.sessionKind)
         }
-        section("进行中 · ${open.size}", open, Theme.ACCENT)
-        section("已结束 · ${closed.size}", closed, Theme.SUB)
+        for ((peer, msgs) in groups) {
+            val nm = names[peer].orEmpty().ifEmpty { peer }
+            val kind = if (kinds[peer] == "group") "群聊/房间" else "私聊"
+            val gh = Ui.title(this, nm + "  ·  " + kind, 15f, Theme.INK)
+            gh.typeface = Theme.BOLD
+            gh.setPadding(Ui.dp(this, 2f), Ui.dp(this, 16f), 0, Ui.dp(this, 2f))
+            list.addView(gh)
+            val open = ArrayList<Pair<Msg, String>>()
+            val closed = ArrayList<Pair<Msg, String>>()
+            for (m in msgs) {
+                val o = try { JSONObject(m.extra) } catch (_: Exception) { JSONObject() }
+                if (o.optBoolean("closed", false)) closed.add(m to nm)
+                else open.add(m to nm)
+            }
+            section("进行中 · ${open.size}", open, Theme.ACCENT, false)
+            section("已结束 · ${closed.size}", closed, Theme.SUB, false)
+        }
     }
 
-    private fun section(title: String, items: List<Pair<Msg, String>>, color: Int) {
+    private fun section(title: String, items: List<Pair<Msg, String>>, color: Int, showSession: Boolean = true) {
         val t = Ui.title(this, title, 14f, color)
         t.setPadding(Ui.dp(this, 2f), Ui.dp(this, 12f), 0, Ui.dp(this, 5f))
         list.addView(t)
@@ -100,7 +124,7 @@ class PollCenterActivity : Activity() {
             row.addView(q, lp)
             card.addView(row)
             val meta = Ui.mono(this,
-                session.ifEmpty { m.peerId } + " · " +
+                (if (showSession) session.ifEmpty { m.peerId } + " · " else "") +
                     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(m.ts)),
                 8.8f, Theme.SUB)
             meta.setPadding(0, Ui.dp(this, 5f), 0, 0)
@@ -120,5 +144,12 @@ class PollCenterActivity : Activity() {
             lp2.bottomMargin = Ui.dp(this, 8f)
             card.layoutParams = lp2
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // 弹层优先：返回键先关弹层，再返回上一页。
+        if (Sheet.closeTop(this)) return
+        super.onBackPressed()
     }
 }
