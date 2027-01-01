@@ -593,24 +593,22 @@ class DiscoverPane(
                 when (r.joinRule) {
                     "knock" -> " · 需申请"
                     "invite" -> " · 仅邀请"
-                    "restricted" -> " · 仅空间成员"
+                    "restricted" -> " · 需空间成员同意"
                     else -> ""
                 }
             val rn = if (r.name.isEmpty()) r.id else r.name
             val action = when {
                 r.joined -> "进入"
-                r.joinRule == "knock" -> "申请加入"
-                r.joinRule == "invite" || r.joinRule == "restricted" -> "仅邀请"
+                r.joinRule == "knock" || r.joinRule == "restricted" -> "申请加入"
+                r.joinRule == "invite" -> "仅邀请"
                 else -> "加入"
             }
             val run = Runnable {
-                if (!r.joined && (r.joinRule == "invite" || r.joinRule == "restricted")) {
-                    Ui.notice(
-                        context as android.app.Activity,
-                        if (r.joinRule == "restricted") "这个房间只允许空间成员加入，先加入它的空间"
-                        else "这个房间只能由管理员邀请，不能直接申请"
-                    )
+                if (!r.joined && r.joinRule == "invite") {
+                    Ui.notice(context as android.app.Activity, "这个房间只能由管理员邀请，不能直接申请")
                 } else {
+                    // restricted 也先尝试 join；服务器拒绝时会自动 knock，
+                    // 让用户能提交申请而不是只看到“仅邀请”。
                     join(r)
                 }
             }

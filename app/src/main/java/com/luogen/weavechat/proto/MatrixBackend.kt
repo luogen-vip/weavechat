@@ -1807,18 +1807,20 @@ class MatrixBackend(
     fun accountManagementUrl(): String {
         val known = ServerLinks.knownMatrix(acc.host())
         if (known != null && known.manage.isNotEmpty()) return known.manage
-        return "https://" + acc.host() + "/"
+        // 未列出的服务器交给 webLinks() 在后台线程探测；绝不把官网首页冒充账号管理页。
+        return ""
     }
 
-    /** 重置密码 / 重置账户入口；没有独立页面的服务器退到账号管理页。 */
+    /** 已核对服务器的重置密码 / 重置账户入口；自定义服务器用 webLinks() 异步探测。 */
     fun resetAccountUrl(): String {
         val known = ServerLinks.knownMatrix(acc.host())
         if (known != null) {
             if (known.reset.isNotEmpty()) return known.reset
             if (known.manage.isNotEmpty()) return known.manage
         }
-        val manage = accountManagementUrl()
-        return manage
+        // 自定义服务器的重置页要用 webLinks() 在后台线程探测；这里只返回已核对值，
+        // 避免任何调用方在主线程直接发网络请求。
+        return ""
     }
 
     /**
@@ -3290,10 +3292,11 @@ class MatrixBackend(
                 while (s.endsWith("/")) s = s.substring(0, s.length - 1)
                 return s
             }
-            // envs.net 不是独立 Matrix homeserver，它的 Matrix 房间挂在 matrix.org；
-            // 直接连 envs.net 会 403，这里按公开资料转到 matrix.org。
-            if (s.equals("envs.net", true) || s.equals("matrix.envs.net", true)) {
-                return "https://matrix.org"
+            // 用户可能把 Element 网页地址当服务器填。它们不是 homeserver，
+            // 这里换成真正的 Matrix 域，避免连到网页前端后一直登录失败。
+            if (s.equals("chat.mozilla.org", true)) s = "mozilla.org"
+            if (s.equals("app.knoten.chat", true) || s.equals("account.knoten.chat", true)) {
+                s = "matrix.knoten.chat"
             }
             // 有些域名的裸域会 301 到 www，手机网络/IPv6 下这一跳偶尔失败，直接两个都试
             val hosts = if (s.startsWith("www.")) arrayOf(s) else arrayOf(s, "www.$s")

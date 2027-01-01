@@ -41,48 +41,44 @@ object ServerLinks {
         val h = host.lowercase().substringBefore(':')
         return when {
             h == "matrix.org" || h.endsWith(".matrix.org") -> links(
-                login = "https://app.element.io/#/login",
-                register = "https://account.matrix.org/",
-                manage = "https://account.matrix.org/",
-                reset = "https://account.matrix.org/",
-                note = "matrix.org 的账号由 account.matrix.org 统一管理；改密码、看设备、注销都在这里。"
+                login = "https://account.matrix.org/login",
+                register = "https://account.matrix.org/register",
+                manage = "https://account.matrix.org/account/",
+                reset = "https://account.matrix.org/recover",
+                note = "matrix.org 的账号由 account.matrix.org 的 MAS 统一管理；登录、注册、设备、注销和密码恢复都在这里。"
             )
             h == "mozilla.org" || h == "chat.mozilla.org" || h.endsWith(".mozilla.org") ||
                 h == "mozilla.modular.im" || h.endsWith(".modular.im") -> links(
                 login = "https://chat.mozilla.org/#/login",
                 register = "https://chat.mozilla.org/#/register",
-                manage = "https://chat.mozilla.org/account/account",
-                reset = "https://chat.mozilla.org/account/account",
-                note = "Mozilla 聊天账号由 chat.mozilla.org 的账号服务管理，登录会转到 Mozilla 的统一登录。"
+                manage = "https://chat.mozilla.org/account/account/",
+                reset = "https://chat.mozilla.org/account/recover",
+                note = "Mozilla 聊天账号由 chat.mozilla.org 的账号服务管理，登录会转到 Mozilla 的统一登录。其账号恢复页当前显示 Account recovery is disabled；需要重置时只能走 Mozilla 账号支持，客户端无法绕过。"
             )
             h == "matrix.quassel.io" || h == "quassel.io" -> links(
                 login = "https://auth.quassel.io/login",
-                register = "https://auth.quassel.io/register?kind=manage_account",
+                register = "https://auth.quassel.io/register",
                 manage = "https://auth.quassel.io/account/",
                 reset = "https://auth.quassel.io/recover",
-                note = "quassel.io 使用自己的 MAS 账号服务；注册目前可能只接受邀请，以页面说明为准。"
+                note = "quassel.io 使用自己的 MAS 账号服务；注册是否开放以注册页说明为准。"
             )
             h == "tchncs.de" || h == "matrix.tchncs.de" || h.endsWith(".tchncs.de") -> links(
-                login = "https://chat.tchncs.de/#/login",
+                login = "https://auth.matrix.tchncs.de/login",
                 register = "https://auth.matrix.tchncs.de/register",
-                manage = "https://auth.matrix.tchncs.de/account",
+                manage = "https://auth.matrix.tchncs.de/account/",
                 reset = "https://auth.matrix.tchncs.de/recover",
-                note = "tchncs.de 的登录页是 chat.tchncs.de，账号管理在 auth.matrix.tchncs.de。"
+                note = "tchncs.de 的账号登录、注册、管理和重置都在 auth.matrix.tchncs.de。"
             )
             h == "matrix.knoten.chat" || h == "knoten.chat" || h == "app.knoten.chat" ||
                 h.endsWith(".knoten.chat") -> links(
-                login = "https://app.knoten.chat/#/login",
-                register = "https://app.knoten.chat/#/register",
-                manage = "https://app.knoten.chat/#/settings",
-                reset = "https://app.knoten.chat/#/forgot_password",
-                note = "knoten.chat 的网页客户端在 app.knoten.chat；登录、注册、账号设置和重置都在这里。"
+                login = "https://account.knoten.chat/login",
+                register = "https://account.knoten.chat/register",
+                manage = "https://account.knoten.chat/account/",
+                reset = "https://account.knoten.chat/recover",
+                note = "knoten.chat 的账号服务是 account.knoten.chat；app.knoten.chat 只是 Element 网页客户端。该服务器的账号恢复当前显示 Account recovery is disabled。"
             )
-            h == "envs.net" || h == "matrix.envs.net" || h.endsWith(".envs.net") -> links(
-                login = "https://app.element.io/#/login",
-                register = "https://account.matrix.org/",
-                manage = "https://account.matrix.org/",
-                reset = "https://account.matrix.org/",
-                note = "envs.net 自己不是独立 Matrix homeserver；它的公开房间在 matrix.org，账号也按 matrix.org 管理。"
+            h == "envs.net" -> links(
+                note = "envs.net 不是 Matrix homeserver；它的聊天主网络是 XMPP，账号是 shell 账号。请在 XMPP 登录页选择它，不要按 Matrix 登录。"
             )
             else -> null
         }
@@ -94,35 +90,40 @@ object ServerLinks {
         val h = host.lowercase().substringBefore(':')
         return when {
             h == "conversations.im" -> links(
-                login = "https://account.conversations.im/",
-                register = "",
+                login = "https://account.conversations.im/login/",
+                register = "https://web.conversations.im/#converse/register",
                 manage = "https://account.conversations.im/",
-                reset = "https://account.conversations.im/",
-                note = "conversations.im 没有网页注册表单，注册要在 XMPP 客户端内完成；网页只用于登录和账号管理。"
+                reset = "https://account.conversations.im/password-recovery/",
+                note = "conversations.im 的登录和密码恢复在自己的账号站；账号页登录后管理资料。网页注册由 web.conversations.im 的注册页完成。"
             )
             h == "jabber.fr" || h == "jabberfr.org" -> links(
                 register = "https://jabber.fr/inscription/",
                 note = "jabber.fr 只有网页注册入口；它没有网页登录和网页账号管理，登录和改密码请在 XMPP 客户端里做。"
             )
             h == "xmpp.jp" -> links(
+                login = "https://www.xmpp.jp/login",
                 register = "https://www.xmpp.jp/signup?lang=zh-cn",
-                note = "xmpp.jp 有中文网页注册页；它没有网页登录和网页账号管理，登录和改密码请在 XMPP 客户端里做。"
+                manage = "https://www.xmpp.jp/settings",
+                reset = "https://www.xmpp.jp/forgot_password?lang=zh-cn",
+                note = "xmpp.jp 有中文网页登录、注册、设置和找回密码页。"
             )
             h == "jabber.org" -> links(
                 register = "https://register.jabber.org/",
                 note = "jabber.org 已停止公开注册，也没有网页登录和账号管理；已有账号请用 XMPP 客户端登录。"
             )
+            h == "envs.net" || h == "xmpp.envs.net" -> links(
+                note = "envs.net 的聊天主网络是 XMPP，不是 Matrix；账号就是 envs.net 的 shell 账号，用 shell 密码在 XMPP 客户端登录。它没有独立的网页登录、注册或重置页，改密码请走 envs.net 的 shell 账号管理。"
+            )
             else -> null
         }
     }
 
-    /** 未知服务器：只给服务器主页一个入口，不把同一个首页重复成“登录/注册/重置”。 */
+    /** 未知服务器：不提供任何“看起来像账号页”的首页兜底，只在说明里提示去服务器官网确认。 */
     @JvmStatic
     fun fallback(host: String): Links = Links().also {
         val h = host.trim().substringBefore(':')
         if (h.isNotEmpty()) {
-            it.manage = "https://$h/"
-            it.note = "没有探测到这台服务器自己的网页登录、注册或重置页；只能先打开服务器主页，再按它的说明操作。"
+            it.note = "没有探测到这台服务器自己的网页登录、注册、账号管理或重置页；请打开 $h 的官网按说明操作，不要把官网首页当成账号页。"
         }
     }
 }

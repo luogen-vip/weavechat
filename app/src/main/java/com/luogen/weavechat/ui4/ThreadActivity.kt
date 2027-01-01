@@ -426,13 +426,13 @@ class ThreadActivity : Activity(), Core.Listener {
                 when (rule) {
                     "knock" -> "这个群需要申请，管理员批准后才能收发消息"
                     "invite" -> "这个群仅限邀请，只有成员能拉人进来"
-                    "restricted" -> "这个群只允许空间成员加入"
+                    "restricted" -> "这个群只允许空间成员加入；可以尝试申请，或先加入它的空间"
                     else -> "这是别人拉你进的群，加入后才能收发消息"
                 },
                 12f, Theme.INK
             )
             invite.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val j = Ui.pill(this, if (rule == "knock") "申请加入" else "加入", true, null)
+            val j = Ui.pill(this, if (rule == "knock" || rule == "restricted") "申请加入" else "加入", true, null)
             j.setOnClickListener {
                 // 点下去必须立刻有反馈：网络慢时按钮变“正在加入…”，不会再像没反应。
                 j.text = "正在加入…"

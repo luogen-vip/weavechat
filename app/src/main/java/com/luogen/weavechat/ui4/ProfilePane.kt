@@ -735,12 +735,41 @@ class ProfilePane(
         s.cancelRow().show()
     }
 
+    /** 自定义服务器的重置页需要异步探测；不能在主线程直接发网络请求。 */
+    private fun openResetAccount(b: MatrixBackend) {
+        val act = context as? Activity ?: return
+        Ui.notice(act, "正在探测这台服务器的重置页…")
+        b.webLinks(object : ChatBackend.Callback<Array<String>> {
+            override fun onOk(value: Array<String>) {
+                post {
+                    val u = value.getOrNull(3).orEmpty()
+                    if (u.isEmpty()) {
+                        Ui.notice(act, "这台服务器没有可用的网页重置页；请先在账号网页登录后找「忘记密码」，或联系管理员")
+                    } else {
+                        openWeb(u, "重置账户")
+                    }
+                }
+            }
+
+            override fun onErr(message: String) {
+                post { Ui.notice(act, "探测重置页失败：" + message) }
+            }
+        })
+    }
+
     private fun openWeb(url: String, title: String) {
         val act = context as? Activity ?: return
-        val i = Intent(act, WebActivity::class.java)
-        i.putExtra("url", url)
-        i.putExtra("title", title)
-        act.startActivity(i)
+        if (url.isEmpty()) {
+            Ui.notice(act, "没有可用的网页地址")
+            return
+        }
+        try {
+            // 账号网页入口（登录、注册、管理、重置）必须用系统默认浏览器。
+            // Element/MAS 会拒绝内置 WebView，显示“Unsupported browser”。
+            act.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        } catch (_: Exception) {
+            Ui.notice(act, "没找到浏览器，复制地址后手动打开：" + url)
+        }
     }
 
     private fun showRecoveryKey() {
@@ -781,6 +810,9 @@ class ProfilePane(
                         post { Ui.notice(act, "创建恢复密钥失败：" + message) }
                     }
                 })
+            }
+            .item(Glyph.INFO, "忘了密码？重置账户 / 重设密码", Theme.INK) {
+                openResetAccount(b)
             }
             .cancelRow().show()
     }
@@ -824,6 +856,9 @@ class ProfilePane(
                         post { Ui.notice(act, "备份失败：" + message) }
                     }
                 })
+            }
+            .item(Glyph.INFO, "恢复密钥丢失？重置账户 / 重设密码", Theme.INK) {
+                openResetAccount(b)
             }
             .cancelRow().show()
     }

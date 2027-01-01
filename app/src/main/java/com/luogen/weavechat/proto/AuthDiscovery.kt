@@ -55,6 +55,17 @@ object AuthDiscovery {
             }
         }
 
+        // MSC2965 / MAS 公开的认证元数据：这是最权威的“账号管理 / 登录 issuer”来源，
+        // 自建 MAS 服务器也能直接读到，不依赖我们预先写死域名。
+        val meta = authMetadata(a.baseUrl)
+        if (meta != null) {
+            val issuer = meta.optString("issuer", "")
+            if (issuer.isNotEmpty()) a.issuer = issuer
+            val account = meta.optString("account_management_uri", "")
+            if (account.isNotEmpty()) a.accountUrl = account
+            a.sso = true
+        }
+
         val ver = getJson(a.baseUrl + "/_matrix/client/versions")
         a.isServer = ver != null && ver.has("versions")
 
@@ -96,11 +107,20 @@ object AuthDiscovery {
                     if (a.accountUrl.isEmpty()) a.accountUrl = "$root/#/settings"
                     a.resetUrl = "$root/#/forgot_password"
                 } else {
-                    // MAS / 自定义登录页：issuer 本身就是登录入口，注册在 /register。
+                    // MAS / 自定义登录页：issuer 根页是登录入口，不是账号管理页。
+                    // 账号管理必须再探 /account、/account/account、/settings，不能把根页当管理页。
                     a.loginUrl = p.url
-                    if (a.accountUrl.isEmpty()) a.accountUrl = issuer
+                    if (a.accountUrl.isEmpty()) {
+                        a.accountUrl = firstValid(
+                            "account",
+                            issuer + "/account",
+                            issuer + "/account/account",
+                            issuer + "/settings",
+                            issuer + "/profile"
+                        ) ?: ""
+                    }
                     val regPage = probePage(issuer + "/register")
-                    a.registerUrl = regPage?.url ?: p.url
+                    if (regPage != null) a.registerUrl = regPage.url
                     a.resetUrl = firstPage(
                         issuer + "/recover",
                         issuer + "/reset",
@@ -121,6 +141,40 @@ object AuthDiscovery {
             // 有些 MAS 的 /recover 就是重置密码；没有就再试常见的重置路径。
             if (a.resetUrl.isEmpty()) {
                 a.resetUrl = firstPage(issuer + "/recover", issuer + "/reset") ?: ""
+            }
+        }
+        // auth_metadata 的 issuer 是权威的 MAS 地址：登录 / 注册 / 重置按 MAS 的真实页面取，
+        // 账号管理直接用 account_management_uri，不被 Element 的 #/settings 覆盖。
+        if (meta != null && a.issuer.isNotEmpty()) {
+            val issuer = trimSlash(a.issuer)
+            // issuer 本身就是 Element Web（chat.mozilla.org 这类）时，它的前端路由是
+            // #/login、#/register、#/forgot_password；不能再探测 /login，SPA 会把未知路径
+            // 也回成 200，结果把真正的 #/ 路由覆盖成 404 页面。
+            val issuerIsWebClient = a.loginUrl.contains("#/")
+            if (!issuerIsWebClient) {
+                val ml = probePage(issuer + "/login")
+                if (ml != null) a.loginUrl = ml.url
+                val mr = firstPage(issuer + "/register", issuer + "/account/register")
+                if (mr != null) a.registerUrl = mr
+                val md = firstPage(issuer + "/recover", issuer + "/reset", issuer + "/forgot_password")
+                if (md != null) a.resetUrl = md
+            }
+            if (a.accountUrl.isNotEmpty() || a.loginUrl.isNotEmpty()) a.webVerified = true
+        }
+        // Element Web + 同域 MAS（如 chat.mozilla.org）：账号管理在 /account/account/，
+        // 重置密码不是 Element 的 #/forgot_password，而是 MAS 的 /account/recover。
+        // 地址从 auth_metadata 的 account_management_uri 推导，避免把用户送进 Element 的旧路由。
+        if (a.loginUrl.contains("#/") && a.accountUrl.isNotEmpty()) {
+            val issuer = trimSlash(a.issuer)
+            val acc = trimSlash(a.accountUrl)
+            val candidate = when {
+                acc.endsWith("/account/account") -> "$issuer/account/recover"
+                acc.endsWith("/account") -> "$issuer/recover"
+                else -> ""
+            }
+            if (candidate.isNotEmpty()) {
+                val p = probePage(candidate)
+                if (p != null) a.resetUrl = p.url
             }
         }
         if (a.loginUrl.isEmpty()) {
@@ -154,12 +208,13 @@ object AuthDiscovery {
         // 已核对过的服务器：网络探测失败或被墙时仍然给出正确地址，而不是退到营销页。
         val known = ServerLinks.knownMatrix(host)
         if (known != null) {
-            if (known.login.isNotEmpty()) a.loginUrl = known.login
-            if (known.register.isNotEmpty()) a.registerUrl = known.register
-            if (known.manage.isNotEmpty()) a.accountUrl = known.manage
-            if (known.reset.isNotEmpty()) a.resetUrl = known.reset
-            if (known.note.isNotEmpty()) a.note = known.note
-            a.webVerified = true
+            // 动态探测到的 auth_metadata 地址优先；静态表只补探测失败的缺口。
+            if (a.loginUrl.isEmpty() && known.login.isNotEmpty()) a.loginUrl = known.login
+            if (a.registerUrl.isEmpty() && known.register.isNotEmpty()) a.registerUrl = known.register
+            if (a.accountUrl.isEmpty() && known.manage.isNotEmpty()) a.accountUrl = known.manage
+            if (a.resetUrl.isEmpty() && known.reset.isNotEmpty()) a.resetUrl = known.reset
+            if (a.note.isEmpty() && known.note.isNotEmpty()) a.note = known.note
+            a.webVerified = !known.isEmpty()
         }
 
         if (a.registerUrl.isEmpty() && a.registerNeedsWeb) {
@@ -212,51 +267,59 @@ object AuthDiscovery {
             a.accountUrl = known.manage
             a.resetUrl = known.reset
             a.note = known.note
-            a.webVerified = true
+            a.webVerified = !known.isEmpty()
             // 已核对过的服务器以事实表为准：没有的入口就是没有，不再去探测营销页。
             return a
         }
 
+        if (a.loginUrl.isEmpty()) {
+            a.loginUrl = firstValid(
+                "login",
+                "https://$host/login",
+                "https://$host/signin",
+                "https://$host/sign-in",
+                "https://$host/web/login"
+            ) ?: ""
+        }
+
         if (a.registerUrl.isEmpty()) {
             val fixed = XMPP_WEB[host.lowercase()]
-            val probe = fixed?.let { probeHtml(it) }
+            val probe = fixed?.let { probePage(it) }
             if (probe != null) {
-                a.registerUrl = probe
+                a.registerUrl = probe.url
                 a.webVerified = true
             }
         }
 
         if (a.registerUrl.isEmpty()) {
-            val candidates = arrayOf(
+            a.registerUrl = firstValid(
+                "register",
                 "https://$host/register",
                 "https://$host/signup",
+                "https://$host/inscription",
                 "https://$host/accounts/register",
                 "https://$host:5281/register"
-            )
-            for (u in candidates) {
-                val ok = probeHtml(u)
-                if (ok != null) {
-                    // 这是注册页，不是网页登录页；只填注册，不要把同一页伪装成登录。
-                    a.registerUrl = ok
-                    a.webVerified = true
-                    break
-                }
-            }
+            ) ?: ""
         }
+        if (a.registerUrl.isNotEmpty()) a.webVerified = true
 
         if (a.accountUrl.isEmpty()) {
-            a.accountUrl = firstPage(
+            a.accountUrl = firstValid(
+                "account",
+                "https://$host/settings",
                 "https://$host/account",
                 "https://$host/accounts",
                 "https://$host/manage",
-                "https://$host/settings"
+                "https://$host/profile"
             ) ?: ""
         }
         if (a.resetUrl.isEmpty()) {
-            a.resetUrl = firstPage(
-                "https://$host/reset",
+            a.resetUrl = firstValid(
+                "reset",
+                "https://$host/forgot_password",
+                "https://$host/password-recovery",
                 "https://$host/recover",
-                "https://$host/forgot_password"
+                "https://$host/reset"
             ) ?: ""
         }
 
@@ -358,6 +421,38 @@ object AuthDiscovery {
             return p.url
         }
         return null
+    }
+
+    /** 只接受标题/路径确实像这个功能的页面，避免把服务器营销首页当登录页。 */
+    private fun firstValid(kind: String, vararg urls: String): String? {
+        for (u in urls) {
+            val p = probePage(u) ?: continue
+            if (looksAuthPage(p, kind)) return p.url
+        }
+        return null
+    }
+
+    private fun looksAuthPage(p: Page, kind: String): Boolean {
+        val title = Regex("<title[^>]*>(.*?)</title>", RegexOption.IGNORE_CASE)
+            .find(p.html)?.groupValues?.getOrNull(1).orEmpty()
+            .replace(Regex("<[^>]+>"), " ").trim().lowercase()
+        val url = p.url.lowercase()
+        val text = (title + " " + url).replace(Regex("[-_/]+"), " ")
+        return when (kind) {
+            "login" -> listOf("log in", "sign in", "login", "登录", "登入").any { text.contains(it) }
+            "register" -> listOf("register", "sign up", "signup", "create an account", "注册", "inscription").any { text.contains(it) }
+            "account" -> listOf("settings", "account", "profile", "manage", "设置", "账号", "帐户").any { text.contains(it) }
+            "reset" -> listOf("reset", "recover", "forgot", "password", "找回密码", "重置").any { text.contains(it) }
+            else -> false
+        }
+    }
+
+    /** MSC2965 / MAS 的公开认证元数据；v1 是正式端点，unstable 兼容旧服务器。 */
+    private fun authMetadata(base: String): JSONObject? {
+        if (base.isEmpty()) return null
+        val b = trimSlash(base)
+        return getJson(b + "/_matrix/client/v1/auth_metadata")
+            ?: getJson(b + "/_matrix/client/unstable/org.matrix.msc2965/auth_metadata")
     }
 
     private fun get(url: String): Response? {

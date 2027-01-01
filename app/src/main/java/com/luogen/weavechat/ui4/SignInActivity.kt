@@ -418,7 +418,7 @@ class SignInActivity : Activity() {
         val defaults = if (xmpp) {
             arrayOf("jabber.org", "jabber.fr", "xmpp.jp")
         } else {
-            arrayOf("matrix.org", "mozilla.org", "envs.net")
+            arrayOf("matrix.org", "mozilla.org", "matrix.knoten.chat")
         }
         for (d in defaults) if (!show.contains(d)) show.add(d)
         while (show.size > 3) show.removeAt(show.size - 1)
@@ -546,7 +546,7 @@ class SignInActivity : Activity() {
         val list = if (xmpp) {
             arrayOf("jabber.org", "jabber.fr", "xmpp.jp", "conversations.im", "jabber.de", "404.city")
         } else {
-            arrayOf("matrix.org", "mozilla.org", "envs.net", "tchncs.de", "converser.eu")
+            arrayOf("matrix.org", "mozilla.org", "matrix.knoten.chat", "tchncs.de", "matrix.quassel.io", "converser.eu")
         }
         for (h in list) {
             if (used.contains(h)) continue
@@ -697,7 +697,7 @@ class SignInActivity : Activity() {
             s.item(Glyph.CHEVRON, "打开它的登录页", Theme.ACCENT) {
                 openPage(
                     url, false,
-                    if (onlySso) "这是它的网页登录页，登录后可以正常使用网页版" else "在网页上登录后，令牌会自动回到客户端"
+                    if (onlySso) "这是它的网页登录页，登录后可以正常使用网页版" else "已用系统浏览器打开登录页；登录完成后回到织语"
                 )
             }
             if (onlySso) s.item(Glyph.COPY, "复制登录地址", Theme.INK) { copy(url) }
@@ -827,9 +827,9 @@ class SignInActivity : Activity() {
             }
             s.item(Glyph.COPY, "复制注册地址", Theme.INK) { copy(url) }
         } else {
-            s.note("没探测到它的网页注册地址。可以先打开服务器主页找「注册 / Sign up」，或者问服务器管理员要邀请。")
-            s.item(Glyph.CHEVRON, "打开服务器主页", Theme.INK) {
-                openPage("https://" + Addr.host(serverField.value()), true, "这是服务器主页，注册入口可能在页面里")
+            s.note("没探测到它的独立网页注册地址；不再用服务器营销首页冒充注册页。可以复制域名后自己确认，或向服务器管理员要邀请。")
+            s.item(Glyph.COPY, "复制服务器域名", Theme.INK) {
+                copy(Addr.host(serverField.value()))
             }
         }
         s.cancelRow().show()
@@ -848,10 +848,10 @@ class SignInActivity : Activity() {
                 if (au != null && au.hasWebRegister()) {
                     openPage(
                         au.registerUrl, true,
-                        if (au.webVerified) "已打开这台服务器的注册页，注册完回来登录" else "这是服务器页面，注册入口可能在页面里"
+                        "已打开这台服务器的注册页，注册完回来登录"
                     )
                 } else {
-                    openPage("https://" + Addr.host(srv), true, "没找到它的注册页，先打开服务器主页找入口")
+                    fail("没有探测到这台 XMPP 服务器的网页注册页；请先用 XMPP 客户端注册，或联系服务器管理员")
                 }
                 return@resolve
             }
@@ -867,7 +867,8 @@ class SignInActivity : Activity() {
             }
             openPage(
                 url, register,
-                if (register) "已打开这台服务器的注册页" else "已打开这台服务器的登录页，拿到令牌会自动回传"
+                if (register) "已用系统浏览器打开这台服务器的注册页；注册完成后回到织语登录"
+                else "已用系统浏览器打开登录页；登录完成后回到织语（网页登录不会自动回传密码）"
             )
         }
     }
@@ -883,39 +884,36 @@ class SignInActivity : Activity() {
         resolve {
             val au = auth
             val url = when {
-                au == null -> "https://" + Addr.host(srv) + "/"
-                au.resetUrl.isNotEmpty() -> au.resetUrl
-                au.accountUrl.isNotEmpty() -> au.accountUrl
-                else -> "https://" + Addr.host(srv) + "/"
+                au == null -> ""
+                else -> au.resetUrl
             }
-            if (au == null || (au.resetUrl.isEmpty() && au.accountUrl.isEmpty())) {
-                Ui.notice(this, "没有探测到这台服务器的重置页，先打开服务器主页找「忘记密码 / 重置」")
+            if (url.isEmpty()) {
+                fail("没有探测到这台服务器的重置页；请先在网页登录，再从账号页找「忘记密码」")
+                return@resolve
             }
             openPage(url, false, "已打开这台服务器的账号恢复页")
         }
     }
 
+    /**
+     * 账号相关页面（登录、注册、找回密码、重置账户、账号管理）一律交给系统默认浏览器。
+     * Element / MAS 会检测 WebView 并直接显示“Unsupported browser”，内置浏览器只用于聊天里的普通链接。
+     */
     private fun openPage(url: String, register: Boolean, tip: String) {
-        remember(Addr.host(url))
+        if (url.isEmpty()) {
+            fail("网页地址为空")
+            return
+        }
+        // 记住的是用户填的服务器，不是网页账号站/Element 网页域名；
+        // 否则最近服务器会冒出 account.knoten.chat 这种不能当 homeserver 的地址。
+        remember(Addr.host(serverField.value()))
         refreshChips()
         Ui.notice(this, tip)
-        if (!xmpp && register) {
-            // Element 的注册页要求现代浏览器，内置 WebView 会被判「不支持的浏览器」，交给系统浏览器
-            try {
-                val b = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                startActivity(b)
-                Ui.notice(this, "已用系统浏览器打开注册页；注册完回到织语，用「登录」走浏览器授权")
-                return
-            } catch (_: Exception) {
-            }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            fail("没有找到可用的浏览器。复制这个地址到浏览器打开：" + url)
         }
-        val i = Intent(this, WebActivity::class.java)
-        i.putExtra("url", url)
-        i.putExtra("protocol", if (xmpp) Account.P_XMPP else Account.P_MATRIX)
-        i.putExtra("server", serverField.value())
-        i.putExtra("register", register)
-        i.putExtra("auth", true)
-        startActivityForResult(i, 1001)
     }
 
     private fun done(a: Account) {
