@@ -282,6 +282,30 @@ internal class MatrixCrypto private constructor(
         return ok
     }
 
+    /** 导入已有的恢复密钥：校验 base58、从服务器取当前备份版本，再启用并保存。 */
+    @Synchronized
+    @Throws(Exception::class)
+    fun importRecoveryKey(raw: String): Array<String> {
+        val text = raw.trim().replace(" ", "").replace("\n", "")
+        if (text.isEmpty()) throw IOException("恢复密钥不能为空")
+        val key = BackupRecoveryKey.fromBase58(text)
+        val pub = key.megolmV1PublicKey()
+        val resp = backend.api("GET", "/_matrix/client/v3/room_keys/version", null)
+        val version = resp.optString("version", "")
+        if (version.isEmpty()) throw IOException("服务器上没有可用的密钥备份版本")
+        machine.enableBackupV1(pub, version)
+        machine.saveRecoveryKey(key, version)
+        try {
+            val req = machine.backupRoomKeys()
+            if (req != null) {
+                sendOne(req)
+                pump()
+            }
+        } catch (_: Exception) {
+        }
+        return arrayOf(key.toBase58(), version, if (machine.backupEnabled()) "1" else "0")
+    }
+
     /** 释放 Rust 加密核心；重建本地 store 前必须先调用，否则文件仍被打开。 */
     fun close() {
         try { machine.close() } catch (_: Exception) {}

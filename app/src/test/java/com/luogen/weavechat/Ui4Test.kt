@@ -796,11 +796,11 @@ class Ui4Test {
     @Test
     fun stickerCatalogMatchesDeclaredAssets() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        // 2.7.10 再新增 70 组日常状态贴纸：439/447 -> 509/517。
-        assertEquals(509, StickerCatalog.static.size)
-        assertEquals(517, StickerCatalog.animated.size)
-        assertEquals(509, StickerCatalog.static.map { it.asset }.distinct().size)
-        assertEquals(517, StickerCatalog.animated.map { it.asset }.distinct().size)
+        // 2.7.10 新增 70 组日常；2.7.11 第 9 批再新增 53 组心情/出行/节日：509/517 -> 562/570。
+        assertEquals(562, StickerCatalog.static.size)
+        assertEquals(570, StickerCatalog.animated.size)
+        assertEquals(562, StickerCatalog.static.map { it.asset }.distinct().size)
+        assertEquals(570, StickerCatalog.animated.map { it.asset }.distinct().size)
         for (e in StickerCatalog.static + StickerCatalog.animated) {
             val path = e.asset.removePrefix("stickers/")
             app.assets.open("stickers/" + path).close()

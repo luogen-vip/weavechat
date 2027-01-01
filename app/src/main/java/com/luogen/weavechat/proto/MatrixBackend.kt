@@ -569,7 +569,8 @@ class MatrixBackend(
     /** 把 Matrix 的各种 msgtype 落到本地消息模型上；加密附件把密钥拼进 mediaUrl 供下载时解密。 */
     private fun isRenderable(type: String): Boolean =
         "m.room.message" == type || "m.room.encrypted" == type ||
-            "m.sticker" == type ||
+            "m.sticker" == type || "m.location" == type ||
+            "m.beacon" == type || "org.matrix.msc3488.beacon" == type ||
             "m.poll.start" == type || "org.matrix.msc3381.poll.start" == type
             // 不把 m.poll.response / m.poll.end 当独立消息：
             // 它们是修改投票的关系事件，若也渲染，一个投票会被拆成“问题 + 每个回答”好几条。
@@ -742,11 +743,29 @@ class MatrixBackend(
                     }
                     m.body = loc.optString("address", loc.optString("name", body))
                 } else {
-                    // 标准 m.location 的 body 常为空，只带 geo_uri；保留 geo: 文本，
-                    // 旧消息/其他客户端的位置才不会变成一条空白。
-                    val geoText = body.ifEmpty { c.optString("geo_uri") }
+                    // 标准 m.location 的 body 常为空，只带 geo_uri；
+                    // 也兼容 MSC3488 的 org.matrix.msc3488.location.uri。
+                    val msc = c.optJSONObject("org.matrix.msc3488.location")
+                    val beacon = c.optJSONObject("location")
+                    val geoText = body.ifEmpty {
+                        c.optString("geo_uri").ifEmpty {
+                            msc?.optString("uri").orEmpty().ifEmpty { beacon?.optString("uri").orEmpty() }
+                        }
+                    }
                     parseGeo(geoText, sx)
-                    m.body = geoText
+                    if (msc != null) {
+                        msc.optString("description").takeIf { it.isNotEmpty() }?.let { sx.put("name", it) }
+                    }
+                    if (beacon != null) {
+                        beacon.optString("description").takeIf { it.isNotEmpty() }?.let { sx.put("name", it) }
+                        if (beacon.has("latitude") && beacon.has("longitude")) {
+                            sx.put("lat", beacon.optDouble("latitude", 0.0))
+                            sx.put("lon", beacon.optDouble("longitude", 0.0))
+                        }
+                        sx.put("live", true)
+                    }
+                    sx.put("location", true)
+                    m.body = geoText.ifEmpty { "位置" }
                 }
                 m.extra = sx.toString()
             }
@@ -944,6 +963,9 @@ class MatrixBackend(
                     m.mediaUrl.contains(".webp", true))
                 m.extra = sx.toString()
                 if (m.body.isEmpty()) m.body = "贴纸"
+            } else if ("m.location" == type || "m.beacon" == type ||
+                "org.matrix.msc3488.beacon" == type) {
+                fillFromContent(m, "m.location", content, m.senderName)
             } else {
                 fillFromContent(m, content.optString("msgtype"), content, m.senderName)
             }
@@ -1767,8 +1789,18 @@ class MatrixBackend(
     }
 
     /** 读取本机已保存的恢复密钥；null 表示还没创建。 */
-    fun recoveryInfo(cb: ChatBackend.Callback<Array<String>>) {
+    fun importRecoveryKey(raw: String, cb: ChatBackend.Callback<Array<String>>) {
         io.execute {
+            try {
+                val c = crypto ?: throw IOException("加密模块还没有初始化")
+                cb.onOk(c.importRecoveryKey(raw))
+            } catch (e: Exception) {
+                cb.onErr(e.message ?: "导入失败")
+            }
+        }
+    }
+
+    fun recoveryInfo(cb: ChatBackend.Callback<Array<String>>) {        io.execute {
             try {
                 val c = crypto ?: throw IOException("加密核心还没加载")
                 val info = c.recoveryInfo()
@@ -1999,6 +2031,8 @@ class MatrixBackend(
         } else if ("m.sticker" == et) {
             fillFromContent(m, "m.image", c, m.senderName)
             if (m.body.isEmpty()) m.body = "贴纸"
+        } else if ("m.location" == et || "m.beacon" == et || "org.matrix.msc3488.beacon" == et) {
+            fillFromContent(m, "m.location", c, m.senderName)
         } else {
             fillFromContent(m, mt, c, m.senderName)
         }

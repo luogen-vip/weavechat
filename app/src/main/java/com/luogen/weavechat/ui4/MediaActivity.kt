@@ -26,6 +26,9 @@ class MediaActivity : Activity() {
     private lateinit var grid: LinearLayout
     private lateinit var tabs: LinearLayout
     private var kind = "media"
+    private var peer = ""
+    private var query = ""
+    private var sessionName = ""
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -33,6 +36,8 @@ class MediaActivity : Activity() {
         Theme.window(this)
         core = Core.get(this)
         account = core.accounts.get(intent.getStringExtra("account") ?: "")
+        peer = intent.getStringExtra("peer") ?: ""
+        sessionName = intent.getStringExtra("name") ?: ""
         setContentView(build())
         load()
     }
@@ -48,13 +53,28 @@ class MediaActivity : Activity() {
         back.setPadding(Ui.dp(this, 2f), 0, Ui.dp(this, 12f), 0)
         back.setOnClickListener { finish() }
         head.addView(back)
-        head.addView(Ui.title(this, "全部媒体", 23f, Theme.INK))
+        head.addView(Ui.title(this, if (peer.isEmpty()) "全部媒体" else (if (sessionName.isEmpty()) "聊天媒体" else sessionName + " · 媒体"), 22f, Theme.INK))
         val refresh = Ui.text(this, "刷新", 12f, Theme.ACCENT)
         refresh.setPadding(Ui.dp(this, 10f), Ui.dp(this, 4f), 0, Ui.dp(this, 4f))
         refresh.setOnClickListener { load() }
         head.addView(refresh, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         col.addView(head)
-        col.addView(Ui.text(this, "这个账号所有会话里的媒体，按类型集中查看；点一下回到原聊天。", 11.5f, Theme.SUB))
+        col.addView(Ui.text(this,
+            if (peer.isEmpty()) "这个账号所有会话里的媒体，按类型集中查看；每条都标出来自哪个聊天、哪一天几点，点一下回到原消息。"
+            else "只看这个聊天里的媒体；每条都标出时间，点一下回到原消息。",
+            11.5f, Theme.SUB))
+
+        val search = Ui.field(this, "搜索媒体", "文件名、消息文字、发送者")
+        search.edit.setText(query)
+        search.edit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(x: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(x: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(x: android.text.Editable?) {
+                query = x?.toString()?.trim().orEmpty()
+                load()
+            }
+        })
+        col.addView(search.box)
 
         tabs = Ui.row(this)
         tabs.setPadding(0, Ui.dp(this, 10f), 0, Ui.dp(this, 6f))
@@ -70,7 +90,8 @@ class MediaActivity : Activity() {
     }
 
     private val tabDefs = listOf(
-        "全部" to "media", "图片" to "image", "视频" to "video", "音频" to "audio", "文件" to "file"
+        "全部" to "media", "图片" to "image", "视频" to "video", "音频" to "audio",
+        "文件" to "file", "链接" to "link"
     )
 
     private fun renderTabs() {
@@ -94,9 +115,9 @@ class MediaActivity : Activity() {
     private fun load() {
         val acc = account ?: return
         grid.removeAllViews()
-        val hits = core.db.searchMessages(acc.id, "", "", kind, 400)
+        val hits = core.db.searchMessages(acc.id, peer, query, kind, 600)
         if (hits.isEmpty()) {
-            val e = Ui.text(this, "还没有这类媒体", 12f, Theme.SUB)
+            val e = Ui.text(this, if (query.isEmpty()) "还没有这类媒体" else "没有匹配的媒体", 12f, Theme.SUB)
             e.gravity = Gravity.CENTER
             e.setPadding(0, Ui.dp(this, 30f), 0, Ui.dp(this, 30f))
             grid.addView(e)
@@ -143,9 +164,12 @@ class MediaActivity : Activity() {
         tlp.leftMargin = Ui.dp(this, 5f)
         tlp.bottomMargin = Ui.dp(this, 5f)
         cell.addView(tag, tlp)
-        val who = Ui.text(this, sessionName.ifEmpty { m.peerId }, 8.5f, Theme.SUB)
-        who.isSingleLine = true
-        who.setPadding(Ui.dp(this, 5f), 0, Ui.dp(this, 28f), Ui.dp(this, 3f))
+        val who = Ui.text(this,
+            sessionName.ifEmpty { m.peerId } + "\n" + android.text.format.DateFormat.format("MM-dd HH:mm", m.ts),
+            8.5f, Theme.SUB)
+        who.isSingleLine = false
+        who.maxLines = 2
+        who.setPadding(Ui.dp(this, 5f), 0, Ui.dp(this, 5f), Ui.dp(this, 3f))
         cell.addView(who, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         cell.setOnClickListener {

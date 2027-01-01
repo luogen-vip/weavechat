@@ -177,7 +177,12 @@ object CallCenter {
                     hostParty = content.optString("party_id", sender + ":" + callId)
                 )
                 current = incoming
-                app?.let { CallNotifications.showIncoming(it, incoming) }
+                app?.let {
+                    CallNotifications.showIncoming(it, incoming)
+                    // Android 8+ 来电必须在响铃期间有前台服务，否则后台/锁屏时通知
+                    // 很容易被系统延后，用户听到铃声时已经晚了，甚至只剩挂断结果。
+                    CallService.start(it)
+                }
                 main.postDelayed({ timeout(incoming, true) }, 60_000)
             }
             "m.call.join" -> {

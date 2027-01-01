@@ -10,6 +10,18 @@ import android.os.PowerManager
 /** 通话期间保活：锁屏或切到其他 App 后，麦克风/网络不被系统立刻回收。 */
 class CallService : Service() {
     private var wake: PowerManager.WakeLock? = null
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            val call = CallCenter.current
+            if (call == null || call.ended) {
+                ticker.removeCallbacks(this)
+                return
+            }
+            CallNotifications.refresh(this@CallService, call)
+            ticker.postDelayed(this, 1000L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -24,6 +36,7 @@ class CallService : Service() {
     }
 
     override fun onDestroy() {
+        ticker.removeCallbacksAndMessages(null)
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         try { wake?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
         wake = null
@@ -42,10 +55,17 @@ class CallService : Service() {
             return START_NOT_STICKY
         }
         try {
-            startForeground(call.callId.hashCode(), CallNotifications.ongoing(this, call))
+            val first = if (call.incoming && !call.answered) {
+                CallNotifications.incoming(this, call)
+            } else {
+                CallNotifications.ongoing(this, call)
+            }
+            startForeground(call.callId.hashCode(), first)
         } catch (_: Exception) {
             // Android 14 在后台启动麦克风前台服务可能被拒绝；Activity 仍然可见时通话继续。
         }
+        ticker.removeCallbacks(tick)
+        ticker.post(tick)
         return START_NOT_STICKY
     }
 

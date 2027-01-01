@@ -63,6 +63,11 @@ object CallNotifications {
 
     fun showIncoming(ctx: Context, call: CallCenter.Call) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.notify(call.callId.hashCode(), incoming(ctx, call))
+    }
+
+    /** 来电通知本体；前台服务启动时必须复用这一份，否则会被“正在接通…”覆盖掉接听按钮。 */
+    fun incoming(ctx: Context, call: CallCenter.Call): Notification {
         val full = PendingIntent.getActivity(
             ctx, call.callId.hashCode(), callIntent(ctx, call, false),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -88,7 +93,7 @@ object CallNotifications {
         rv.setTextViewText(R.id.n_text, subtitle)
         rv.setOnClickPendingIntent(R.id.n_answer, answer)
         rv.setOnClickPendingIntent(R.id.n_decline, decline)
-        val b = Notification.Builder(ctx, channelId(ctx, call.video))
+        return Notification.Builder(ctx, channelId(ctx, call.video))
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(call.peerName)
             .setContentText(subtitle)
@@ -102,8 +107,7 @@ object CallNotifications {
             // 不添加系统 Action：系统 Action 只能带文字，用户要的是自定义布局里的圆形接听/挂断按钮。
             .setCustomContentView(rv)
             .setCustomBigContentView(rv)
-        val n = b.build()
-        nm.notify(call.callId.hashCode(), n)
+            .build()
     }
 
     fun ongoing(ctx: Context, call: CallCenter.Call): Notification {
@@ -120,6 +124,11 @@ object CallNotifications {
                 .putExtra("callId", call.callId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val rv = android.widget.RemoteViews(ctx.packageName, R.layout.notification_call_ongoing)
+        rv.setTextViewText(R.id.n_title, call.peerName)
+        rv.setTextViewText(R.id.n_text, if (call.connected) "通话中" else "正在接通…")
+        rv.setTextViewText(R.id.n_time, elapsedLabel(call))
+        rv.setOnClickPendingIntent(R.id.n_hang, hang)
         return Notification.Builder(ctx, ONGOING)
             .setSmallIcon(R.drawable.ic_call)
             .setContentTitle(call.peerName)
@@ -129,8 +138,27 @@ object CallNotifications {
             .setOngoing(true)
             .setAutoCancel(false)
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(R.drawable.ic_call_end, "挂断", hang).build())
+            .setCustomContentView(rv)
+            .setCustomBigContentView(rv)
             .build()
+    }
+
+    /** 00:12 这种通话计时；未接通显示 00:00。 */
+    fun elapsedLabel(call: CallCenter.Call): String {
+        val start = if (call.connected && call.connectedAt > 0) call.connectedAt else 0L
+        val sec = if (start > 0) ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0) else 0
+        return String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    /** 通话中每秒刷新通知，接通后持续显示时长；用户从通知栏也能看到真实通话状态。 */
+    fun refresh(ctx: Context, call: CallCenter.Call) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        try {
+            val n = if (call.incoming && !call.answered) incoming(ctx, call)
+            else ongoing(ctx, call)
+            nm.notify(call.callId.hashCode(), n)
+        } catch (_: Exception) {
+        }
     }
 
     /** 服务被启动但当前没有通话时，必须先有一个前台通知，否则 26+ 会直接抛异常崩溃。 */

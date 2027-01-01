@@ -667,8 +667,11 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 else -> ""
             }
             val custom = if (s.isGroup() || s.status.isBlank() || "offline" == s.presence) "" else " · " + s.status
+            val isNewDm = !s.isGroup() && s.extra.contains("newdm:1")
             name.text = (if (core.chatPrefs.pinned(account.id, s.peerId)) "★ " else "") +
-                (if (remark.isNotEmpty()) remark else realName) + stateText + custom
+                (if (remark.isNotEmpty()) remark else realName) + stateText + custom +
+                (if (isNewDm) " · 新私聊" else "")
+            name.setTextColor(if (isNewDm) Theme.ACCENT else Theme.INK)
             name.typeface = if (s.unread > 0) Theme.BLACK else Theme.BOLD
             val hitText = if (filter.isNotEmpty()) searchSnippets[s.peerId] else null
             preview.text = if (hitText.isNullOrEmpty()) s.lastText else "命中：" + hitText

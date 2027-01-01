@@ -82,8 +82,31 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         db.insertWithOnConflict("sessions", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun touchSession(accountId: String, peerId: String, lastText: String, ts: Long, incUnread: Boolean) {
-        val db = writableDatabase
+    /** 会话 extra 里加一个 newdm 标记，不改表结构；打开会话后清掉。 */
+    fun markNewDm(accountId: String, peerId: String) {
+        try {
+            writableDatabase.execSQL(
+                "UPDATE sessions SET extra = CASE WHEN extra IS NULL OR extra='' THEN 'newdm:1' " +
+                    "WHEN extra LIKE '%newdm:1%' THEN extra ELSE extra || ',newdm:1' END " +
+                    "WHERE account_id=? AND peer_id=?",
+                arrayOf<Any>(accountId, peerId)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearNewDm(accountId: String, peerId: String) {
+        try {
+            writableDatabase.execSQL(
+                "UPDATE sessions SET extra = replace(replace(replace(extra,'newdm:1,',''),',newdm:1',''),'newdm:1','') " +
+                    "WHERE account_id=? AND peer_id=?",
+                arrayOf<Any>(accountId, peerId)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    fun touchSession(accountId: String, peerId: String, lastText: String, ts: Long, incUnread: Boolean) {        val db = writableDatabase
         if (incUnread) {
             db.execSQL(
                 "UPDATE sessions SET last_ts=?, last_text=?, unread=unread+1 WHERE account_id=? AND peer_id=?",
@@ -592,10 +615,11 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
             args.add(like); args.add(like); args.add(like)
         }
         when (kind) {
-            "image", "video", "file", "audio" -> {
+            "image", "video", "file", "audio", "poll", "location", "card", "sticker", "call" -> {
                 where.append(" AND m.kind=?")
                 args.add(kind)
             }
+            "link" -> where.append(" AND (m.body LIKE '%http://%' OR m.body LIKE '%https://%')")
             "text" -> where.append(" AND m.kind NOT IN ('image','video','file','audio')")
             "media" -> where.append(" AND m.kind IN ('image','video','file','audio')")
         }

@@ -219,6 +219,8 @@ class XmppBackend(
                 }
                 con = c
                 setup(c)
+                omemo = null
+                omemoReady = false
                 initOmemo(c)
                 backoff = 1
                 while (wantConnected && gen == generation && c.isConnected) {
@@ -261,14 +263,27 @@ class XmppBackend(
     private fun initOmemo(c: AbstractXMPPConnection) {
         Thread({
             try {
+                // 刚 login 完的极短窗口里，有些服务器/连接状态还没把 authenticated 置位。
+                // 以前直接初始化会抛 “The connection XMPPTCPConnection[...] is not authenticated”。
+                var authed = false
+                for (i in 0 until 60) {
+                    if (!wantConnected || con !== c || !c.isConnected) return@Thread
+                    if (c.isAuthenticated) { authed = true; break }
+                    try { Thread.sleep(250) } catch (_: InterruptedException) { return@Thread }
+                }
+                if (!authed) {
+                    omemoReady = false
+                    return@Thread
+                }
                 if (!OmemoService.isServiceRegistered()) {
                     SignalOmemoService.acknowledgeLicense()
                     SignalOmemoService.setup()
                 }
-                startOmemoManager(c, null, false)
+                startOmemoManager(c, null, 0)
             } catch (e: Exception) {
                 omemoReady = false
-                core.toast("OMEMO 不可用，先按普通消息收发：" + shortMsg(e))
+                // 不把“明文兜底”说成成功；保留真实原因，便于用户/我们继续排查。
+                core.toast("OMEMO 暂时没就绪：" + shortMsg(e))
             }
         }, "omemo-" + acc.host()).start()
     }
@@ -280,7 +295,7 @@ class XmppBackend(
      * 会报 “One time key ... already”。这不是消息内容错误，换一个设备 ID 重新发布
      * 就能恢复；只在第一次失败时重试，避免无限换 ID 把联系人设备列表刷爆。
      */
-    private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int?, retry: Boolean) {
+    private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int?, attempt: Int) {
         val om = if (deviceId == null) OmemoManager.getInstanceFor(c)
                  else OmemoManager.getInstanceFor(c, deviceId)
         om.setTrustCallback(object : OmemoTrustCallback {
@@ -369,22 +384,43 @@ class XmppBackend(
             }
 
             override fun initializationFailed(cause: Exception) {
+                // 用户已经切账号/断线时，这次失败没有意义，也不能弹一个过期英文错误吓人。
+                if (con !== c || !c.isConnected) {
+                    omemoReady = false
+                    return
+                }
                 val text = shortMsg(cause).lowercase(Locale.US)
                 val duplicateKey = text.contains("already") &&
                     (text.contains("key") || text.contains("one time"))
-                if (!retry && duplicateKey) {
+                val notAuthed = text.contains("not authenticated") || text.contains("not-authenticated") ||
+                    text.contains("not connected") || text.contains("is not connected")
+                if (attempt < 3 && notAuthed && c.isConnected) {
+                    // 刚 login 完的极短窗口里，个别服务器/连接还没把 authenticated 置位。
+                    // 最多退避重试 3 次，避免一次瞬时状态就显示“初始化失败”。
+                    Thread({
+                        try {
+                            Thread.sleep(1500L * (attempt + 1))
+                            if (wantConnected && con === c && c.isConnected && c.isAuthenticated) {
+                                startOmemoManager(c, null, attempt + 1)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }, "omemo-retry").start()
+                    return
+                }
+                if (attempt == 0 && duplicateKey) {
                     // 换一个设备 ID 后重新发布；新 ID 记在本地，下一次启动继续用它，
                     // 不会每开一次 App 就多出一个设备。
                     val fresh = omemoDeviceId()
                     core.toast("OMEMO 旧密钥冲突，正在换新设备 ID 重试…")
                     try {
-                        startOmemoManager(c, fresh, true)
+                        startOmemoManager(c, fresh, attempt + 1)
                         return
                     } catch (_: Exception) {
                     }
                 }
                 omemoReady = false
-                core.toast("OMEMO 没初始化成功，先按普通消息收发：" + shortMsg(cause))
+                core.toast("OMEMO 没初始化成功：" + shortMsg(cause) + "。加密消息不会降级成明文")
             }
         })
     }
@@ -399,16 +435,20 @@ class XmppBackend(
         return id
     }
 
-    private fun sendWithOmemo(chat: Chat, peer: String, text: String, local: Msg): Boolean {
-        val om = omemo ?: return false
-        if (!omemoReady) return false
+    /**
+     * @return 1 已加密并发出；0 对方没有 OMEMO 设备；-1 加密过程中真的失败。
+     * 失败不能当成“对方不支持”静默降级成明文，否则用户会以为消息是加密的。
+     */
+    private fun sendWithOmemo(chat: Chat, peer: String, text: String, local: Msg): Int {
+        val om = omemo ?: return 0
+        if (!omemoReady) return 0
         return try {
             val jid = JidCreate.entityBareFrom(peer)
             val now = System.currentTimeMillis()
             val cached = omemoSupport[peer]
             val supports = if (cached != null && now - cached.second < 10 * 60_000L) cached.first
             else om.contactSupportsOmemo(jid).also { omemoSupport[peer] = it to now }
-            if (!supports) return false
+            if (!supports) return 0
             val sent = om.encrypt(jid, text)
             val msg = sent.buildMessage(
                 MessageBuilder.buildMessage().ofType(Message.Type.chat).to(jid),
@@ -417,12 +457,11 @@ class XmppBackend(
             chat.sendMessage(msg)
             core.db.updateState(acc.id, local.localId, local.localId, "ok")
             core.dispatchMessages(acc.id, peer)
-            true
+            1
         } catch (e: Throwable) {
             // 设备列表/会话可能已经过期；下次重新探测，不要 10 分钟内一直按失败缓存。
             omemoSupport.remove(peer)
-            core.toast("OMEMO 加密没成功，已按普通消息发送")
-            false
+            -1
         }
     }
 
@@ -529,6 +568,19 @@ class XmppBackend(
             if (peer != null) handleAnyMessage(m, peer, false)
         }, org.jivesoftware.smack.filter.StanzaTypeFilter(Message::class.java))
 
+        // 有些服务器/客户端发来的通话邀请没有 body，ChatManager 不保证一定回调。
+        // 这里独立接一份带 urn:weavechat:call 的私聊消息；CallCenter 会按 call_id 去重，
+        // 不会因为两条路径都收到而响两次。
+        c.addAsyncStanzaListener({ stanza ->
+            val m = stanza as? Message ?: return@addAsyncStanzaListener
+            if (m.type != Message.Type.chat && m.type != Message.Type.normal) return@addAsyncStanzaListener
+            if (!m.body.isNullOrEmpty()) return@addAsyncStanzaListener
+            val callExt = m.getExtension("call", NS_CALL) as? StandardExtensionElement
+                ?: return@addAsyncStanzaListener
+            val peer = directoryOf(m.from) ?: return@addAsyncStanzaListener
+            handleAnyMessage(m, peer, false)
+        }, org.jivesoftware.smack.filter.StanzaTypeFilter(Message::class.java))
+
         // 回执
         val rm = DeliveryReceiptManager.getInstanceFor(c)
         // 尊重“发送已读回执”开关：关掉后不再自动回送 XEP-0184 已读回执
@@ -622,7 +674,13 @@ class XmppBackend(
         if (m == null || fromBare == null) return
         if (takeCallEvent(m, fromBare, outgoing)) return
         if (takeWeaveEvent(m, fromBare, outgoing, if (outgoing) acc.userId else fromBare)) return
-        val geo = geoUriOf(m)
+        val geoExt = geoUriOf(m)
+        val rawBody = m.body.orEmpty()
+        // 多数 XMPP 客户端发位置时没有 XEP-0080，而是直接把 “geo:lat,lon?q=...” 当正文。
+        // 这种消息以前会被当成普通文字，位置卡片和地图都出不来。
+        val geoBody = Regex("geo:-?\\d+(?:\\.\\d+)?,-?\\d+(?:\\.\\d+)?[^\\s]*")
+            .find(rawBody)?.value
+        val geo = geoExt ?: geoBody
         if (m.type == Message.Type.error) return
         if (m.body == null && m.getExtension(NS_CHATSTATES) == null && geo == null) return
         val peer = fromBare
@@ -773,15 +831,22 @@ class XmppBackend(
                         DeliveryReceiptManager.addDeliveryReceiptRequest(m)
                         chat.sendMessage(m)
                     } else {
-                        val ok = sendWithOmemo(chat, s.peerId, send, local)
-                        if (!ok && mode == "on") {
+                        val result = sendWithOmemo(chat, s.peerId, send, local)
+                        if (result == -1) {
+                            // 加密失败绝不能悄悄改发明文；用户看到失败原因后可以自己决定。
+                            core.db.markFailed(acc.id, local.localId)
+                            core.dispatchMessages(acc.id, s.peerId)
+                            core.toast("OMEMO 加密失败，这条没有发出。可点输入框左侧锁图标改成“不加密”后重发")
+                            return@execute
+                        }
+                        if (result == 0 && mode == "on") {
                             // “必须加密”时对方没有 OMEMO 设备不能降级成明文，否则用户以为加密了。
                             core.db.markFailed(acc.id, local.localId)
                             core.dispatchMessages(acc.id, s.peerId)
                             core.toast("对方没有可用的 OMEMO 设备，这条没有发送。可在会话菜单改成不加密")
                             return@execute
                         }
-                        if (!ok) {
+                        if (result == 0) {
                             val m = Message()
                             m.type = Message.Type.chat
                             m.body = send
@@ -2007,7 +2072,7 @@ class XmppBackend(
     override fun updateProfile(displayName: String, avatar: File?, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
-                val vm = VCardManager.getInstanceFor(con)
+                val vm = VCardManager.getInstanceFor(vcardConnection())
                 val vc = vm.loadVCard()
                 if (displayName.isNotEmpty()) vc.nickName = displayName
                 if (avatar != null && avatar.exists()) {
@@ -2042,12 +2107,34 @@ class XmppBackend(
         }
     }
 
+    /**
+     * vCard 只能在已认证连接上读写。断线/重连的瞬间 con 可能为空，
+     * Smack 的 VCardManager.getInstanceFor(null) 会抛 “XMPPConnection must not be null”。
+     * 这里短暂等一下重连，等不到就返回可读的中文原因，不能把英文空指针丢给用户。
+     */
+    private fun vcardConnection(): AbstractXMPPConnection {
+        for (i in 0 until 24) {
+            val c = con
+            if (c != null && c.isConnected && c.isAuthenticated) return c
+            try {
+                Thread.sleep(250)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        val c = con
+        if (c == null || !c.isConnected) throw IOException("当前没有连上服务器，请等连接恢复后再试")
+        if (!c.isAuthenticated) throw IOException("账号还没有完成登录，请稍后再试")
+        return c
+    }
+
     /** 读取完整 XMPP vCard；传 jid 读别人，不传读自己。 */
     fun loadVCard(jid: String? = null): VCardInfo {
+        val c = vcardConnection()
         val vc = if (jid.isNullOrBlank()) {
-            VCardManager.getInstanceFor(con).loadVCard()
+            VCardManager.getInstanceFor(c).loadVCard()
         } else {
-            VCardManager.getInstanceFor(con).loadVCard(JidCreate.entityBareFrom(jid))
+            VCardManager.getInstanceFor(c).loadVCard(JidCreate.entityBareFrom(jid))
         }
         val v = VCardInfo()
         v.jid = jid ?: acc.userId
@@ -2078,7 +2165,7 @@ class XmppBackend(
     fun saveVCard(info: VCardInfo, avatar: File?, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
-                val vm = VCardManager.getInstanceFor(con)
+                val vm = VCardManager.getInstanceFor(vcardConnection())
                 val vc = vm.loadVCard()
                 var fn = info.fullName.trim()
                 if (fn.isEmpty()) {
@@ -2159,7 +2246,7 @@ class XmppBackend(
     override fun clearAvatar(cb: ChatBackend.Callback<String>) {
         io.execute {
             try {
-                val vm = VCardManager.getInstanceFor(con)
+                val vm = VCardManager.getInstanceFor(vcardConnection())
                 val vc = vm.loadVCard()
                 vc.removeAvatar()
                 vm.saveVCard(vc)
@@ -2274,16 +2361,11 @@ class XmppBackend(
     }
 
     private fun onChatMessage(chat: Chat, message: Message) {
-        if (message.body == null) {
-            val cs = message.getExtension(NS_CHATSTATES)
-            if (cs != null) {
-                val peer = chat.participant.asEntityBareJidIfPossible().toString()
-                core.dispatchTyping(acc.id, peer, "composing" == cs.elementName)
-            }
-            return
-        }
         val from = if (message.from == null) chat.participant.toString()
         else message.from.asEntityBareJidIfPossible().toString()
+        // 通话邀请、投票、实时位置、编辑等织语事件没有正文，只带自定义扩展。
+        // 以前这里遇到 body == null 就直接 return，导致 XMPP 单聊的来电永远收不到，
+        // 对方挂断后才因为别的路径刷新出“已挂断”。所有消息都必须先交给统一处理。
         handleAnyMessage(message, from)
     }
 

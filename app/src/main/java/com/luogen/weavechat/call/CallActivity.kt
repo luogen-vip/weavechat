@@ -409,6 +409,7 @@ class CallActivity : Activity(), CallCenter.Listener {
                 runOnUiThread {
                     call.connected = true
                     connectedAt = System.currentTimeMillis()
+                    call.connectedAt = connectedAt
                     stateText?.text = "已接通"
                     CallService.start(this@CallActivity)
                 }

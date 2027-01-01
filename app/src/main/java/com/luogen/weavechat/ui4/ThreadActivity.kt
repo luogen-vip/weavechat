@@ -46,6 +46,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
+import com.luogen.weavechat.core.FavoriteStore
 import com.luogen.weavechat.call.CallCenter
 import com.luogen.weavechat.core.Msg
 import com.luogen.weavechat.core.Session
@@ -1549,6 +1550,7 @@ class ThreadActivity : Activity(), Core.Listener {
             backend.markRead(session, if (TextUtils.isEmpty(lastIncoming.msgId)) null else lastIncoming.msgId)
         }
         core.db.clearUnread(account.id, session.peerId)
+        core.db.clearNewDm(account.id, session.peerId)
         core.updateBadge()
     }
 
@@ -2583,6 +2585,13 @@ class ThreadActivity : Activity(), Core.Listener {
                 override fun onErr(message: String) { }
             })
         }
+        s.item(Glyph.IMAGE, "这个聊天的媒体", Theme.INK) {
+            val i = Intent(this, MediaActivity::class.java)
+            i.putExtra("account", account.id)
+            i.putExtra("peer", session.peerId)
+            i.putExtra("name", session.name)
+            startActivity(i)
+        }
         s.item(Glyph.SEND, "分享" + (if (session.isGroup()) "群名片" else "个人名片"), Theme.ACCENT) {
             shareCard()
         }
@@ -2609,6 +2618,47 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     /** 点自己的头像：先展示自己的资料，再由用户选择分享目标，绝不自动发到当前会话。 */
+    /** 名片预览：分享前先看到真实头像、名字、ID 和 XMPP 完整字段。 */
+    private fun showCardPreview(type: String, id: String, name: String, avatar: String) {
+        val s = Sheet.of(this).title("名片预览")
+        val head = Ui.row(this)
+        head.setPadding(Ui.dp(this, 18f), Ui.dp(this, 6f), Ui.dp(this, 18f), Ui.dp(this, 8f))
+        val a = Ui.Avatar(this)
+        head.addView(a, LinearLayout.LayoutParams(Ui.dp(this, 56f), Ui.dp(this, 56f)))
+        avatarInto(a, name, avatar)
+        val col = Ui.col(this)
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.leftMargin = Ui.dp(this, 12f)
+        head.addView(col, lp)
+        col.addView(Ui.title(this, name.ifEmpty { id }, 16f, Theme.INK))
+        col.addView(Ui.mono(this, id, 9.5f, Theme.SUB))
+        s.custom(head)
+        if (account.isXmpp()) {
+            val v = Ui.text(this, "正在读取完整名片…", 11.5f, Theme.SUB)
+            v.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 6f))
+            s.custom(v)
+            Thread({
+                try {
+                    val vc = (backend as XmppBackend).loadVCard(if (id == account.userId) null else id)
+                    val text = vc.lines()
+                    runOnUiThread {
+                        v.text = if (text.isEmpty()) "服务器上没有填写可显示的完整名片。" else text
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { v.text = "读取名片失败：" + (e.message ?: "网络错误") }
+                }
+            }, "vcard-preview").start()
+        } else {
+            val v = Ui.text(this, "Matrix 名片：名字和头像来自服务器资料；更多字段由对方在资料页填写。", 11.5f, Theme.SUB)
+            v.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 6f))
+            s.custom(v)
+        }
+        s.item(Glyph.SEND, "分享这张名片", Theme.ACCENT) {
+            pickShareTarget(type, id, name, avatar)
+        }
+        s.cancelRow().show()
+    }
+
     private fun showSelfProfile() {
         val name = if (TextUtils.isEmpty(account.displayName)) account.username else account.displayName
         val s = Sheet.of(this).title("我的名片")
@@ -2627,6 +2677,29 @@ class ThreadActivity : Activity(), Core.Listener {
         lp.leftMargin = Ui.dp(this, 12f)
         head.addView(col, lp)
         s.custom(head)
+        val cardNote = Ui.text(this, "正在读取自己的完整名片…", 11.5f, Theme.SUB)
+        cardNote.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 8f))
+        if (account.isXmpp()) {
+            s.custom(cardNote)
+            val xb = backend as? XmppBackend
+            if (xb != null) {
+                Thread({
+                    try {
+                        val vc = xb.loadVCard()
+                        runOnUiThread {
+                            cardNote.text = if (vc.lines().isEmpty()) "服务器上还没有填写完整名片；去「我 → 编辑资料」可以直接编辑。" else vc.lines()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { cardNote.text = "读取自己的名片失败：" + (e.message ?: "网络错误") }
+                    }
+                }, "vcard-self").start()
+            }
+        } else {
+            cardNote.visibility = View.GONE
+        }
+        s.item(Glyph.INFO, "预览我的名片", Theme.ACCENT) {
+            showCardPreview("user", account.userId, if (TextUtils.isEmpty(name)) account.userId else name, account.avatarUrl)
+        }
         s.item(Glyph.SEND, "分享我的名片", Theme.ACCENT) {
             pickShareTarget("user", account.userId, if (TextUtils.isEmpty(name)) account.userId else name, account.avatarUrl)
         }
@@ -3639,6 +3712,9 @@ class ThreadActivity : Activity(), Core.Listener {
                 })
             }
         }
+        s.item(Glyph.INFO, "预览完整名片", Theme.ACCENT) {
+            showCardPreview("user", u.id, if (TextUtils.isEmpty(u.name)) u.id else u.name, u.avatar)
+        }
         s.item(Glyph.SEND, "分享名片…", Theme.ACCENT) {
             pickShareTarget("user", u.id, if (TextUtils.isEmpty(u.name)) u.id else u.name, u.avatar)
         }
@@ -3718,25 +3794,119 @@ class ThreadActivity : Activity(), Core.Listener {
 
     private fun inviteDialog() {
         val s = Sheet.of(this).title("邀请成员")
-        s.note(if (account.isXmpp()) "填写对方的完整 XMPP 地址，例如 name@example.org" else "填写对方的 Matrix ID，例如 @name:example.org")
-        val f = Ui.field(this, "账号地址", if (account.isXmpp()) "name@example.org" else "@name:example.org")
-        s.custom(f.box)
-        val go = Ui.primary(this, "发送邀请", Runnable {
-            val id = f.value().trim()
-            if (id.isEmpty()) { Ui.notice(this, "先填账号地址"); return@Runnable }
-            if (account.isXmpp() && !id.contains("@")) { Ui.notice(this, "XMPP 地址要带 @服务器"); return@Runnable }
-            if (account.isMatrix() && !id.startsWith("@")) { Ui.notice(this, "Matrix ID 要以 @ 开头"); return@Runnable }
+        s.note(
+            if (account.isXmpp()) "下面列出所有聊过天的好友，点头像行可多选；也可以直接填对方的完整 XMPP 地址。"
+            else "下面列出所有聊过天的好友，点头像行可多选；也可以直接填对方的 Matrix ID。"
+        )
+
+        val selected = LinkedHashMap<String, String>() // id -> name
+        val picker = Ui.col(this)
+        val search = Ui.field(this, "搜索好友", "名字或账号 ID")
+        picker.addView(search.box)
+        val list = Ui.col(this)
+        picker.addView(list)
+        val count = Ui.mono(this, "已选 0 人", 10f, Theme.SUB)
+        count.setPadding(Ui.dp(this, 4f), Ui.dp(this, 4f), 0, Ui.dp(this, 3f))
+        picker.addView(count)
+        s.custom(picker)
+
+        val friends = core.db.sessions(account.id)
+            .filter { !it.isGroup() && it.address() != account.userId && it.joined }
+            .distinctBy { it.address() }
+            .sortedBy { (if (it.name.isEmpty()) it.address() else it.name).lowercase() }
+
+        fun renderFriends() {
+            list.removeAllViews()
+            val q = search.value().trim().lowercase()
+            var shown = 0
+            for (sess in friends) {
+                val id = sess.address()
+                val name = if (sess.name.isEmpty()) id else sess.name
+                if (q.isNotEmpty() && !name.lowercase().contains(q) && !id.lowercase().contains(q)) continue
+                val row = Ui.row(this)
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(Ui.dp(this, 4f), Ui.dp(this, 7f), Ui.dp(this, 4f), Ui.dp(this, 7f))
+                val av = Ui.Avatar(this)
+                row.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 36f)))
+                avatarInto(av, name, sess.avatar)
+                val col = Ui.col(this)
+                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                lp.leftMargin = Ui.dp(this, 10f)
+                row.addView(col, lp)
+                col.addView(Ui.title(this, name, 13f, Theme.INK))
+                val sub = Ui.mono(this, id, 9f, Theme.SUB)
+                sub.isSingleLine = true
+                sub.ellipsize = TextUtils.TruncateAt.MIDDLE
+                col.addView(sub)
+                val mark = Ui.text(this, if (selected.containsKey(id)) "☑" else "☐", 20f,
+                    if (selected.containsKey(id)) Theme.ACCENT else Theme.SUB)
+                mark.gravity = Gravity.CENTER
+                row.addView(mark, LinearLayout.LayoutParams(Ui.dp(this, 40f), Ui.dp(this, 40f)))
+                row.setOnClickListener {
+                    if (selected.containsKey(id)) selected.remove(id) else selected[id] = name
+                    mark.text = if (selected.containsKey(id)) "☑" else "☐"
+                    mark.setTextColor(if (selected.containsKey(id)) Theme.ACCENT else Theme.SUB)
+                    count.text = "已选 " + selected.size + " 人"
+                }
+                list.addView(row)
+                shown++
+            }
+            if (shown == 0) {
+                val empty = Ui.text(this, if (friends.isEmpty()) "还没有聊过天的好友；可在下面直接填 ID" else "没有匹配的好友", 11f, Theme.SUB)
+                empty.setPadding(Ui.dp(this, 6f), Ui.dp(this, 8f), 0, Ui.dp(this, 8f))
+                list.addView(empty)
+            }
+        }
+        search.edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(x: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(x: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(x: Editable?) { renderFriends() }
+        })
+        renderFriends()
+
+        val manual = Ui.field(this, "也可以直接填账号地址", if (account.isXmpp()) "name@example.org" else "@name:example.org")
+        s.custom(manual.box)
+        val invite = Ui.primary(this, "邀请已选好友", Runnable {
+            val ids = ArrayList(selected.keys)
+            if (ids.isEmpty()) { Ui.notice(this, "先选择至少一个好友"); return@Runnable }
+            s.dismiss()
+            var done = 0
+            var failed = 0
+            for (id in ids) {
+                backend.inviteToRoom(session.peerId, id, object : ChatBackend.Callback<String> {
+                    override fun onOk(value: String) {
+                        runOnUiThread {
+                            done++
+                            if (done + failed == ids.size) {
+                                Ui.notice(this@ThreadActivity, "已邀请 $done 人" + if (failed > 0) "，$failed 人失败" else "")
+                                showMembers()
+                            }
+                        }
+                    }
+                    override fun onErr(message: String) {
+                        runOnUiThread {
+                            failed++
+                            if (done + failed == ids.size) {
+                                Ui.notice(this@ThreadActivity, "已邀请 $done 人，$failed 人失败：" + Err.friendly(message))
+                                showMembers()
+                            }
+                        }
+                    }
+                })
+            }
+        })
+        s.custom(invite)
+        s.item(Glyph.AT, "只邀请上面填的账号", Theme.INK) {
+            val id = manual.value().trim()
+            if (id.isEmpty()) { Ui.notice(this, "先填账号地址"); return@item }
+            if (account.isXmpp() && !id.contains("@")) { Ui.notice(this, "XMPP 地址要带 @服务器"); return@item }
+            if (account.isMatrix() && !id.startsWith("@")) { Ui.notice(this, "Matrix ID 要以 @ 开头"); return@item }
             s.dismiss()
             backend.inviteToRoom(session.peerId, id, object : ChatBackend.Callback<String> {
-                override fun onOk(value: String) {
-                    runOnUiThread { Ui.notice(this@ThreadActivity, "已邀请 " + id); showMembers() }
-                }
-                override fun onErr(message: String) {
-                    runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) }
-                }
+                override fun onOk(value: String) { runOnUiThread { Ui.notice(this@ThreadActivity, "已邀请 $id"); showMembers() } }
+                override fun onErr(message: String) { runOnUiThread { Ui.notice(this@ThreadActivity, Err.friendly(message)) } }
             })
-        })
-        s.custom(go)
+        }
         s.cancelRow().show()
     }
 
@@ -3993,6 +4163,18 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         if (backend.supportsReactions()) {
             s.item(Glyph.STAR, "表情回应", Theme.INK) { pickReaction(m) }
+        }
+        val favKey = m.msgId.ifEmpty { m.localId }
+        val favorited = FavoriteStore.isFavorite(this, account.id, favKey)
+        s.item(
+            if (favorited) Glyph.TRASH else Glyph.STAR,
+            if (favorited) "取消收藏" else "收藏这条消息",
+            if (favorited) Theme.DANGER else Theme.ACCENT
+        ) {
+            val now = FavoriteStore.toggle(this, account.id, session, m,
+                if (m.senderName.isEmpty()) m.senderId else m.senderName)
+            Ui.notice(this, if (now) "已收藏，可在「我 → 收藏中心」查看" else "已取消收藏")
+            reload(false)
         }
         s.item(Glyph.SEND, "转发这条消息", Theme.INK) { forwardSheet(listOf(m)) }
         s.item(Glyph.CHECK, "多选消息转发", Theme.INK) { pickMessagesForForward() }
@@ -5087,7 +5269,13 @@ class ThreadActivity : Activity(), Core.Listener {
                             }
                         openMember(u)
                     } else {
-                        showInfo()
+                        // 私聊头像也必须直接打开对方的完整名片，而不是只进会话信息页；
+                        // 资料卡里会继续读取 XMPP vCard，并显示真实字段。
+                        val u = UserInfo()
+                        u.id = session.address()
+                        u.name = session.name
+                        u.avatar = session.avatar
+                        openMember(u)
                     }
                 }
             } else if (!grouped) {
@@ -5453,7 +5641,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 }
             )
             meta.setTextColor(if ("failed" == m.state) Theme.DANGER else Theme.SUB)
-            meta.text = Fmt.chatTime(m.ts) + state
+            meta.text = Fmt.chatTime(m.ts) + state +
+                if (FavoriteStore.isFavorite(this@ThreadActivity, account.id, m.msgId.ifEmpty { m.localId })) " · ★ 已收藏" else ""
             meta.gravity = if (out) Gravity.END else Gravity.START
 
             val lp = wrap.layoutParams as RecyclerView.LayoutParams

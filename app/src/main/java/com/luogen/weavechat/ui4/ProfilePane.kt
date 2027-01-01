@@ -649,8 +649,18 @@ class ProfilePane(
                     host.onLoggedOut()
                 }.cancelRow().show()
         }
-        row(box, Glyph.IMAGE, "全部媒体", "跨会话集中看图片、视频、音频和文件") {
+        row(box, Glyph.IMAGE, "全部媒体", "跨会话集中看图片、视频、音频、文件、链接，标注来自哪个聊天和时间") {
             val i = Intent(context, MediaActivity::class.java)
+            i.putExtra("account", account.id)
+            context.startActivity(i)
+        }
+        row(box, Glyph.STAR, "收藏中心", "所有收藏过的消息快照，标注收藏时间、来源聊天和消息类型") {
+            val i = Intent(context, FavoriteActivity::class.java)
+            i.putExtra("account", account.id)
+            context.startActivity(i)
+        }
+        row(box, Glyph.HASH, "投票中心", "进行中的投票和历史投票分开列，点一条回到原消息投票") {
+            val i = Intent(context, PollCenterActivity::class.java)
             i.putExtra("account", account.id)
             context.startActivity(i)
         }
@@ -797,19 +807,52 @@ class ProfilePane(
                     "它只显示在本机一次，请保存到安全的地方；丢了只能用服务器重置账户重新开始。"
             )
             .item(Glyph.LOCK, "创建恢复密钥并开始备份", Theme.ACCENT) {
-                Ui.notice(act, "正在创建并上传密钥备份…")
-                b.createRecoveryKey(object : ChatBackend.Callback<Array<String>> {
-                    override fun onOk(value: Array<String>) {
-                        post {
-                            Ui.notice(act, "恢复密钥已创建，本机密钥已开始备份")
-                            showRecoverySheet(value, b)
+                Sheet.of(act).title("创建恢复密钥？")
+                    .note("创建后会生成一把只显示一次的恢复密钥，并启用服务器密钥备份。请先确认：\n\n" +
+                        "· 换机/重装/清数据后，只有这把密钥能解密已备份的历史消息；\n" +
+                        "· 不要截图发给别人，拿到它的人可以解密你的备份；\n" +
+                        "· 如果服务器上已有备份，导入旧密钥通常比新建更安全；新建不会覆盖已有密钥。")
+                    .item(Glyph.CHECK, "我明白，创建并开始备份", Theme.ACCENT) {
+                        Ui.notice(act, "正在创建并上传密钥备份…")
+                        b.createRecoveryKey(object : ChatBackend.Callback<Array<String>> {
+                            override fun onOk(value: Array<String>) {
+                                post {
+                                    Ui.notice(act, "恢复密钥已创建，本机密钥已开始备份")
+                                    showRecoverySheet(value, b)
+                                }
+                            }
+
+                            override fun onErr(message: String) {
+                                post { Ui.notice(act, "创建恢复密钥失败：" + message) }
+                            }
+                        })
+                    }
+                    .cancelRow().show()
+            }
+            .item(Glyph.INBOX, "导入已有的恢复密钥", Theme.INK) {
+                val f = Ui.field(act, "粘贴恢复密钥", "例如 3fK9…（base58）")
+                Sheet.of(act).title("导入恢复密钥")
+                    .note("用于换机、重装或清数据后恢复已备份的聊天密钥。导入后会从服务器读取当前备份版本并启用解密，不会新建或覆盖服务器上的备份。")
+                    .custom(f.box)
+                    .item(Glyph.CHECK, "导入并恢复", Theme.ACCENT) {
+                        val raw = f.value().trim()
+                        if (raw.isEmpty()) {
+                            Ui.notice(act, "先粘贴恢复密钥")
+                        } else {
+                            b.importRecoveryKey(raw, object : ChatBackend.Callback<Array<String>> {
+                                override fun onOk(value: Array<String>) {
+                                    post {
+                                        Ui.notice(act, "恢复密钥已导入，正在恢复历史密钥")
+                                        showRecoverySheet(value, b)
+                                    }
+                                }
+                                override fun onErr(message: String) {
+                                    post { Ui.notice(act, "导入失败：" + message) }
+                                }
+                            })
                         }
                     }
-
-                    override fun onErr(message: String) {
-                        post { Ui.notice(act, "创建恢复密钥失败：" + message) }
-                    }
-                })
+                    .cancelRow().show()
             }
             .item(Glyph.INFO, "忘了密码？重置账户 / 重设密码", Theme.INK) {
                 openResetAccount(b)
@@ -849,7 +892,10 @@ class ProfilePane(
             .item(Glyph.LOCK, "立即备份当前聊天密钥", Theme.INK) {
                 b.backupNow(object : ChatBackend.Callback<Boolean> {
                     override fun onOk(value: Boolean) {
-                        post { Ui.notice(act, if (value) "已发出密钥备份" else "没有需要备份的新密钥") }
+                        post {
+                            Ui.notice(act, if (value) "已发出密钥备份"
+                            else "当前没有新的房间密钥需要备份；以前备份过的密钥不会重复上传")
+                        }
                     }
 
                     override fun onErr(message: String) {
@@ -930,6 +976,12 @@ class ProfilePane(
 
     private fun editProfile() {
         val act = context as Activity
+        // XMPP 的“编辑资料”就是完整名片：直接进入 XEP-0054 编辑器，
+        // 不再先弹一层只有昵称的弹层、再让用户点一次“完整名片”。
+        if (account.isXmpp()) {
+            editVCard()
+            return
+        }
         val box = Ui.col(context)
         box.setPadding(Ui.dp(context, 20f), 0, Ui.dp(context, 20f), Ui.dp(context, 4f))
 
@@ -1032,6 +1084,41 @@ class ProfilePane(
         val act = context as Activity
         val box = Ui.col(context)
         box.setPadding(Ui.dp(context, 20f), 0, Ui.dp(context, 20f), Ui.dp(context, 4f))
+        // 头像和完整名片放在同一个编辑页：打开就能看见自己的真实名片，
+        // 不需要再点一次“完整名片”才看到字段。
+        val head = Ui.row(context)
+        head.setPadding(0, Ui.dp(context, 4f), 0, Ui.dp(context, 14f))
+        val preview = Ui.Avatar(context)
+        preview.set(account.shortName())
+        loadAvatar(preview, account)
+        editPreview = preview
+        head.addView(preview, LinearLayout.LayoutParams(Ui.dp(context, 66f), Ui.dp(context, 66f)))
+        val headCol = Ui.col(context)
+        val hlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        hlp.leftMargin = Ui.dp(context, 14f)
+        head.addView(headCol, hlp)
+        headCol.addView(Ui.title(context, "头像", 13f, Theme.INK))
+        val hint = Ui.text(context, "更换后会立即上传到服务器；下方保存完整名片。", 10.5f, Theme.SUB)
+        hint.setPadding(0, Ui.dp(context, 3f), 0, Ui.dp(context, 6f))
+        headCol.addView(hint)
+        val change = Ui.outline(context, "更换头像") {
+            val i = Intent(Intent.ACTION_GET_CONTENT)
+            i.type = "image/*"
+            act.startActivityForResult(i, 2001)
+        }
+        headCol.addView(change, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(context, 34f)))
+        box.addView(head)
+
+        // 先显示服务器返回的完整名片摘要；下面每个字段都是可编辑的真实值。
+        val summary = v.lines()
+        if (summary.isNotEmpty()) {
+            val card = Ui.text(context, summary, 11.5f, Theme.SUB)
+            card.setLineSpacing(Ui.dp(context, 3f).toFloat(), 1f)
+            card.setPadding(Ui.dp(context, 12f), Ui.dp(context, 10f), Ui.dp(context, 12f), Ui.dp(context, 10f))
+            card.background = Theme.panel(context, Theme.SURF, Theme.LINE, 12f, 1.2f, 2f)
+            box.addView(card)
+            box.addView(Ui.spacer(context, 10f))
+        }
         val fields = ArrayList<Pair<String, Ui.Field>>()
         fun add(key: String, label: String, hint: String, value: String) {
             val f = Ui.field(context, label, hint)

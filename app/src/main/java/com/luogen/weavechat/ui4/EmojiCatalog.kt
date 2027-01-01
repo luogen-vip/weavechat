@@ -2292,7 +2292,940 @@ object EmojiCatalog {
 🏄|冲浪|surfing
 🏂|单板滑雪|snowboard
 """
-
+    ) + pack(
+        FACE, """
+😀|咧嘴笑|grin
+😃|开心笑|smile
+😄|眯眼笑|laugh
+😁|露齿笑|beaming
+😆|大笑|laughing
+😉|眨眼|wink
+😊|微笑|blush
+😋|好吃|yum
+😛|吐舌|tongue
+😜|眨眼吐舌|wink tongue
+🤪|疯狂|zany
+😝|眯眼吐舌|squint tongue
+🤑|发财|money
+🤗|拥抱|hug
+🤭|捂嘴|hand over mouth
+🫢|惊讶捂嘴|gasp
+🫣|偷看|peek
+🤫|嘘|shush
+🤔|思考|think
+🫡|敬礼|salute
+🤐|闭嘴|zipper
+🤨|挑眉|raised eyebrow
+😐|无语|neutral
+😑|面无表情|expressionless
+😶|沉默|no mouth
+🫥|隐身|dotted
+😏|得意|smirk
+😒|不爽|unamused
+🙄|翻白眼|eye roll
+😬|尴尬|grimace
+🫨|震动|shaking
+😮‍💨|呼气|exhale
+🤥|说谎|lying
+😌|放松|relieved
+😔|失落|pensive
+😪|困|sleepy
+🤤|流口水|drool
+😴|睡觉|sleep
+😷|口罩|mask
+🤒|发烧|thermometer
+🤕|受伤|bandage
+🤢|恶心|nauseated
+🤮|呕吐|vomit
+🤧|打喷嚏|sneeze
+🥵|热|hot
+🥶|冷|cold
+🥴|醉|woozy
+😵|晕|dizzy
+🤠|牛仔|cowboy
+🥳|派对|party
+🥸|伪装|disguise
+😎|酷|cool
+🤓|书呆子|nerd
+🧐|单片眼镜|monocle
+😕|困惑|confused
+🫤|斜嘴|diagonal mouth
+😟|担心|worried
+🙁|皱眉|frown
+😮|惊讶|wow
+😯|吃惊|hushed
+😲|震惊|astonished
+😳|脸红|flushed
+🥺|恳求|pleading
+😦|张嘴|frowning
+😧|痛苦|anguished
+😨|害怕|fearful
+😰|冷汗|anxious
+😥|失望|sad relieved
+😢|哭|cry
+😭|大哭|loud cry
+😱|尖叫|scream
+😖|难受|confounded
+😣|忍耐|persevere
+😞|失望|disappointed
+😓|汗|sweat
+😩|疲惫|weary
+😫|累|tired
+🥱|打哈欠|yawn
+😤|生气|triumph
+😡|愤怒|rage
+😠|生气|angry
+🤬|骂人|cursing
+😈|恶魔|devil
+👿|愤怒恶魔|angry devil
+💀|骷髅|skull
+☠️|危险|danger
+💩|便便|poop
+🤡|小丑|clown
+👻|幽灵|ghost
+👽|外星人|alien
+🤖|机器人|robot
+😺|猫笑|cat smile
+😸|猫笑眼|cat grin
+😹|猫笑哭|cat joy
+😻|猫爱心|cat heart
+😼|猫坏笑|cat smirk
+😽|猫亲亲|cat kiss
+🙀|猫惊|cat wow
+😿|猫哭|cat cry
+😾|猫生气|cat angry
+🙈|捂眼|see no evil
+🙉|捂耳|hear no evil
+🙊|捂嘴|speak no evil
+"""
+    ) + pack(
+        GESTURE, """
+👋|挥手|wave
+🤚|手背|raised back
+🖐️|五指|hand
+✋|举手|raised hand
+🖖|瓦肯礼|vulcan
+🫱|右手|right hand
+🫲|左手|left hand
+🫳|手心向下|palm down
+🫴|手心向上|palm up
+🫷|左推|left push
+🫸|右推|right push
+👌|ok|ok
+🤌|捏|pinched
+🤏|一点点|pinch
+✌️|胜利|victory
+🤞|交叉手指|crossed
+🫰|比心|finger heart
+🤟|爱你|love you
+🤘|摇滚|rock
+🤙|打电话|call me
+👈|指左|left
+👉|指右|right
+👆|指上|up
+👇|指下|down
+☝️|食指|index
+👍|赞|thumbs up
+👎|踩|thumbs down
+✊|拳头|fist
+👊|碰拳|bump
+🤛|左拳|left fist
+🤜|右拳|right fist
+👏|鼓掌|clap
+🙌|举手庆祝|hooray
+🫶|爱心手|heart hands
+👐|张开手|open hands
+🤲|双手捧|palms up
+🤝|握手|handshake
+🙏|合十|pray
+✍️|写字|writing
+💅|美甲|nail polish
+🤳|自拍|selfie
+💪|肌肉|strong
+🦾|机械臂|mechanical arm
+🦿|机械腿|mechanical leg
+🦵|腿|leg
+🦶|脚|foot
+👂|耳朵|ear
+🦻|助听器|hearing aid
+👃|鼻子|nose
+🧠|大脑|brain
+🫀|心脏|heart organ
+🫁|肺|lungs
+🦷|牙齿|tooth
+🦴|骨头|bone
+👀|眼睛|eyes
+👁️|单眼|eye
+👅|舌头|tongue
+👄|嘴|mouth
+🫦|咬唇|biting lip
+"""
+    ) + pack(
+        SYMBOL, """
+❤️|红心|heart
+🧡|橙心|orange heart
+💛|黄心|yellow heart
+💚|绿心|green heart
+💙|蓝心|blue heart
+💜|紫心|purple heart
+🖤|黑心|black heart
+🤍|白心|white heart
+🤎|棕心|brown heart
+💔|心碎|broken heart
+❤️‍🔥|燃烧心|burning heart
+❤️‍🩹|修复心|mending heart
+💕|两颗心|two hearts
+💞|旋转心|revolving hearts
+💓|心跳|heartbeat
+💗|成长心|growing heart
+💖|闪光心|sparkling heart
+💘|爱心箭|cupid
+💝|心形礼物|heart gift
+💟|心形装饰|heart decoration
+☮️|和平|peace
+✝️|十字|cross
+☪️|星月|crescent
+🕉️|唵|om
+☸️|法轮|dharma
+✡️|大卫星|star of david
+🔯|六芒星|six pointed
+🕎|烛台|menorah
+☯️|阴阳|yin yang
+☦️|东正十字|orthodox cross
+🛐|礼拜|worship
+⛎|蛇夫|ophiuchus
+♈|白羊|aries
+♉|金牛|taurus
+♊|双子|gemini
+♋|巨蟹|cancer
+♌|狮子|leo
+♍|处女|virgo
+♎|天秤|libra
+♏|天蝎|scorpio
+♐|射手|sagittarius
+♑|摩羯|capricorn
+♒|水瓶|aquarius
+♓|双鱼|pisces
+🆔|id|id
+⚛️|原子|atom
+🉑|可|acceptable
+☢️|辐射|radioactive
+☣️|生物危害|biohazard
+📴|关机|off
+📳|震动|vibrate
+📶|信号|signal
+🛜|无线|wifi
+📵|禁手机|no phones
+🔞|未成年禁止|no under 18
+☑️|勾选|check box
+✔️|对|check
+✖️|乘|multiply
+❌|错|cross
+❎|禁止|no
+➕|加|plus
+➖|减|minus
+➗|除|divide
+♾️|无限|infinity
+‼️|双叹号|double exclamation
+⁉️|叹问|exclamation question
+❓|问号|question
+❔|白问号|white question
+❕|白叹号|white exclamation
+❗|叹号|exclamation
+〰️|波浪|wavy dash
+💱|货币兑换|currency
+💲|美元|dollar
+⚕️|医疗|medical
+♻️|回收|recycle
+⚜️|鸢尾|fleur
+🔱|三叉戟|trident
+📛|名牌|name badge
+🔰|新手|beginner
+⭕|圆圈|hollow circle
+✅|完成|done
+🔘|按钮|radio button
+"""
+    ) + pack(
+        ANIMAL, """
+🐶|狗|dog
+🐱|猫|cat
+🐭|鼠|mouse
+🐹|仓鼠|hamster
+🐰|兔|rabbit
+🦊|狐狸|fox
+🐻|熊|bear
+🐼|熊猫|panda
+🐻‍❄️|北极熊|polar bear
+🐨|考拉|koala
+🐯|老虎|tiger
+🦁|狮子|lion
+🐮|牛|cow
+🐷|猪|pig
+🐽|猪鼻|pig nose
+🐸|青蛙|frog
+🐵|猴|monkey
+🐒|猴子|monkey
+🐔|鸡|chicken
+🐧|企鹅|penguin
+🐦|鸟|bird
+🐤|小鸡|baby chick
+🐣|破壳|hatching
+🐥|小鸡|hatched
+🦆|鸭|duck
+🦅|鹰|eagle
+🦉|猫头鹰|owl
+🦇|蝙蝠|bat
+🐺|狼|wolf
+🐗|野猪|boar
+🐴|马|horse
+🦄|独角兽|unicorn
+🐝|蜜蜂|bee
+🪱|虫|worm
+🐛|毛毛虫|caterpillar
+🦋|蝴蝶|butterfly
+🐌|蜗牛|snail
+🐞|瓢虫|ladybug
+🐜|蚂蚁|ant
+🪰|苍蝇|fly
+🪲|甲虫|beetle
+🪳|蟑螂|cockroach
+🦟|蚊子|mosquito
+🦗|蟋蟀|cricket
+🕷️|蜘蛛|spider
+🕸️|蛛网|web
+🦂|蝎子|scorpion
+🐢|龟|turtle
+🐍|蛇|snake
+🦎|蜥蜴|lizard
+🦖|霸王龙|t rex
+🦕|恐龙|dinosaur
+🐙|章鱼|octopus
+🦑|鱿鱼|squid
+🦐|虾|shrimp
+🦞|龙虾|lobster
+🦀|蟹|crab
+🐡|河豚|blowfish
+🐠|热带鱼|tropical fish
+🐟|鱼|fish
+🐬|海豚|dolphin
+🐳|鲸|whale
+🐋|鲸鱼|whale
+🦈|鲨鱼|shark
+🐊|鳄鱼|crocodile
+🐅|虎|tiger
+🐆|豹|leopard
+🦓|斑马|zebra
+🦍|大猩猩|gorilla
+🦧|猩猩|orangutan
+🐘|象|elephant
+🦛|河马|hippo
+🦏|犀牛|rhino
+🐪|骆驼|camel
+🐫|双峰驼|camel
+🦒|长颈鹿|giraffe
+🦘|袋鼠|kangaroo
+🐃|水牛|buffalo
+🐄|奶牛|cow
+🐎|赛马|racehorse
+🐖|猪|pig
+🐏|公羊|ram
+🐑|绵羊|sheep
+🦙|羊驼|llama
+🐐|山羊|goat
+🦌|鹿|deer
+🐕|狗|dog
+🐩|贵宾犬|poodle
+🦮|导盲犬|guide dog
+🐈|猫|cat
+🪶|羽毛|feather
+🐓|公鸡|rooster
+🦃|火鸡|turkey
+🦤|渡渡鸟|dodo
+🪿|鹅|goose
+🦚|孔雀|peacock
+🦜|鹦鹉|parrot
+🦢|天鹅|swan
+🪼|水母|jellyfish
+🪸|珊瑚|coral
+"""
+    ) + pack(
+        FOOD, """
+🍏|青苹果|green apple
+🍎|红苹果|apple
+🍐|梨|pear
+🍊|橘子|orange
+🍋|柠檬|lemon
+🍌|香蕉|banana
+🍉|西瓜|watermelon
+🍇|葡萄|grapes
+🍓|草莓|strawberry
+🫐|蓝莓|blueberries
+🍈|甜瓜|melon
+🍒|樱桃|cherries
+🍑|桃|peach
+🥭|芒果|mango
+🍍|菠萝|pineapple
+🥥|椰子|coconut
+🥝|猕猴桃|kiwi
+🍅|番茄|tomato
+🍆|茄子|eggplant
+🥑|牛油果|avocado
+🥦|西兰花|broccoli
+🥬|生菜|leafy green
+🥒|黄瓜|cucumber
+🌶️|辣椒|pepper
+🫑|甜椒|bell pepper
+🌽|玉米|corn
+🥕|胡萝卜|carrot
+🫒|橄榄|olive
+🧄|蒜|garlic
+🧅|洋葱|onion
+🥔|土豆|potato
+🍠|红薯|sweet potato
+🫘|豆|beans
+🥐|可颂|croissant
+🥯|贝果|bagel
+🍞|面包|bread
+🥖|法棍|baguette
+🥨|椒盐卷饼|pretzel
+🧀|奶酪|cheese
+🥚|蛋|egg
+🍳|煎蛋|fried egg
+🧈|黄油|butter
+🥞|煎饼|pancakes
+🧇|华夫饼|waffle
+🥓|培根|bacon
+🥩|肉|steak
+🍗|鸡腿|chicken leg
+🍖|排骨|meat bone
+🌭|热狗|hot dog
+🍔|汉堡|burger
+🍟|薯条|fries
+🍕|披萨|pizza
+🥪|三明治|sandwich
+🥙|卷饼|stuffed flatbread
+🧆|鹰嘴豆丸|falafel
+🌮|墨西哥卷|taco
+🌯|卷饼|burrito
+🫔|玉米粽|tamale
+🥗|沙拉|salad
+🥘|海鲜锅|paella
+🫕|火锅|fondue
+🥫|罐头|canned food
+🍝|意面|spaghetti
+🍜|拉面|ramen
+🍲|炖锅|stew
+🍛|咖喱|curry
+🍣|寿司|sushi
+🍱|便当|bento
+🥟|饺子|dumpling
+🦪|生蚝|oyster
+🍤|炸虾|fried shrimp
+🍙|饭团|rice ball
+🍚|米饭|rice
+🍘|米饼|rice cracker
+🍥|鱼糕|fish cake
+🥠|幸运饼|fortune cookie
+🥮|月饼|moon cake
+🍢|关东煮|oden
+🍡|团子|dango
+🍧|刨冰|shaved ice
+🍨|冰淇淋|ice cream
+🍦|甜筒|soft ice cream
+🥧|派|pie
+🧁|纸杯蛋糕|cupcake
+🍰|蛋糕|cake
+🎂|生日蛋糕|birthday cake
+🍮|布丁|pudding
+🍭|棒棒糖|lollipop
+🍬|糖|candy
+🍫|巧克力|chocolate
+🍿|爆米花|popcorn
+🍩|甜甜圈|donut
+🍪|饼干|cookie
+🌰|栗子|chestnut
+🥜|花生|peanuts
+🍯|蜂蜜|honey
+🥛|牛奶|milk
+🍼|奶瓶|baby bottle
+🫖|茶壶|teapot
+☕|咖啡|coffee
+🍵|茶|tea
+🧃|果汁|juice
+🥤|饮料|cup straw
+🧋|奶茶|bubble tea
+🍶|清酒|sake
+🍺|啤酒|beer
+🍻|干杯|cheers
+🥂|碰杯|clink
+🍷|红酒|wine
+🥃|威士忌|whisky
+🍸|鸡尾酒|cocktail
+🍹|热带饮料|tropical drink
+🧉|马黛茶|mate
+🍾|香槟|champagne
+"""
+    ) + pack(
+        TRAVEL, """
+🚗|汽车|car
+🚕|出租车|taxi
+🚙|越野车|suv
+🚌|公交|bus
+🚎|电车|trolleybus
+🏎️|赛车|race car
+🚓|警车|police car
+🚑|救护车|ambulance
+🚒|消防车|fire engine
+🚐|面包车|minibus
+🛻|皮卡|pickup
+🚚|卡车|truck
+🚛|大货车|lorry
+🚜|拖拉机|tractor
+🛵|摩托|motor scooter
+🏍️|摩托车|motorcycle
+🛺|三轮车|auto rickshaw
+🚲|自行车|bicycle
+🛴|滑板车|kick scooter
+🛹|滑板|skateboard
+🛼|轮滑|roller skate
+🚏|公交站|bus stop
+🛣️|公路|motorway
+🛤️|铁轨|railway
+⛽|加油站|fuel
+🛞|轮胎|wheel
+🚨|警灯|police light
+🚥|红绿灯|traffic light
+🚦|信号灯|traffic signal
+🚧|施工|construction
+⚓|锚|anchor
+🛟|救生圈|ring buoy
+⛵|帆船|sailboat
+🛶|独木舟|canoe
+🚤|快艇|speedboat
+🛳️|邮轮|passenger ship
+⛴️|渡轮|ferry
+🛥️|摩托艇|motor boat
+🚢|船|ship
+✈️|飞机|airplane
+🛩️|小飞机|small plane
+🛫|起飞|takeoff
+🛬|降落|landing
+🪂|降落伞|parachute
+💺|座位|seat
+🚁|直升机|helicopter
+🚀|火箭|rocket
+🛸|飞碟|ufo
+🚉|车站|station
+🚞|山间铁路|mountain railway
+🚝|单轨|monorail
+🚄|高铁|high speed train
+🚅|动车|bullet train
+🚈|轻轨|light rail
+🚂|火车|steam train
+🚆|火车|train
+🚇|地铁|metro
+🚊|电车|tram
+🚋|车厢|tram car
+🚃|车厢|railway car
+🚟|悬挂铁路|suspension railway
+🚠|缆车|mountain cableway
+🚡|索道|aerial tramway
+🗺️|地图|map
+🧭|指南针|compass
+🏔️|雪山|mountain
+⛰️|山|mountain
+🌋|火山|volcano
+🗻|富士山|fuji
+🏕️|露营|camping
+🏖️|海滩|beach
+🏜️|沙漠|desert
+🏝️|海岛|island
+🏞️|公园|park
+🏟️|体育场|stadium
+🏛️|古典建筑|classical building
+🏠|家|house
+🏡|带花园的家|house garden
+🏘️|房屋|houses
+🏚️|废弃房屋|derelict
+🏗️|施工|building construction
+🏭|工厂|factory
+🏢|办公楼|office
+🏬|商场|department store
+🏣|邮局|post office
+🏤|邮局|post office
+🏥|医院|hospital
+🏦|银行|bank
+🏨|酒店|hotel
+🏪|便利店|convenience store
+🏫|学校|school
+🏩|爱情酒店|love hotel
+💒|婚礼|wedding
+🏰|城堡|castle
+🏯|日式城堡|japanese castle
+🗼|东京塔|tokyo tower
+🗽|自由女神|statue liberty
+⛪|教堂|church
+🕌|清真寺|mosque
+🛕|印度庙|hindu temple
+🕍|犹太会堂|synagogue
+⛩️|鸟居|shinto shrine
+🕋|天房|kaaba
+⛲|喷泉|fountain
+⛺|帐篷|tent
+🌁|雾中桥|foggy
+🌃|夜景|night city
+🏙️|城市|cityscape
+🌄|日出山|sunrise mountain
+🌅|日出|sunrise
+🌆|黄昏城市|city sunset
+🌇|日落城市|sunset
+🌉|夜晚大桥|bridge night
+🎠|旋转木马|carousel
+🎡|摩天轮|ferris wheel
+🎢|过山车|roller coaster
+"""
+    ) + pack(
+        WEATHER, """
+☀️|晴|sun
+🌤️|少云|sun cloud
+⛅|多云|cloud sun
+🌥️|阴|cloud
+☁️|云|cloud
+🌦️|阵雨|sun rain
+🌧️|雨|rain
+⛈️|雷雨|thunder
+🌩️|闪电|lightning
+🌨️|雪|snow
+❄️|雪花|snowflake
+☃️|雪人|snowman
+⛄|雪人|snowman
+🌬️|风|wind
+💨|疾风|dash
+🌪️|龙卷风|tornado
+🌫️|雾|fog
+🌊|浪|wave
+💧|水滴|droplet
+💦|汗滴|sweat drops
+🫧|泡泡|bubbles
+☔|雨伞|umbrella rain
+🌂|伞|umbrella
+☂️|伞|umbrella
+🌈|彩虹|rainbow
+🌞|太阳脸|sun face
+🌝|满月脸|moon face
+🌚|新月脸|new moon face
+🌙|月亮|moon
+🌛|上弦月|first quarter
+🌜|下弦月|last quarter
+⭐|星|star
+🌟|闪光星|glowing star
+✨|闪光|sparkles
+⚡|闪电|high voltage
+🌡️|温度计|thermometer
+🌍|地球|earth
+🌎|美洲|earth americas
+🌏|亚洲|earth asia
+🪐|行星|planet
+🌑|新月|new moon
+🌒|蛾眉月|waxing crescent
+🌓|上弦月|first quarter
+🌔|盈凸月|waxing gibbous
+🌕|满月|full moon
+🌖|亏凸月|waning gibbous
+🌗|下弦月|last quarter
+🌘|残月|waning crescent
+"""
+    ) + pack(
+        FESTIVAL, """
+🎊|彩球|confetti
+🎉|派对|party popper
+🎈|气球|balloon
+🎁|礼物|gift
+🎀|蝴蝶结|ribbon
+🪄|魔法棒|magic wand
+🎄|圣诞树|christmas tree
+🎅|圣诞老人|santa
+🤶|圣诞奶奶|mrs claus
+🧑‍🎄|圣诞人|mx claus
+🦌|驯鹿|deer
+🕯️|蜡烛|candle
+🧧|红包|red envelope
+🧨|鞭炮|firecracker
+🎆|烟花|fireworks
+🎇|火花|sparkler
+🪔|油灯|diya lamp
+🎃|南瓜灯|jack o lantern
+👻|幽灵|ghost
+🕸️|蛛网|web
+🧛|吸血鬼|vampire
+🧟|僵尸|zombie
+🧙|巫师|mage
+🧚|仙女|fairy
+🧜|美人鱼|merperson
+🧝|精灵|elf
+🧞|精灵|genie
+🧌|巨魔|troll
+🎭|戏剧|theater
+🎨|调色板|art
+🎬|电影|movie
+🎤|唱歌|sing
+🎧|耳机|headphones
+🎼|乐谱|score
+🎹|钢琴|piano
+🥳|派对脸|party
+🎂|生日蛋糕|birthday
+🎓|毕业|graduation
+💍|戒指|ring
+💐|花束|bouquet
+🌹|玫瑰|rose
+🌷|郁金香|tulip
+🌸|樱花|cherry blossom
+🌺|木槿|hibiscus
+🌻|向日葵|sunflower
+🌼|雏菊|daisy
+🏮|红灯笼|lantern
+🎐|风铃|wind chime
+🎏|鲤鱼旗|carp streamer
+🎋|七夕竹|tanabata tree
+🎍|门松|pine decoration
+"""
+    ) + pack(
+        OBJECT, """
+⌚|手表|watch
+📱|手机|phone
+📲|手机箭头|mobile arrow
+💻|电脑|laptop
+⌨️|键盘|keyboard
+🖥️|台式机|desktop
+🖨️|打印机|printer
+🖱️|鼠标|mouse
+🖲️|轨迹球|trackball
+💽|光盘|minidisc
+💾|软盘|floppy
+💿|cd|cd
+📀|dvd|dvd
+🧮|算盘|abacus
+🎥|摄影机|camera
+🎞️|胶片|film
+📽️|放映机|projector
+📺|电视|tv
+📷|相机|camera
+📸|闪光相机|camera flash
+📹|摄像机|video camera
+📼|录像带|vhs
+🔍|放大镜|search
+🔎|右放大镜|search right
+💡|灯泡|bulb
+🔦|手电|flashlight
+🏮|灯笼|lantern
+🪔|油灯|lamp
+📔|笔记本|notebook
+📕|红书|red book
+📖|打开书|open book
+📗|绿书|green book
+📘|蓝书|blue book
+📙|橙书|orange book
+📚|书堆|books
+📓|笔记本|notebook
+📒|账本|ledger
+📃|卷页|page
+📜|卷轴|scroll
+📄|文档|document
+📰|报纸|newspaper
+📑|书签|bookmark tabs
+🔖|书签|bookmark
+🏷️|标签|label
+💰|钱袋|money bag
+🪙|硬币|coin
+💴|日元|yen
+💵|美元|dollar
+💶|欧元|euro
+💷|英镑|pound
+💸|飞钱|money wings
+💳|银行卡|credit card
+🧾|收据|receipt
+✉️|信封|envelope
+📧|邮件|email
+📨|收到邮件|incoming envelope
+📩|发邮件|envelope arrow
+📤|发出|outbox
+📥|收到|inbox
+📦|包裹|package
+📫|邮箱|mailbox
+📪|关闭邮箱|closed mailbox
+📬|开邮箱|open mailbox
+📭|空邮箱|empty mailbox
+📮|邮筒|postbox
+🗳️|投票箱|ballot box
+✏️|铅笔|pencil
+✒️|钢笔|pen
+🖋️|钢笔|fountain pen
+🖊️|笔|pen
+🖌️|画笔|brush
+🖍️|蜡笔|crayon
+📝|备忘录|memo
+💼|公文包|briefcase
+📁|文件夹|folder
+📂|打开文件夹|open folder
+🗂️|分隔卡|dividers
+📅|日历|calendar
+📆|撕页日历|tear calendar
+🗒️|便签|spiral notepad
+🗓️|日历|calendar
+📇|名片索引|card index
+📈|上升图|chart up
+📉|下降图|chart down
+📊|柱状图|bar chart
+📋|剪贴板|clipboard
+📌|图钉|pin
+📍|圆图钉|round pin
+📎|回形针|paperclip
+🖇️|链接回形针|linked paperclips
+📏|直尺|ruler
+📐|三角尺|triangle ruler
+✂️|剪刀|scissors
+🗃️|文件盒|card file box
+🗄️|文件柜|file cabinet
+🗑️|垃圾桶|wastebasket
+🔒|锁|lock
+🔓|开锁|unlock
+🔏|锁笔|lock pen
+🔐|锁钥匙|lock key
+🔑|钥匙|key
+🗝️|旧钥匙|old key
+🔨|锤子|hammer
+🪓|斧头|axe
+⛏️|镐|pick
+⚒️|锤镐|hammer pick
+🛠️|工具|tools
+🗡️|匕首|dagger
+⚔️|交叉剑|swords
+🛡️|盾|shield
+🔧|扳手|wrench
+🪛|螺丝刀|screwdriver
+🔩|螺母|nut bolt
+⚙️|齿轮|gear
+🗜️|夹钳|clamp
+⚖️|天平|balance
+🦯|盲杖|white cane
+🔗|链接|link
+⛓️|链条|chains
+🪝|钩子|hook
+🧰|工具箱|toolbox
+🧲|磁铁|magnet
+🪜|梯子|ladder
+🧪|试管|test tube
+🧫|培养皿|petri dish
+🧬|dna|dna
+🔬|显微镜|microscope
+🔭|望远镜|telescope
+📡|卫星天线|satellite
+💉|注射器|syringe
+🩸|血|blood
+💊|药|pill
+🩹|创可贴|bandage
+🩺|听诊器|stethoscope
+🚪|门|door
+🛏️|床|bed
+🛋️|沙发|couch
+🪑|椅子|chair
+🚽|马桶|toilet
+🚿|淋浴|shower
+🛁|浴缸|bathtub
+🧴|乳液|lotion
+🧷|别针|safety pin
+🧹|扫帚|broom
+🧺|篮子|basket
+🧻|纸巾|paper roll
+🧼|肥皂|soap
+🧽|海绵|sponge
+🧯|灭火器|extinguisher
+🛒|购物车|cart
+🚬|香烟|cigarette
+⚰️|棺材|coffin
+🪦|墓碑|headstone
+⚱️|骨灰瓮|urn
+🗿|摩艾|moai
+🪧|牌子|placard
+🪪|证件|id card
+"""
+    ) + pack(
+        MUSIC, """
+🎵|音符|note
+🎶|音符|notes
+🎼|乐谱|score
+🎤|麦克风|mic
+🎧|耳机|headphones
+🎷|萨克斯|sax
+🎸|吉他|guitar
+🎹|钢琴|piano
+🎺|小号|trumpet
+🎻|小提琴|violin
+🥁|鼓|drum
+🪕|班卓琴|banjo
+🪗|手风琴|accordion
+🪘|长鼓|long drum
+🎬|场记板|clapper
+🎙️|录音棚|studio mic
+📻|收音机|radio
+💿|光盘|cd
+📀|dvd|dvd
+🔊|扬声器|speaker
+🔉|低音量|low volume
+🔈|喇叭|speaker
+🔇|静音|mute
+📢|扩音器|loudspeaker
+📣|喇叭|megaphone
+🔔|铃|bell
+🔕|静音铃|no bell
+🎚️|调音|level slider
+🎛️|旋钮|control knobs
+"""
+    ) + pack(
+        SPORTS, """
+⚽|足球|soccer
+🏀|篮球|basketball
+🏈|橄榄球|football
+⚾|棒球|baseball
+🥎|垒球|softball
+🎾|网球|tennis
+🏐|排球|volleyball
+🏉|橄榄球|rugby
+🥏|飞盘|frisbee
+🎱|台球|billiards
+🪀|悠悠球|yo yo
+🏓|乒乓|ping pong
+🏸|羽毛球|badminton
+🏒|冰球|hockey
+🏑|曲棍球|field hockey
+🥍|长曲棍球|lacrosse
+🏏|板球|cricket
+🪃|回旋镖|boomerang
+🥅|球门|goal
+⛳|高尔夫|golf
+🪁|风筝|kite
+🏹|射箭|archery
+🎣|钓鱼|fishing
+🤿|潜水|diving
+🎽|运动服|running shirt
+🎿|滑雪|ski
+🛷|雪橇|sled
+🥌|冰壶|curling
+🎯|靶心|bullseye
+🪆|套娃|nesting dolls
+🎮|游戏手柄|gamepad
+🕹️|摇杆|joystick
+🎰|老虎机|slot machine
+🧩|拼图|puzzle
+♟️|棋子|chess
+🎲|骰子|dice
+🎳|保龄球|bowling
+🏆|奖杯|trophy
+🏅|奖牌|medal
+🥇|金牌|gold
+🥈|银牌|silver
+🥉|铜牌|bronze
+"""
     )
 
     fun tab(t: Int): List<EmojiEntry> = all.filter { it.tab == t }

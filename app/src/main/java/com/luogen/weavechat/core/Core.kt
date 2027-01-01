@@ -717,7 +717,11 @@ class Core private constructor(private val app: Context) {
             m.outgoing = true
             unread = false
         }
+        val existed = db.session(accountId, peerId) != null
         val s = ensureSession(accountId, peerId, sessionName, sessionKind)
+        // 第一次收到这个人的私聊：即使还没打开过，也要在列表上明确标“新私聊”。
+        // 点进会话后 markRead 会清掉；不是靠未读数猜的。
+        if (!existed && unread && !s.isGroup()) db.markNewDm(accountId, peerId)
         db.insert(m)
         val preview = previewOf(m)
         db.touchSession(accountId, peerId, preview, m.ts, unread)
