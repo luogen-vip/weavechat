@@ -492,12 +492,40 @@ internal class MatrixCrypto private constructor(
             val rs = machine.getVerificationRequests(acc.userId)
             for (r in rs) {
                 val id = r.flowId()
-                if (r.isDone() || r.isCancelled()) {
+                val state = r.state().toString()
+                val done = r.isDone()
+                val cancelled = r.isCancelled()
+                val status = when {
+                    done -> "done"
+                    cancelled -> "cancelled"
+                    else -> "pending"
+                }
+                try {
+                    core.verifyLog.upsert(
+                        acc.id, id, r.otherUserId() ?: "", r.otherDeviceId() ?: "",
+                        state, status, r.weStarted()
+                    )
+                } catch (_: Exception) {
+                }
+                if (done || cancelled) {
                     vreqs.remove(id)
                     sasMap.remove(id)
                     continue
                 }
                 vreqs[id] = r
+                // 发起方在对方接受后也必须启动 SAS。之前只在接收方 acceptVerification 里调用
+                // startSasVerification，发起方永远停在“等待对方”，双方都以为对方没动。
+                if (r.weStarted() && r.isReady() && !sasMap.containsKey(id)) {
+                    try {
+                        val st = r.startSasVerification()
+                        if (st != null) {
+                            if (st.sas != null) sasMap[id] = st.sas
+                            sendOutgoing(st.request)
+                        }
+                    } catch (_: Exception) {
+                        // 已经启动过/时序还没到，保留请求，下一次轮询再试。
+                    }
+                }
                 val row = arrayOf(
                     id,
                     r.otherUserId() ?: "",

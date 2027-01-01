@@ -8,7 +8,7 @@ object Err {
         var s = raw
         val low = s.lowercase()
         if (low.contains("xmppstringprep") || low.contains("stringprep") || low.contains("not a valid jid")) {
-            return "这个 ID 的格式不对：XMPP 要用 名字@服务器，Matrix 要用 @名字:服务器"
+            return "这台服务器不接受用户名里的某些字符。XMPP 协议允许中文，但每台服务器可以更严格；换英文用户名，或去这台服务器的网页注册"
         }
         if (low.contains("host-unknown") || low.contains("host_unknown") || low.contains("no such host") ||
             low.contains("unknownhost") || low.contains("unable to resolve")

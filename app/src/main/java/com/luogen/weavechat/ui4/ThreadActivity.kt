@@ -121,6 +121,7 @@ class ThreadActivity : Activity(), Core.Listener {
     private var memberRowsBox: LinearLayout? = null
     private val memberStatus = HashMap<String, Array<String>>()
     private var presenceFetchedAt = 0L
+    private var presenceTick: Runnable? = null
     private var highlightKey: String? = null
     /** 气泡图片模式：只影响下一条文字消息，不替换原有文字气泡设置。 */
     private var bubbleImageMode = false
@@ -257,6 +258,8 @@ class ThreadActivity : Activity(), Core.Listener {
                 System.currentTimeMillis(), false)
             core.refreshSessions()
         }
+        // 用户重新打开这个聊天，表示不再保持“已删除”状态；之后的历史/新消息正常显示。
+        core.chatPrefs.clearDeletedAt(account.id, peer)
         backend = core.ensureBackend(account)
         peerAddress = session.address()
         if (!backend.isConnected()) core.connect(account)
@@ -1310,6 +1313,37 @@ class ThreadActivity : Activity(), Core.Listener {
         refreshMembers(false)
     }
 
+    /**
+     * 聊天页顶部的在线状态不能只在打开时查一次。定时轻量刷新，对方上线/离线/改自定义状态后
+     * 不用退出聊天页就能看到变化；Matrix 会走 /presence，XMPP 直接读 roster 缓存的 presence。
+     */
+    private fun fetchPresence(force: Boolean) {
+        if (!::session.isInitialized || session.isGroup()) return
+        if (core.stateOf(account.id) != Core.ST_ONLINE) return
+        val now = System.currentTimeMillis()
+        if (!force && now - presenceFetchedAt < 12_000L) return
+        presenceFetchedAt = now
+        // Matrix 私聊的 peerId 是房间 ID，真正要查状态的是 address()（对方的 @user:server）；
+        // XMPP 私聊两者相同。之前把房间 ID 当用户 ID 去查 /presence，永远查不到。
+        val who = session.address()
+        backend.fetchPresence(who, session.peerId, object : ChatBackend.Callback<Array<String>> {
+            override fun onOk(value: Array<String>) {
+                runOnUiThread {
+                    if (!::session.isInitialized) return@runOnUiThread
+                    val p = value.getOrNull(0) ?: return@runOnUiThread
+                    val st = value.getOrNull(1).orEmpty()
+                    if (session.presence != p || session.status != st) {
+                        session.presence = p
+                        session.status = st
+                        core.db.setPresenceStatus(account.id, session.peerId, p, st)
+                    }
+                    updateHeader()
+                }
+            }
+            override fun onErr(message: String) {}
+        })
+    }
+
     private fun updateHeader() {
         val realName = if (TextUtils.isEmpty(session.name)) session.peerId else session.name
         val remark = core.chatPrefs.remark(account.id, session.peerId)
@@ -1344,27 +1378,11 @@ class ThreadActivity : Activity(), Core.Listener {
             }
         }
         avatarInto(avatar, session.name, session.avatar)
-        avatar.group(session.isGroup()).online("online" == session.presence)
-        // 在线点由 online() 画；dot() 在离线时会把它覆盖成灰点。
+        avatar.group(session.isGroup()).state(session.presence)
         avatar.setOnClickListener {
             if (session.isGroup()) showMembers() else showInfo()
         }
-        if (!session.isGroup() && core.stateOf(account.id) == Core.ST_ONLINE &&
-            System.currentTimeMillis() - presenceFetchedAt > 30_000L
-        ) {
-            presenceFetchedAt = System.currentTimeMillis()
-            backend.fetchPresence(session.peerId, session.peerId, object : ChatBackend.Callback<Array<String>> {
-                override fun onOk(value: Array<String>) {
-                    runOnUiThread {
-                        session.presence = value[0]
-                        session.status = if (value.size > 1) value[1] else ""
-                        core.db.setPresenceStatus(account.id, session.peerId, session.presence, session.status)
-                        updateHeader()
-                    }
-                }
-                override fun onErr(message: String) {}
-            })
-        }
+        fetchPresence(false)
         if (core.stateOf(account.id) != Core.ST_ONLINE) {
             subtitle.text = "离线 · 消息会在连上之后发出"
         } else if (session.isGroup()) {
@@ -2404,8 +2422,9 @@ class ThreadActivity : Activity(), Core.Listener {
             )
             c.danger(Glyph.EXIT, "确定退出") {
                 if (!account.isMatrix() && !session.isGroup()) {
+                    core.chatPrefs.setDeletedAt(account.id, session.peerId, System.currentTimeMillis())
                     core.db.deleteSession(account.id, session.peerId)
-                    Ui.notice(this@ThreadActivity, "已从本机移除这个聊天")
+                    Ui.notice(this@ThreadActivity, "已从本机移除；对方再发消息会重新出现")
                     finish()
                     return@danger
                 }
@@ -7035,6 +7054,15 @@ class ThreadActivity : Activity(), Core.Listener {
         loadMemberAvatars()
         adapter.notifyDataSetChanged()
         updateHeader()
+        fetchPresence(true)
+        presenceTick?.let { avatar?.removeCallbacks(it) }
+        presenceTick = object : Runnable {
+            override fun run() {
+                fetchPresence(true)
+                avatar?.postDelayed(this, 12_000L)
+            }
+        }
+        presenceTick?.let { avatar?.postDelayed(it, 12_000L) }
         refreshCallBanner()
         callBanner?.postDelayed(callBannerTick, 500)
     }
@@ -7049,6 +7077,8 @@ class ThreadActivity : Activity(), Core.Listener {
     override fun onPause() {
         super.onPause()
         callBanner?.removeCallbacks(callBannerTick)
+        presenceTick?.let { avatar?.removeCallbacks(it) }
+        presenceTick = null
         if (::core.isInitialized) {
             core.openPeer = null
             core.openAccount = null

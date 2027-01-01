@@ -55,6 +55,21 @@ class ChatPrefs(ctx: Context) {
         sp.edit().putLong("clear:" + key(accountId, peerId), ts).apply()
     }
 
+    /**
+     * 会话被“删除会话”删除的时间点。删除不是退出聊天：列表不再显示，但对方之后发来
+     * 新消息（时间晚于这个点）仍应重新建立会话；旧消息/回执/状态不能把它立刻拉回来。
+     */
+    fun deletedAt(accountId: String, peerId: String): Long =
+        sp.getLong("deleted:" + key(accountId, peerId), 0L)
+
+    fun setDeletedAt(accountId: String, peerId: String, ts: Long) {
+        sp.edit().putLong("deleted:" + key(accountId, peerId), ts).apply()
+    }
+
+    fun clearDeletedAt(accountId: String, peerId: String) {
+        sp.edit().remove("deleted:" + key(accountId, peerId)).apply()
+    }
+
     /** XMPP 会话加密偏好：auto（对方支持就加密）/ on（必须加密）/ off（明文）。 */
     fun encryptMode(accountId: String, peerId: String): String =
         sp.getString("enc:" + key(accountId, peerId), "auto") ?: "auto"

@@ -295,6 +295,28 @@ class XmppBackend(
      * 会报 “One time key ... already”。这不是消息内容错误，换一个设备 ID 重新发布
      * 就能恢复；只在第一次失败时重试，避免无限换 ID 把联系人设备列表刷爆。
      */
+    /**
+     * OMEMO 解密后要把明文以外的扩展原样带回来。
+     *
+     * 之前只复制 body，导致加密聊天里的 XEP-0080 位置、XEP-0071 富文本、回复引用、
+     * 送达回执等扩展全部丢失：对方分享的实时位置在织语里看起来“完全没有反应”。
+     * 只过滤掉加密载荷本身，其它扩展交给 handleAnyMessage 按普通明文消息解析。
+     */
+    private fun copyPlainExtensions(src: Message, dst: Message) {
+        try {
+            for (e in src.extensions) {
+                if (e.elementName.equals("encrypted", true) &&
+                    e.namespace == "eu.siacs.conversations.axolotl"
+                ) continue
+                try {
+                    dst.addExtension(e)
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startOmemoManager(c: AbstractXMPPConnection, deviceId: Int?, attempt: Int) {
         val om = if (deviceId == null) OmemoManager.getInstanceFor(c)
                  else OmemoManager.getInstanceFor(c, deviceId)
@@ -312,6 +334,7 @@ class XmppBackend(
                 m.from = raw.from
                 m.stanzaId = raw.stanzaId
                 m.body = body
+                copyPlainExtensions(raw, m)
                 val from = raw.from?.asEntityBareJidIfPossible()?.toString() ?: return
                 handleAnyMessage(m, from, false)
             }
@@ -331,6 +354,7 @@ class XmppBackend(
                 m.from = wrapped.from
                 m.stanzaId = wrapped.stanzaId
                 m.body = body
+                copyPlainExtensions(wrapped, m)
                 handleAnyMessage(m, peer, outgoing)
             }
         })

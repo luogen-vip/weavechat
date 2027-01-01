@@ -49,12 +49,22 @@
         <activity
             android:name=".ui4.SignInActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 其他 App / 网页可以点 weavechat://login 或 weavechat://register?server=... 直接进来 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="weavechat" android:host="login" />
+                <data android:scheme="weavechat" android:host="register" />
+                <data android:scheme="weavechat" android:host="add" />
             </intent-filter>
         </activity>
 

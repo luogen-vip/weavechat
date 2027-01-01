@@ -110,6 +110,9 @@ class MatrixBackend(
 
     /** roomId -> (userId -> [displayName, avatarUrl]) */
     private val members = ConcurrentHashMap<String, MutableMap<String, Array<String>>>()
+    /** MSC3489 实时位置：房间 -> 用户 -> beacon_info 内容；以及对应的状态事件 ID。 */
+    private val beaconInfos = ConcurrentHashMap<String, MutableMap<String, JSONObject>>()
+    private val beaconInfoIds = ConcurrentHashMap<String, MutableMap<String, String>>()
     private val roomNames = ConcurrentHashMap<String, String>()
     /** roomId -> 往前翻页的 end token；拿到空 token 表示到底了 */
     private val historyEnd = ConcurrentHashMap<String, String>()
@@ -191,10 +194,10 @@ class MatrixBackend(
                 } catch (ce: Exception) {
                     cryptoError = ce.message ?: ce.toString()
                 }
-                // 不再订阅 presence：之前每来一个 presence 事件都会全表扫会话并逐条写库，
-                // 多账号/大房间时会把 CPU 和 SQLite 占满，表现就是整个 App 点一下卡 2–3 秒。
+                // 订阅 presence：首页绿点和聊天页顶部状态要能跟着对方上线/下线立即变化。
+                // 之前整段关掉是为了避免全表扫描；现在改成按 members 建一次索引再匹配，代价可控。
                 val filter = "{\"room\":{\"timeline\":{\"limit\":30},\"state\":{\"lazy_load_members\":true}," +
-                    "\"ephemeral\":{\"limit\":50}}}"
+                    "\"ephemeral\":{\"limit\":50}},\"presence\":{}}"
                 val ub = (baseUrl() + "/_matrix/client/v3/sync").toHttpUrlOrNull()!!.newBuilder()
                     .addQueryParameter("timeout", "30000")
                     .addQueryParameter("set_presence", if (core.chatPrefs.statusVisibility(acc.id) == "none") "offline" else "online")
@@ -256,6 +259,9 @@ class MatrixBackend(
                         }
                     } else {
                         cryptoError = text
+                        // 加密库处理这一步失败时，验证事件仍已经到达 to_device。不能因为
+                        // 解密/密钥查询报错就把设备验证一起吞掉，至少要先弹出来让用户看到。
+                        notifyRawVerification(json)
                     }
                 }
                 val nb = json.optString("next_batch", "")
@@ -335,34 +341,62 @@ class MatrixBackend(
         core.accounts.save(acc)
     }
 
+    private val rawVerifyNotified = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * 加密库报错时的兜底：直接看这批 sync 的 to_device 里有没有验证请求。
+     * 只负责通知，不伪造 SAS 状态；真正接受/确认仍然必须等加密库可用。
+     */
+    private fun notifyRawVerification(sync: JSONObject) {
+        val td = sync.optJSONObject("to_device") ?: return
+        val events = td.optJSONArray("events") ?: return
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val type = ev.optString("type")
+            if (type != "m.key.verification.request" &&
+                type != "org.matrix.msc3882.verification.request"
+            ) continue
+            val sender = ev.optString("sender")
+            val c = ev.optJSONObject("content") ?: continue
+            val from = c.optString("from_device")
+            val txn = c.optString("transaction_id")
+            val key = sender + "|" + from + "|" + txn
+            if (!rawVerifyNotified.add(key)) continue
+            core.notifyVerification(acc.id, "raw:" + txn, sender, from)
+        }
+    }
+
     private fun handleSync(json: JSONObject, initialSync: Boolean) {
         val rooms = json.optJSONObject("rooms")
         val presence = json.optJSONArray("presence")
         if (presence != null && presence.length() > 0) {
-            // 状态只对共同会话里的人可见；按会话一次性写入，最后只刷新一次列表。
-            val entries = ArrayList<Array<String>>()
+            // 状态只对共同会话里的人可见；先按对方 userId 建一次 peer 索引，再逐条 presence 匹配。
+            // 不能每条 presence 都把全部会话扫一遍，房间多时会把主线程/数据库拖住。
+            val byUser = HashMap<String, MutableSet<String>>()
+            for (s in core.db.sessions(acc.id)) {
+                val m = members[s.peerId] ?: continue
+                for (uid in m.keys) {
+                    if (uid == acc.userId) continue
+                    byUser.getOrPut(uid) { HashSet() }.add(s.peerId)
+                }
+            }
+            var changed = false
             for (i in 0 until presence.length()) {
                 val ev = presence.optJSONObject(i) ?: continue
                 val p = ev.optString("presence")
                 val st = when (p) {
-                    "online" -> if (ev.optBoolean("currently_active", false)) "online" else "online"
+                    "online" -> "online"
                     "unavailable" -> "away"
                     else -> "offline"
                 }
-                entries.add(arrayOf(ev.optString("sender"), st, ev.optString("status_msg")))
-            }
-            if (entries.isNotEmpty()) {
-                var changed = false
-                for (s in core.db.sessions(acc.id)) {
-                    for (e in entries) {
-                        if (isPeerUser(s, e[0])) {
-                            core.onPresence(acc.id, s.peerId, e[0], e[1], e[2], false)
-                            changed = true
-                        }
-                    }
+                val uid = ev.optString("sender")
+                val status = ev.optString("status_msg")
+                for (peerId in byUser[uid].orEmpty()) {
+                    core.onPresence(acc.id, peerId, uid, st, status, false)
+                    changed = true
                 }
-                if (changed) core.refreshSessions()
             }
+            if (changed) core.refreshSessions()
         }
         if (rooms == null) return
         val join = rooms.optJSONObject("join")
@@ -444,6 +478,23 @@ class MatrixBackend(
 
     private fun handleRoom(roomId: String, room: JSONObject?, initialSync: Boolean = true) {
         if (room == null) return
+        // “删除会话”后，sync 里这个房间的 state/旧 timeline 仍在。不能因为一次 state 更新
+        // 就把删掉的会话立刻重建；只有删除时间点之后真正的新消息才允许它重新出现。
+        val tomb = core.chatPrefs.deletedAt(acc.id, roomId)
+        if (tomb > 0 && core.db.session(acc.id, roomId) == null) {
+            val tl = room.optJSONObject("timeline")?.optJSONArray("events")
+            var fresh = false
+            if (tl != null) {
+                for (i in 0 until tl.length()) {
+                    val e = tl.optJSONObject(i) ?: continue
+                    if (e.optLong("origin_server_ts", 0L) > tomb && isRenderable(e.optString("type"))) {
+                        fresh = true
+                        break
+                    }
+                }
+            }
+            if (!fresh) return
+        }
         val state = room.optJSONObject("state")
         applyStateEvents(roomId, state?.optJSONArray("events"), null)
 
@@ -562,6 +613,20 @@ class MatrixBackend(
                         memberMap(roomId).remove(uid)
                     }
                 }
+                "m.beacon_info", "org.matrix.msc3672.beacon_info" -> {
+                    val uid = ev.optString("state_key").ifEmpty { ev.optString("sender") }
+                    if (uid.isEmpty()) continue
+                    val eid = ev.optString("event_id")
+                    val map = beaconInfos.computeIfAbsent(roomId) { ConcurrentHashMap() }
+                    val ids = beaconInfoIds.computeIfAbsent(roomId) { ConcurrentHashMap() }
+                    map[uid] = content
+                    if (eid.isNotEmpty()) ids[uid] = eid
+                    // live=false 是标准停止事件；即使没有后续 m.beacon，也要立刻收掉共享。
+                    if (!content.optBoolean("live", false)) {
+                        val liveId = ids[uid]?.takeIf { it.isNotEmpty() } ?: ("beacon:" + uid)
+                        stopBeacon(roomId, uid, liveId)
+                    }
+                }
             }
         }
     }
@@ -571,6 +636,7 @@ class MatrixBackend(
         "m.room.message" == type || "m.room.encrypted" == type ||
             "m.sticker" == type || "m.location" == type ||
             "m.beacon" == type || "org.matrix.msc3488.beacon" == type ||
+            "org.matrix.msc3672.beacon" == type ||
             "m.poll.start" == type || "org.matrix.msc3381.poll.start" == type
             // 不把 m.poll.response / m.poll.end 当独立消息：
             // 它们是修改投票的关系事件，若也渲染，一个投票会被拆成“问题 + 每个回答”好几条。
@@ -640,6 +706,92 @@ class MatrixBackend(
         ex.put("lat", hit.groupValues[1].toDoubleOrNull() ?: 0.0)
         ex.put("lon", hit.groupValues[2].toDoubleOrNull() ?: 0.0)
         ex.put("location", true)
+    }
+
+    /** MSC3489 的位置可能叫 m.location，也可能还是 MSC3488 的 org.matrix.msc3488.location。 */
+    private fun beaconLocation(c: JSONObject): JSONObject? =
+        c.optJSONObject("m.location")
+            ?: c.optJSONObject("location")
+            ?: c.optJSONObject("org.matrix.msc3488.location")
+
+    private fun beaconLatLon(c: JSONObject): DoubleArray? {
+        val loc = beaconLocation(c)
+        val ex = JSONObject()
+        var uri = loc?.optString("uri").orEmpty()
+        if (uri.isEmpty()) uri = c.optString("geo_uri")
+        if (uri.isEmpty() && loc != null && loc.has("latitude") && loc.has("longitude")) {
+            return doubleArrayOf(loc.optDouble("latitude"), loc.optDouble("longitude"))
+        }
+        parseGeo(uri, ex)
+        if (!ex.optBoolean("location", false)) return null
+        return doubleArrayOf(ex.optDouble("lat", 0.0), ex.optDouble("lon", 0.0))
+    }
+
+    /**
+     * 收到一条 m.beacon 位置更新：
+     * - 写入 live 表让地图/共享状态移动；
+     * - 如果这个 liveId 还没有聊天卡片，插一张「实时位置」；之后只更新卡片坐标，不再刷屏。
+     */
+    private fun ingestBeacon(roomId: String, sender: String, ts: Long, c: JSONObject) {
+        val ll = beaconLatLon(c) ?: return
+        val rel = c.optJSONObject("m.relates_to")
+        val relId = rel?.optString("event_id").orEmpty()
+        val info = beaconInfos[roomId]?.get(sender)
+        val infoId = beaconInfoIds[roomId]?.get(sender).orEmpty()
+        val liveId = relId.ifEmpty { infoId.ifEmpty { "beacon:" + sender } }
+        val start = info?.optLong("m.ts", ts) ?: ts
+        val timeout = (info?.optLong("timeout", 300_000L) ?: 300_000L).coerceIn(60_000L, 3_600_000L)
+        val expires = if (start > 0) start + timeout else System.currentTimeMillis() + timeout
+        val name = info?.optString("description").orEmpty().ifEmpty {
+            beaconLocation(c)?.optString("description").orEmpty()
+        }
+        val accuracy = beaconLocation(c)?.optDouble("accuracy", 0.0) ?: 0.0
+        val writer = senderName(roomId, sender)
+        core.onLiveLocation(acc.id, roomId, liveId, sender, writer, ll[0], ll[1], accuracy, true, expires)
+
+        val cardId = "beacon:" + liveId
+        val old = core.db.byMsgId(acc.id, cardId)
+        val ex = try { JSONObject(old?.extra ?: "{}") } catch (_: Exception) { JSONObject() }
+        ex.put("location", true)
+        ex.put("live", true)
+        ex.put("liveId", liveId)
+        ex.put("lat", ll[0])
+        ex.put("lon", ll[1])
+        ex.put("accuracy", accuracy)
+        ex.put("expiresAt", expires)
+        if (name.isNotEmpty()) ex.put("name", name)
+        if (old == null) {
+            val m = Msg()
+            m.accountId = acc.id
+            m.peerId = roomId
+            m.msgId = cardId
+            m.senderId = sender
+            m.senderName = writer
+            m.ts = ts
+            m.kind = "location"
+            m.body = name.ifEmpty { "实时位置" }
+            m.extra = ex.toString()
+            m.state = "ok"
+            core.onIncoming(acc.id, roomId, m, displayName(roomId), kindOf(roomId), false)
+        } else {
+            // 卡片本身只保留最新坐标；地图页会直接读 live 表，所以两边同步。
+            core.db.updateExtra(acc.id, cardId, ex.toString())
+            if (name.isNotEmpty() && old.body != name) core.db.updateBody(acc.id, cardId, name, ex.toString())
+            core.dispatchMessages(acc.id, roomId)
+        }
+    }
+
+    private fun stopBeacon(roomId: String, sender: String, liveId: String) {
+        core.onLiveLocation(
+            acc.id, roomId, liveId, sender, senderName(roomId, sender),
+            0.0, 0.0, 0.0, false, 0L
+        )
+        val cardId = "beacon:" + liveId
+        val old = core.db.byMsgId(acc.id, cardId) ?: return
+        val ex = try { JSONObject(old.extra) } catch (_: Exception) { JSONObject() }
+        ex.put("live", false)
+        core.db.updateExtra(acc.id, cardId, ex.toString())
+        core.dispatchMessages(acc.id, roomId)
     }
 
     private fun fillFromContent(m: Msg, msgtype: String, c: JSONObject, senderName: String) {
@@ -743,10 +895,10 @@ class MatrixBackend(
                     }
                     m.body = loc.optString("address", loc.optString("name", body))
                 } else {
-                    // 标准 m.location 的 body 常为空，只带 geo_uri；
-                    // 也兼容 MSC3488 的 org.matrix.msc3488.location.uri。
+                    // 标准 m.location 的 body 常为空，只带 uri；
+                    // 兼容 MSC3488（org.matrix.msc3488.location）和 MSC3489（m.location）。
                     val msc = c.optJSONObject("org.matrix.msc3488.location")
-                    val beacon = c.optJSONObject("location")
+                    val beacon = c.optJSONObject("m.location") ?: c.optJSONObject("location")
                     val geoText = body.ifEmpty {
                         c.optString("geo_uri").ifEmpty {
                             msc?.optString("uri").orEmpty().ifEmpty { beacon?.optString("uri").orEmpty() }
@@ -762,7 +914,8 @@ class MatrixBackend(
                             sx.put("lat", beacon.optDouble("latitude", 0.0))
                             sx.put("lon", beacon.optDouble("longitude", 0.0))
                         }
-                        sx.put("live", true)
+                        // 普通 m.location 是单次位置，不能因为字段长得像 beacon 就画成“共享中”。
+                        if (beacon.optBoolean("live", false)) sx.put("live", true)
                     }
                     sx.put("location", true)
                     m.body = geoText.ifEmpty { "位置" }
@@ -926,6 +1079,12 @@ class MatrixBackend(
                 }
                 continue
             }
+            // MSC3489 / MSC3672：其他客户端（Element 等）的实时位置共享。beacon 事件不是
+            // 普通聊天消息，每一秒都会来一条；不能每条都插一张卡片，只更新同一张实时卡片。
+            if ("m.beacon" == type || "org.matrix.msc3672.beacon" == type) {
+                ingestBeacon(roomId, sender, ts, content)
+                continue
+            }
             if (type.startsWith("m.call.")) {
                 if (sender != acc.userId) {
                     try { CallCenter.onCallEvent(acc.id, roomId, type, content, sender) } catch (_: Exception) {}
@@ -998,11 +1157,6 @@ class MatrixBackend(
 
     private fun memberMap(roomId: String): MutableMap<String, Array<String>> {
         return members.computeIfAbsent(roomId) { ConcurrentHashMap() }
-    }
-
-    private fun isPeerUser(s: Session, uid: String): Boolean {
-        val m = members[s.peerId]
-        return m != null && m.containsKey(uid)
     }
 
     private fun kindOf(roomId: String): String {

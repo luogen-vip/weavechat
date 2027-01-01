@@ -15,6 +15,7 @@ import com.luogen.weavechat.core.Account
 import com.luogen.weavechat.core.Core
 import com.luogen.weavechat.proto.ChatBackend
 import com.luogen.weavechat.proto.MatrixBackend
+import com.luogen.weavechat.util.Fmt
 import java.util.ArrayList
 
 /** Matrix 设备验证：接收别的客户端发来的验证申请，走 SAS 三位数字比对。 */
@@ -175,16 +176,19 @@ class VerifyActivity : Activity() {
             card.addView(e)
             val s = Ui.text(
                 this,
-                "在 Element / FluffyChat 等客户端里对这台设备发起验证，这里会自动出现。",
+                "在 Element / FluffyChat 等客户端里对这台设备发起验证，这里会自动出现。已取消、过期或完成的请求会留在下面的历史里。",
                 12f, Theme.SUB
             )
             s.setPadding(0, Ui.dp(this, 6f), 0, 0)
             card.addView(s)
             body.addView(card)
+            renderHistory(HashSet())
             return
         }
+        val active = HashSet<String>()
         for (r in rows) {
             val flow = r[0]
+            active.add(flow)
             val card = Ui.card(this)
             val who = Ui.title(this, r[1], 14f, Theme.INK)
             who.typeface = Theme.BOLD
@@ -293,6 +297,49 @@ class VerifyActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
             clp.bottomMargin = Ui.dp(this, 10f)
+            body.addView(card, clp)
+        }
+        renderHistory(active)
+    }
+
+    /** 所有对本机发起过的验证：已取消/过期/完成也要留痕，未过期的还能继续验证。 */
+    private fun renderHistory(active: HashSet<String>) {
+        val acct = account ?: return
+        val hist = core.verifyLog.history(acct.id)
+        val shown = hist.filter { !active.contains(it.flowId) }
+        if (shown.isEmpty()) return
+        val title = Ui.title(this, "验证历史", 13f, Theme.INK)
+        title.setPadding(0, Ui.dp(this, 12f), 0, Ui.dp(this, 8f))
+        body.addView(title)
+        for (e in shown) {
+            val card = Ui.card(this)
+            val who = Ui.title(
+                this,
+                (if (e.userId.isBlank()) "未知用户" else e.userId) + (if (e.weStarted) " · 我发起" else " · 对方发起"),
+                13f, Theme.INK
+            )
+            card.addView(who)
+            val whenText = if (e.firstSeen > 0) Fmt.listTime(e.firstSeen) else "时间未知"
+            val state = when (e.status) {
+                "done" -> "已完成"
+                "cancelled" -> "已取消"
+                "expired" -> "已过期"
+                else -> "待处理/已失效"
+            }
+            val meta = Ui.mono(
+                this,
+                "设备 " + (if (e.deviceId.isBlank()) "未知" else e.deviceId) +
+                    "\n" + whenText + " · " + state +
+                    (if (e.state.isNotBlank()) "\n协议状态 " + friendly(e.state) else ""),
+                11f, Theme.SUB
+            )
+            meta.setPadding(0, Ui.dp(this, 5f), 0, 0)
+            card.addView(meta)
+            val clp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            clp.bottomMargin = Ui.dp(this, 8f)
             body.addView(card, clp)
         }
     }

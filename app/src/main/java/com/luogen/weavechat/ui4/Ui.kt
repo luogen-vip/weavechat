@@ -667,6 +667,7 @@ object Ui {
         private var group = false
         private var online = false
         private var showDot = false
+        private var dotColor = 0
         private var bmp: Bitmap? = null
         private val box = RectF()
         private val shadowBox = RectF()
@@ -708,6 +709,21 @@ object Ui {
         fun online(on: Boolean): Avatar {
             online = on
             showDot = on
+            dotColor = 0
+            invalidate()
+            return this
+        }
+
+        /** 在线绿点、离开黄点、忙碌红点；离线不画点，和首页列表的语义一致。 */
+        fun state(presence: String?): Avatar {
+            val p = (presence ?: "").lowercase()
+            online = p == "online"
+            showDot = p == "online" || p == "away" || p == "busy" || p == "dnd"
+            dotColor = when (p) {
+                "away" -> 0xFFE8A33D.toInt()
+                "busy", "dnd" -> Theme.DANGER
+                else -> 0
+            }
             invalidate()
             return this
         }
@@ -757,7 +773,11 @@ object Ui {
                 val d = maxOf(w * 0.26f, Theme.dp(context, 8f).toFloat())
                 val dx = w - d * 0.55f
                 val dy = h - d * 0.55f
-                dot.color = if (online) Theme.POP else Theme.SURF2
+                dot.color = when {
+                    dotColor != 0 -> dotColor
+                    online -> Theme.POP
+                    else -> Theme.SURF2
+                }
                 dotBox.set(dx - d / 2, dy - d / 2, dx + d / 2, dy + d / 2)
                 c.drawRoundRect(dotBox, d * 0.3f, d * 0.3f, dot)
                 c.drawRoundRect(dotBox, d * 0.3f, d * 0.3f, dotEdge)

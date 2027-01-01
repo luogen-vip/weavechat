@@ -23,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 44
-        versionName = "2.7.11"
+        versionCode = 45
+        versionName = "2.7.12"
         resConfigs("zh", "en")
     }
 

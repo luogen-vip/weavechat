@@ -24,6 +24,7 @@ import com.luogen.weavechat.proto.Addr
 import com.luogen.weavechat.proto.AuthDiscovery
 import com.luogen.weavechat.proto.AuthInfo
 import com.luogen.weavechat.proto.MatrixBackend
+import com.luogen.weavechat.proto.ServerLinks
 import com.luogen.weavechat.proto.XmppBackend
 import com.luogen.weavechat.service.LinkService
 import com.luogen.weavechat.util.Err
@@ -49,13 +50,17 @@ class SignInActivity : Activity() {
     private var detectReq = 0
     private lateinit var chipsRow: LinearLayout
     private var detectPending: Runnable? = null
+    private var linkMode: String? = null
+    private var linkServer: String? = null
+    private var linkUser: String? = null
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         Theme.load(this)
         Theme.window(this)
         val core = Core.get(this)
-        val addMode = intent.getBooleanExtra("add", false)
+        val fromLink = readLink(intent)
+        val addMode = intent.getBooleanExtra("add", false) || fromLink
         val proto = intent.getStringExtra("protocol")
         if (Account.P_XMPP == proto) xmpp = true
         if (!addMode && core.accounts.current() != null) {
@@ -63,6 +68,60 @@ class SignInActivity : Activity() {
             return
         }
         setContentView(build())
+    }
+
+    /**
+     * 外部链接：weavechat://login 或 weavechat://register，可带 ?server=&user=&protocol=。
+     * 已登录时当“添加账号”处理，不把当前账号踢掉。
+     */
+    private fun readLink(intent: Intent?): Boolean {
+        val d = intent?.data ?: return false
+        if (!"weavechat".equals(d.scheme, true)) return false
+        val mode = d.host?.lowercase() ?: return false
+        if (mode != "login" && mode != "register" && mode != "add") return false
+        linkMode = mode
+        linkServer = d.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
+        linkUser = d.getQueryParameter("user")?.trim()?.takeIf { it.isNotEmpty() }
+        val p = d.getQueryParameter("protocol")?.lowercase()
+        when (p) {
+            "xmpp" -> xmpp = true
+            "matrix" -> xmpp = false
+            else -> {
+                val s = linkServer
+                if (!s.isNullOrEmpty()) {
+                    if (ServerLinks.knownXmpp(s) != null) xmpp = true
+                    else if (ServerLinks.knownMatrix(s) != null) xmpp = false
+                }
+            }
+        }
+        return true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!readLink(intent)) return
+        if (::serverField.isInitialized) applyLink()
+    }
+
+    private fun applyLink() {
+        val srv = linkServer
+        if (!srv.isNullOrEmpty()) {
+            serverField.setText(srv)
+            remember(srv)
+            refreshChips()
+            detect()
+        }
+        val u = linkUser
+        if (!u.isNullOrEmpty()) {
+            userField.edit.setText(u)
+            userField.edit.setSelection(u.length)
+        }
+        if (linkMode == "register") {
+            serverField.edit.postDelayed({
+                if (!isFinishing) doRegister()
+            }, 550)
+        }
     }
 
     private fun build(): View {
@@ -366,6 +425,7 @@ class SignInActivity : Activity() {
                 }
             }
         })
+        applyLink()
         Ui.insets(root)
         return root
     }
@@ -552,6 +612,14 @@ class SignInActivity : Activity() {
             if (used.contains(h)) continue
             s.item(Glyph.HASH, h, Theme.INK) { pickServer(h) }
         }
+        s.item(Glyph.COPY, "复制织语注册链接", Theme.SUB) {
+            val host = Addr.host(serverField.value())
+            if (host.isEmpty()) {
+                Ui.notice(this, "先填一个服务器域名")
+            } else {
+                copy("weavechat://register?server=" + Uri.encode(host) + "&protocol=" + if (xmpp) "xmpp" else "matrix")
+            }
+        }
         s.cancelRow().show()
     }
 
@@ -588,9 +656,18 @@ class SignInActivity : Activity() {
             user = user.substring(1, colon)
             serverField.setText(srv)
             userField.setText(user)
-        } else if (user.contains("@") && srv.isEmpty()) {
-            srv = user.substring(user.indexOf('@') + 1).trim()
-            serverField.setText(srv)
+        } else if (user.contains("@")) {
+            // 用户把完整 XMPP JID（罗根@conversations.im）填进用户名时，拆成 localpart + 服务器。
+            // 不拆的话会把整串丢给 Smack，中文账号会被服务器当成不存在的 JID。
+            val at = user.indexOf('@')
+            val name = user.substring(0, at).trim()
+            val host = user.substring(at + 1).trim().substringBefore('/')
+            if (name.isNotEmpty() && host.contains(".")) {
+                user = name
+                srv = host
+                serverField.setText(srv)
+                userField.setText(user)
+            }
         }
         if (srv.startsWith("@")) srv = srv.substring(1)
         return arrayOf(srv, user, passField.edit.text.toString())
@@ -712,13 +789,50 @@ class SignInActivity : Activity() {
         Ui.notice(this, "已复制")
     }
 
-    /** XMPP 的 localpart 只能是 ASCII；中文显示名直接拦下来，别丢给服务器报 Stringprep */
+    /** 探测结果优先；探测失败时用已核对过的服务器入口，别把本来已知的注册页判死。 */
+    private fun registerUrlFor(srv: String, au: AuthInfo?): String {
+        val probed = au?.registerUrl?.trim().orEmpty()
+        if (probed.isNotEmpty()) return probed
+        val h = Addr.host(srv)
+        return (if (xmpp) ServerLinks.knownXmpp(h) else ServerLinks.knownMatrix(h))?.register.orEmpty()
+    }
+
+    private fun loginUrlFor(srv: String, au: AuthInfo?): String {
+        val probed = au?.loginUrl?.trim().orEmpty()
+        if (probed.isNotEmpty()) return probed
+        val h = Addr.host(srv)
+        return (if (xmpp) ServerLinks.knownXmpp(h) else ServerLinks.knownMatrix(h))?.login.orEmpty()
+    }
+
+    private fun resetUrlFor(srv: String, au: AuthInfo?): String {
+        val probed = au?.resetUrl?.trim().orEmpty()
+        if (probed.isNotEmpty()) return probed
+        val h = Addr.host(srv)
+        return (if (xmpp) ServerLinks.knownXmpp(h) else ServerLinks.knownMatrix(h))?.reset.orEmpty()
+    }
+
+    /**
+     * XMPP 地址是 UTF-8，不是 ASCII-only；中文、日文、其它文字都可能是合法 localpart。
+     * 本地只拦协议里明确不允许的字符，服务器是否接受交给服务器回答，不能把中文直接判成“显示名”。
+     */
     private fun xmppUserProblem(user: String): String? {
-        var local = user
+        var local = user.trim()
+        if (local.startsWith("@")) local = local.substring(1)
         val at = local.indexOf('@')
         if (at > 0) local = local.substring(0, at)
-        if (local.matches(Regex("^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+$"))) return null
-        return "XMPP 用户名只能用英文字母、数字和 . _ -，「" + local + "」是显示名，不能用来登录。"
+        val slash = local.indexOf('/')
+        if (slash > 0) local = local.substring(0, slash)
+        if (local.isEmpty()) return null
+        val bad = local.firstOrNull {
+            it.isWhitespace() || it.code < 0x20 || it in "\"&'/:<>@\\"
+        }
+        if (bad != null) {
+            return "XMPP 用户名里不能有空格或 \" & ' / : < > @ \\ 这些字符；中文和其它文字可以用，具体是否支持由服务器决定。"
+        }
+        if (local.startsWith(".") || local.endsWith(".")) {
+            return "XMPP 用户名不能以点开头或结尾"
+        }
+        return null
     }
 
     private fun doRegister() {
@@ -744,10 +858,21 @@ class SignInActivity : Activity() {
         if (xmpp) {
             resolve {
                 val au = auth
+                val web = registerUrlFor(srv, au)
+                if (user.isEmpty() || pass.isEmpty()) {
+                    if (web.isNotEmpty()) {
+                        offerWebRegister("注册 XMPP 账号要先有用户名和密码；这台服务器可以直接在网页注册")
+                    } else {
+                        fail("注册 XMPP 账号需要用户名和密码；这台服务器没有已知的网页注册页，可以问服务器管理员要邀请")
+                    }
+                    return@resolve
+                }
                 if (au != null && au.webVerified && au.hasWebRegister()) {
                     offerWebRegister("XMPP 账号一般要在服务器网页注册，已找到它的页面")
+                } else if (web.isNotEmpty() && au != null && !au.registerClient) {
+                    offerWebRegister("没探测到客户端注册接口，已找到这台服务器核对过的网页注册页")
                 } else {
-                    Ui.notice(this, "没找到这台服务器的网页注册地址，先按客户端注册试一次")
+                    Ui.notice(this, "先按客户端注册试一次；服务器拒绝会显示它自己的原因")
                     registerXmpp(srv, user, pass)
                 }
             }
@@ -813,8 +938,8 @@ class SignInActivity : Activity() {
 
     private fun offerWebRegister(why: String) {
         val au = auth
-        val url = au?.registerUrl ?: ""
-        val verified = au != null && au.webVerified
+        val url = registerUrlFor(serverField.value(), au)
+        val verified = (au != null && au.webVerified && au.hasWebRegister()) || url.isNotEmpty()
         val s = Sheet.of(this).title("去网页注册").note(why + "。")
         if (url.isNotEmpty()) {
             val line = (if (verified) "已确认是它的注册页：" else "这是它的服务器页面，注册入口可能在页面里：") + "\n" + url
@@ -832,6 +957,13 @@ class SignInActivity : Activity() {
                 copy(Addr.host(serverField.value()))
             }
         }
+        // 把当前服务器做成外部可直接打开的注册链接，方便发给别人。
+        val host = Addr.host(serverField.value())
+        if (host.isNotEmpty()) {
+            s.item(Glyph.COPY, "复制织语注册链接", Theme.INK) {
+                copy("weavechat://register?server=" + Uri.encode(host) + "&protocol=" + if (xmpp) "xmpp" else "matrix")
+            }
+        }
         s.cancelRow().show()
     }
 
@@ -845,9 +977,10 @@ class SignInActivity : Activity() {
         resolve {
             if (xmpp) {
                 val au = auth
-                if (au != null && au.hasWebRegister()) {
+                val url = registerUrlFor(srv, au)
+                if (url.isNotEmpty()) {
                     openPage(
-                        au.registerUrl, true,
+                        url, true,
                         "已打开这台服务器的注册页，注册完回来登录"
                     )
                 } else {
@@ -860,7 +993,7 @@ class SignInActivity : Activity() {
                 startSso(srv)
                 return@resolve
             }
-            val url = if (register) (au?.registerUrl ?: "") else (au?.loginUrl ?: "")
+            val url = if (register) registerUrlFor(srv, au) else loginUrlFor(srv, au)
             if (url.isEmpty()) {
                 fail(if (register) "没探测到这台服务器的网页注册地址" else "没探测到这台服务器的网页登录地址")
                 return@resolve
@@ -883,10 +1016,7 @@ class SignInActivity : Activity() {
         }
         resolve {
             val au = auth
-            val url = when {
-                au == null -> ""
-                else -> au.resetUrl
-            }
+            val url = resetUrlFor(srv, au)
             if (url.isEmpty()) {
                 fail("没有探测到这台服务器的重置页；请先在网页登录，再从账号页找「忘记密码」")
                 return@resolve

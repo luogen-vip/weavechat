@@ -49,6 +49,7 @@ class Core private constructor(private val app: Context) {
     @JvmField val accounts: AccountStore = AccountStore(app)
     @JvmField val db: MsgStore = MsgStore.get(app)
     @JvmField val chatPrefs: ChatPrefs = ChatPrefs(app)
+    @JvmField val verifyLog: VerifyLog = VerifyLog(app)
 
     private val backends = ConcurrentHashMap<String, ChatBackend>()
     private val states = ConcurrentHashMap<String, Int>()
@@ -706,6 +707,13 @@ class Core private constructor(private val app: Context) {
                 return null
             }
         }
+        // 删除会话只是从本机列表移除，不是退出聊天。旧消息/回执/状态不能把它立刻重建，
+        // 但删除时间点之后的新消息必须重新建立会话并正常提示。
+        val deletedAt = chatPrefs.deletedAt(accountId, peerId)
+        if (deletedAt > 0) {
+            if (m.ts > 0 && m.ts <= deletedAt) return null
+            chatPrefs.clearDeletedAt(accountId, peerId)
+        }
         // 清空本机记录后，Matrix 的 /sync 回填、XMPP 的 MAM 历史都会把旧消息再送回来。
         // 用清除时间点做硬过滤：只有清除之后的消息才允许重新入库。
         val clearedAt = chatPrefs.clearedAt(accountId, peerId)
@@ -853,6 +861,10 @@ class Core private constructor(private val app: Context) {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setCategory(Notification.CATEGORY_MESSAGE)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setWhen(System.currentTimeMillis())
         try {
             nm.notify(("verify:" + flowId).hashCode(), b.build())
         } catch (_: SecurityException) {
@@ -881,6 +893,10 @@ class Core private constructor(private val app: Context) {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .setCategory(Notification.CATEGORY_MESSAGE)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setWhen(System.currentTimeMillis())
         try { nm.notify(("verify-ready:" + flowId).hashCode(), b.build()) } catch (_: SecurityException) {}
     }
 

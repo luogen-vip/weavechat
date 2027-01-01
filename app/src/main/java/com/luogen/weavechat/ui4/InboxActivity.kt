@@ -509,12 +509,16 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             }
         }
         // 置顶区永远在最上面；置顶内部按“最近置顶”排序，后置顶的排前面。
-        // 取消置顶后不再参与置顶区，会按最后消息时间回到普通区。
+        // 普通区只看最后消息时间：取消置顶后 pinnedAt 还留在偏好里，不能再拿它参与排序，
+        // 否则一个取消置顶很久的会话会一直压住刚新建的私聊/群聊。
         out.sortWith(compareByDescending<Session> {
             core.chatPrefs.pinned(account.id, it.peerId)
         }.thenByDescending {
-            val at = core.chatPrefs.pinnedAt(account.id, it.peerId)
-            if (at > 0L) at else it.lastTs
+            if (core.chatPrefs.pinned(account.id, it.peerId)) {
+                core.chatPrefs.pinnedAt(account.id, it.peerId)
+            } else {
+                0L
+            }
         }.thenByDescending { it.lastTs })
         adapter.set(out)
         countView.text = if (unread > 0) "$unread 条未读" else if (all.isEmpty()) "" else "${all.size} 个会话"
@@ -655,24 +659,31 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                     })
                 }
             }
-            av.online("online" == s.presence)
-            // 头像的小圆点专门表示在线，不再用 dot() 兼作未读：
-            // 旧代码最后调用 dot(unread>0)，没未读时会把刚画上的绿点又覆盖掉，
-            // 所以列表里永远看不到在线。未读有右侧数字角标，不需要再抢这个点。
+            av.state(if (s.isGroup()) "" else s.presence)
+            // 头像的小圆点专门表示在线状态：在线绿、离开黄、忙碌红；离线不画点。
+            // 未读有右侧数字角标，不需要再抢这个点。
             val remark = core.chatPrefs.remark(account.id, s.peerId)
             val realName = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
             val stateText = if (s.isGroup()) "" else when (s.presence) {
                 "away" -> " · 离开"
-                "busy" -> " · 忙碌"
+                "busy", "dnd" -> " · 忙碌"
                 else -> ""
             }
             val custom = if (s.isGroup() || s.status.isBlank() || "offline" == s.presence) "" else " · " + s.status
             val isNewDm = !s.isGroup() && s.extra.contains("newdm:1")
+            val fullStatus = stateText + custom
             name.text = (if (core.chatPrefs.pinned(account.id, s.peerId)) "★ " else "") +
-                (if (remark.isNotEmpty()) remark else realName) + stateText + custom +
+                (if (remark.isNotEmpty()) remark else realName) + fullStatus +
                 (if (isNewDm) " · 新私聊" else "")
             name.setTextColor(if (isNewDm) Theme.ACCENT else Theme.INK)
             name.typeface = if (s.unread > 0) Theme.BLACK else Theme.BOLD
+            // 自定义状态可能很长；列表里只显示一行，点名字弹出完整内容，不能用长文字把列表挤乱。
+            if (fullStatus.length > 18) {
+                name.setOnClickListener { showStatus(s, remark.ifEmpty { realName }) }
+            } else {
+                name.setOnClickListener(null)
+                name.isClickable = false
+            }
             val hitText = if (filter.isNotEmpty()) searchSnippets[s.peerId] else null
             preview.text = if (hitText.isNullOrEmpty()) s.lastText else "命中：" + hitText
             preview.setTextColor(
@@ -722,6 +733,20 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         if (!jumpId.isNullOrEmpty()) i.putExtra("msgId", jumpId)
         if (jumpTs > 0L) i.putExtra("jumpTs", jumpTs)
         startActivity(i)
+    }
+
+    /** 列表只显示一行状态；点开看完整内容，长自定义状态不会把行撑乱。 */
+    private fun showStatus(s: Session, title: String) {
+        val sh = Sheet.of(this).title(title)
+        val p = when (s.presence) {
+            "online" -> "在线"
+            "away" -> "离开"
+            "busy", "dnd" -> "忙碌"
+            else -> "离线"
+        }
+        sh.note("当前状态：" + p + (if (s.status.isBlank()) "" else "\n" + s.status))
+        sh.item(Glyph.CHECK, "知道了", Theme.ACCENT) { sh.dismiss() }
+        sh.cancelRow().show()
     }
 
     private fun avatarInfo(s: Session) {
@@ -822,9 +847,10 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             val c = Sheet.of(this).title("删除会话")
             c.note("会删除这台手机上的全部本地消息，服务器和对方那边的记录不受影响。")
             c.danger(Glyph.TRASH, "删除") {
+                core.chatPrefs.setDeletedAt(account.id, s.peerId, System.currentTimeMillis())
                 core.db.deleteSession(account.id, s.peerId)
                 refreshList()
-                Ui.notice(this, "会话已删除")
+                Ui.notice(this, "会话已删除；对方再发消息会重新出现")
             }
             c.cancelRow().show()
         }
