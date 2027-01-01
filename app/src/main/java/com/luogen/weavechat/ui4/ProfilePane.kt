@@ -237,13 +237,18 @@ class ProfilePane(
                 if (b is MatrixBackend) {
                     val d = Sheet.of(context as Activity).title("加密诊断")
                     d.note(b.cryptoDiagnostics())
-                    d.note(if (b.cryptoRepairHint().isEmpty()) "" else "\n" + b.cryptoRepairHint())
-                    d.item(Glyph.TRASH, "重建本机加密库（重建后可能需要重新登录）", Theme.DANGER) {
-                        d.dismiss()
-                        val done = b.resetCryptoNow()
-                        val hint = if (done) b.cryptoRepairHint() else ""
-                        Ui.notice(context as Activity, if (!done) "重建失败，请稍后再试"
-                            else if (hint.isNotEmpty()) hint else "加密库已重建，正在重新同步房间密钥")
+                    val repair = b.cryptoRepairHint()
+                    d.note(if (repair.isEmpty()) "" else "\n" + repair)
+                    // 身份已经和服务器不一致时，重建本地库只会换一套新身份，
+                    // 越重建越解不开；这里不再提供这个误导按钮。
+                    if (repair.isEmpty()) {
+                        d.item(Glyph.TRASH, "重建本机加密库（重建后可能需要重新登录）", Theme.DANGER) {
+                            d.dismiss()
+                            val done = b.resetCryptoNow()
+                            val hint = if (done) b.cryptoRepairHint() else ""
+                            Ui.notice(context as Activity, if (!done) "重建失败，请稍后再试"
+                                else if (hint.isNotEmpty()) hint else "加密库已重建，正在重新同步房间密钥")
+                        }
                     }
                     d.cancelRow().show()
                 }

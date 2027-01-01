@@ -88,7 +88,15 @@ internal class MatrixCrypto private constructor(
         // 直接把 map 交给 Rust 会在第 1 行第 1 列报 “invalid type: map, expected a sequence”，
         // 整批 sync 都被判失败，房间密钥永远收不到。这里先统一转成数组。
         val events = jsonArrayOf(td?.opt("events"))
-        val toDevice = events.toString()
+        // 再丢掉 null / 非对象事件。to_device 里只要夹一个坏元素，Rust 会整批拒绝，
+        // 结果就是一条坏事件让这一批房间密钥全部丢失，之后消息全部无法解密。
+        val cleanEvents = JSONArray()
+        for (i in 0 until events.length()) {
+            val e = events.optJSONObject(i) ?: continue
+            if (e.optString("type").isEmpty()) continue
+            cleanEvents.put(e)
+        }
+        val toDevice = cleanEvents.toString()
 
         val dl = sync.optJSONObject("device_lists")
         val changed = strList(jsonArrayOf(dl?.opt("changed")))
@@ -465,10 +473,11 @@ internal class MatrixCrypto private constructor(
                     try {
                         backend.api(method, path, fallbackOnly)
                     } catch (e2: Exception) {
-                        // 设备密钥本身也冲突时交给后端处理；否则把空计数交回加密库，
-                        // 让它下一轮重新生成 OTK，至少不会一直卡在同一批 ID 上。
+                        // 设备密钥本身也冲突时不能直接判身份失效：这里只是剥离
+                        // one_time_keys 后的重试，already exists 可能代表同一套密钥
+                        // 已经在服务器上。把空计数交回加密库，让下一轮继续。
                         if (!e2.message.orEmpty().contains("already exists", true)) throw e2
-                        backend.onDeviceKeyRejected(e2.message.orEmpty())
+                        android.util.Log.w("WeaveCrypto", "设备密钥已存在，跳过本次上传：" + e2.message)
                     }
                 }
                 // 拿一次服务器真实计数。markRequestAsSent 会把 500 写回本机，
@@ -492,12 +501,9 @@ internal class MatrixCrypto private constructor(
                 if (deviceOnly.has("device_keys")) backend.api(method, path, deviceOnly)
                 JSONObject().put("one_time_key_counts", JSONObject())
             } else {
-                // 服务器拒绝设备密钥（同一设备 ID 已经有另一套密钥）：本机身份已失效，交给后端记录并提示重新登录。
-                if (type == RequestType.KEYS_UPLOAD && body != null && body.has("device_keys")) {
-                    if (Regex("already|exist|duplicate|M_UNKNOWN|device key", RegexOption.IGNORE_CASE).containsMatchIn(msg)) {
-                        backend.onDeviceKeyRejected(msg)
-                    }
-                }
+                // 不再凭一次上传错误就判定“设备身份失效”。M_UNKNOWN 可能只是
+                // 服务器临时拒绝/一次性密钥冲突；真正的身份不一致由
+                // MatrixBackend.checkCryptoIdentity 直接比对服务器与本机密钥后确认。
                 throw e
             }
         }
@@ -794,30 +800,10 @@ internal class MatrixCrypto private constructor(
                 }
                 rebuild(null, first.message.orEmpty())
             }
-            // 空自检报错不等于库坏了（加密核心自己的注释也说空库偶发同样的错）。
-            // 只有自检失败、而且连密钥数量/身份密钥都读不出来，才认定库不可读并重建一次。
-            try {
-                probeStore(m)
-            } catch (e: Exception) {
-                if (!looksBroken(e)) throw e
-                val readable = try {
-                    m.roomKeyCounts()
-                    m.identityKeys()
-                    true
-                } catch (_: Exception) {
-                    false
-                }
-                if (!readable && hadStore) {
-                    m = rebuild(m, e.message.orEmpty())
-                    try {
-                        probeStore(m)
-                    } catch (again: Exception) {
-                        android.util.Log.w("WeaveCrypto", "新加密库自检仍不通过，继续使用：" + again.message)
-                    }
-                } else {
-                    android.util.Log.w("WeaveCrypto", "加密库自检未通过但内容可读，继续使用：" + e.message)
-                }
-            }
+            // 不再用一次“空 sync”做启动自检。空 sync 的 JSON 形态和真实 sync 不同，
+            // 健康库也可能在这里报 invalid type；一旦据此删库，设备身份就变了。
+            // 真正的坏库由 MatrixBackend 在处理真实 sync 时按 SQLite 损坏错误判断，
+            // 并且只提示、不自动重建。
             val c = MatrixCrypto(backend, acc, core, m)
             c.pump()
             return c

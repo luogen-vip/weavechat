@@ -2352,13 +2352,25 @@ class ThreadActivity : Activity(), Core.Listener {
         }.start()
     }
 
+    private fun encryptionMenuLabel(): String {
+        if (!account.isXmpp()) {
+            return if (backend.isEncrypted(session.peerId)) "已加密" else "未加密"
+        }
+        if (session.isGroup()) return "由群设置决定"
+        return when (core.chatPrefs.encryptMode(account.id, session.peerId)) {
+            "on" -> "必须加密"
+            "off" -> "不加密"
+            else -> if (backend.isEncrypted(session.peerId)) "已加密" else "自动（对方支持才加密）"
+        }
+    }
+
     private fun menu() {
         val s = Sheet.of(this).title(if (TextUtils.isEmpty(session.name)) session.peerId else session.name)
             .note((if (session.isGroup()) "群聊" else "私聊") + " · " + peerAddress)
         s.item(Glyph.USERS, "会话资料", Theme.INK) { showInfo() }
         s.item(
             Glyph.LOCK,
-            "加密设置 · " + (if (backend.isEncrypted(session.peerId)) "已加密" else "未加密"),
+            "加密设置 · " + encryptionMenuLabel(),
             Theme.INK
         ) { encryptionMenu() }
         val pinned = core.chatPrefs.pinned(account.id, session.peerId)

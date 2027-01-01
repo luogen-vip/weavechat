@@ -185,6 +185,7 @@ class MatrixBackend(
     private fun syncLoop(gen: Int) {
         var backoff = 1
         var failures = 0
+        var cryptoFailCount = 0
         while (running && gen == syncGeneration) {
             try {
                 // 加密初始化失败不能把普通消息同步一起拖死：先照常 sync，
@@ -242,6 +243,7 @@ class MatrixBackend(
                 // 验证请求先于加密库处理弹出来：Rust 的 receiveSync 可能还在补密钥，
                 // 不能让它把“有人正在验证这台设备”压后几分钟。
                 try { notifyRawVerification(json) } catch (_: Exception) {}
+                var cryptoFailed = false
                 try {
                     ensureCrypto()
                     crypto?.receiveSync(json)
@@ -249,23 +251,34 @@ class MatrixBackend(
                     cryptoError = ""
                 } catch (ce: Exception) {
                     val text = ce.message ?: ce.toString()
-                    // 本地加密库 schema 损坏时，构造函数往往能过，第一次 receiveSync 才炸。
-                    // 表现就是所有加密消息都缺房间密钥。这里只对这种明确的坏库错误重建一次，
-                    // 重建后立刻把同一批 sync 再喂一遍，房间密钥不会丢。
-                    if (!cryptoResetTried && looksLikeBrokenStore(text) && resetCryptoStore()) {
-                        cryptoResetTried = true
+                    // 不在后台自动删库重建。Matrix 的同一设备 ID 只能对应一套身份密钥，
+                    // 自动重建会生成新身份，服务器仍记着旧密钥，旧房间密钥全部失效；
+                    // 用户看到的就是“越重建越解不开”。这里把原库和错误都保留下来，
+                    // 由诊断页判断是网络/JSON 形态问题，还是必须退出账号重新登录。
+                    cryptoError = text
+                    cryptoFailed = true
+                    // 加密库处理这一步失败时，验证事件仍已经到达 to_device。不能因为
+                    // 解密/密钥查询报错就把设备验证一起吞掉，至少要先弹出来让用户看到。
+                    notifyRawVerification(json)
+                }
+                if (cryptoFailed) {
+                    cryptoFailCount++
+                    if (cryptoFailCount <= 3) {
+                        core.toast("加密事件处理失败，正在重试…")
                         try {
-                            crypto?.receiveSync(json)
-                            cryptoError = ""
-                        } catch (again: Exception) {
-                            cryptoError = again.message ?: again.toString()
+                            Thread.sleep(700)
+                        } catch (_: InterruptedException) {
+                            break
                         }
-                    } else {
-                        cryptoError = text
-                        // 加密库处理这一步失败时，验证事件仍已经到达 to_device。不能因为
-                        // 解密/密钥查询报错就把设备验证一起吞掉，至少要先弹出来让用户看到。
-                        notifyRawVerification(json)
+                        // 不推进 since，也不处理这一批普通消息：to_device 里的房间密钥
+                        // 一旦被跳过就永远不会重发，之后所有新消息都会变成“无法解密”。
+                        continue
                     }
+                    // 连续失败 3 次仍然不行，才跳过这一批，至少别让账号永远卡住。
+                    core.toast("加密事件连续处理失败，已跳过这一批；请到“加密诊断”查看")
+                    cryptoFailCount = 0
+                } else {
+                    cryptoFailCount = 0
                 }
                 val nb = json.optString("next_batch", "")
                 val initialSync = since.isEmpty()
@@ -3240,8 +3253,14 @@ class MatrixBackend(
 
     private fun looksLikeBrokenStore(text: String): Boolean {
         val s = text.lowercase()
-        return s.contains("invalid type") || s.contains("expected a sequence") ||
-            s.contains("expected a map") || s.contains("bad json") || s.contains("serialization")
+        // 只把明确的“本地数据库坏了”当成可自动重建。
+        // "invalid type / expected a sequence" 经常是服务器 sync JSON 的形态差异
+        // （例如 to_device.events 被包成对象），不是本地加密库损坏；以前把它们
+        // 也当坏库，一遇到就删库重建，设备身份跟着变，所有旧房间密钥立刻失效。
+        return s.contains("sqlite") && (s.contains("corrupt") || s.contains("malformed")) ||
+            s.contains("database disk image is malformed") || s.contains("store is corrupted") ||
+            s.contains("corrupted store") || s.contains("failed to open the store") ||
+            s.contains("migration failed")
     }
 
     /** 关闭并备份损坏的本地加密库，再用同一设备 ID 建一套新的。真机上的“invalid type”靠这里恢复。 */

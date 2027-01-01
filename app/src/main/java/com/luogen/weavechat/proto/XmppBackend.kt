@@ -181,6 +181,19 @@ class XmppBackend(
         return c != null && c.isConnected && c.isAuthenticated
     }
 
+    /**
+     * 界面上的“已加密/未加密”必须反映用户真实选择。
+     * 以前没有重写这个方法，XMPP 永远返回 false：即使把会话设成“必须加密”，
+     * 菜单仍然写“未加密”，看起来像开关没生效。
+     */
+    override fun isEncrypted(peerId: String): Boolean {
+        val mode = core.chatPrefs.encryptMode(acc.id, peerId)
+        if (mode == "on") return true
+        if (mode == "off") return false
+        // 自动模式只看已经探测过的结果，不能在 UI 线程上同步查 PEP。
+        return omemoReady && (omemoSupport[peerId]?.first == true)
+    }
+
     private fun connectLoop(gen: Int) {
         // 等应用启动时在后台做的 Smack 初始化结束（最多 3 秒），不在主线程上等。
         try {
@@ -263,6 +276,11 @@ class XmppBackend(
 
     /** OMEMO：只在单聊里启用；对方没有 OMEMO 设备时明确回退成普通消息并提示。 */
     private fun initOmemo(c: AbstractXMPPConnection) {
+        try {
+            core.db.sanitizeOmemoFallback(acc.id)
+            core.refreshSessions()
+        } catch (_: Exception) {
+        }
         Thread({
             try {
                 // 刚 login 完的极短窗口里，有些服务器/连接状态还没把 authenticated 置位。
@@ -409,12 +427,13 @@ class XmppBackend(
                 omemoReady = true
                 omemoLastError = ""
                 val fp = try { manager.ownFingerprint?.toString().orEmpty() } catch (_: Exception) { "" }
+                var devicesReadFailed = false
                 val devices = try {
                     manager.getDevicesOf(JidCreate.entityBareFrom(acc.userId)).joinToString(",") { it.deviceId.toString() }
-                } catch (_: Exception) { "" }
+                } catch (_: Exception) { devicesReadFailed = true; "" }
                 omemoInfo = "设备 ID ${manager.ownDevice.deviceId}" +
                     (if (fp.isEmpty()) "" else "\n指纹 $fp") +
-                    (if (devices.isEmpty()) "\n设备列表 读取失败" else "\n设备列表 $devices")
+                    (if (devicesReadFailed) "\n设备列表 读取失败" else if (devices.isEmpty()) "\n设备列表 空" else "\n设备列表 $devices")
                 // 服务器 PEP 设备列表必须包含本机设备。旧版本随机设备 ID / 半途失败
                 // 会留下“本机不在列表里”的状态：对方客户端因此以为我们没有 OMEMO，
                 // 发回 “your client doesn't seem to support that”。这里自查并重发。
@@ -422,18 +441,29 @@ class XmppBackend(
                 val listed = try {
                     manager.getDevicesOf(JidCreate.entityBareFrom(acc.userId))
                 } catch (_: Exception) {
-                    emptySet<OmemoDevice>()
+                    null
                 }
-                if (attempt < 2 && listed.isNotEmpty() && listed.none { it.deviceId == ownId }) {
+                // 设备列表为空也必须重发，不能只在“列表非空但没有本机”时才修。
+                // 空列表正是对方客户端判断“你没有 OMEMO”的常见状态。
+                if (listed != null && listed.none { it.deviceId == ownId }) {
+                    if (attempt < 2) {
+                        omemoReady = false
+                        omemoLastError = "服务器设备列表里没有本机，正在重新发布"
+                        core.toast("OMEMO 设备列表缺少本机，正在重新发布…")
+                        Thread({
+                            // 不能 purge：purge 会把同一账号其它设备从 PEP 列表删掉。
+                            // 重新 initialize 会在保留其它设备的前提下把本机补回列表。
+                            if (wantConnected && con === c && c.isConnected) {
+                                startOmemoManager(c, deviceId, attempt + 1)
+                            }
+                        }, "omemo-selfcheck").start()
+                        return
+                    }
+                    // 重发两次后服务器仍然没有本机设备：不能继续显示“已就绪”骗用户，
+                    // 否则界面显示已加密，对方实际仍只能收到明文/回退正文。
                     omemoReady = false
-                    omemoLastError = "服务器设备列表里没有本机，正在重新发布"
-                    core.toast("OMEMO 设备列表缺少本机，正在重新发布…")
-                    Thread({
-                        try { manager.purgeDeviceList() } catch (_: Exception) {}
-                        if (wantConnected && con === c && c.isConnected) {
-                            startOmemoManager(c, deviceId, attempt + 1)
-                        }
-                    }, "omemo-selfcheck").start()
+                    omemoLastError = "服务器 PEP 设备列表仍为空；对方无法获取本机设备密钥"
+                    core.toast("OMEMO 设备列表发布失败，请到“加密诊断”查看服务器返回")
                     return
                 }
                 core.setState(acc.id, Core.ST_ONLINE, "已连接（OMEMO 已就绪）")
@@ -785,8 +815,9 @@ class XmppBackend(
     private fun isOmemoFallbackText(body: String?): Boolean {
         if (body.isNullOrBlank()) return false
         val b = body.lowercase(Locale.US)
-        return b.contains("i sent you an omemo encrypted message") &&
-            (b.contains("doesn't seem to support") || b.contains("does not seem to support"))
+        return (b.contains("omemo encrypted message") || b.contains("omemo 加密消息")) &&
+            (b.contains("doesn't seem to support") || b.contains("does not seem to support") ||
+                b.contains("客户端似乎不支持") || b.contains("客户端不支持"))
     }
 
     /**
@@ -796,8 +827,10 @@ class XmppBackend(
      */
     private fun handlePlainOmemoFallback(m: Message, fromBare: String, outgoing: Boolean): Boolean {
         if (outgoing || !isOmemoFallbackText(m.body)) return false
-        val sid = stanzaId(m)
-        val nid = "omemo-fallback:" + sid
+        // 对方可能连续发很多条回退正文；同一会话 10 分钟内只留一条中文提示，
+        // 不能让聊天记录被一串重复的系统消息刷满。
+        val bucket = System.currentTimeMillis() / 600_000L
+        val nid = "omemo-fallback:" + fromBare + ":" + bucket
         if (!core.db.exists(acc.id, nid)) {
             val n = Msg()
             n.accountId = acc.id
@@ -815,6 +848,9 @@ class XmppBackend(
             core.onIncoming(acc.id, fromBare, n, n.senderName, "dm", !core.isOpen(acc.id, fromBare))
         }
         refreshOwnOmemoList()
+        // 对方刚刚因为拿不到本机设备而回退，之前缓存的“对方不支持/无设备”结果
+        // 不能继续压 10 分钟；清掉这个人的缓存，下一次发送重新探测。
+        omemoSupport.remove(fromBare)
         return true
     }
 
@@ -829,14 +865,26 @@ class XmppBackend(
         Thread {
             try {
                 val own = JidCreate.entityBareFrom(acc.userId)
+                // 读取失败不能当成“列表为空”：网络错误时如果直接 purge，
+                // 会把服务器上本来正常的设备列表清掉，反而让所有会话都退回明文。
                 val listed = try {
                     mgr.getDevicesOf(own)
                 } catch (_: Exception) {
-                    emptySet<OmemoDevice>()
+                    null
                 }
                 val ownId = try { mgr.ownDevice.deviceId } catch (_: Exception) { -1 }
-                if (ownId > 0 && listed.none { it.deviceId == ownId }) {
-                    try { mgr.purgeDeviceList() } catch (_: Exception) {}
+                if (listed != null && ownId > 0 && listed.none { it.deviceId == ownId }) {
+                    try {
+                        // initialize 会重新发布 bundle，并在保留列表里其它设备的前提下
+                        // 把本机 deviceId 补回去。purge 会把同一账号的其它设备全删掉，
+                        // 多设备用户会因此让另一台手机失去 OMEMO。
+                        mgr.initialize()
+                        omemoReady = true
+                        omemoLastError = ""
+                        omemoSupport.clear()
+                    } catch (e: Exception) {
+                        omemoLastError = "刷新 OMEMO 设备列表失败：" + shortMsg(e)
+                    }
                 }
                 try { mgr.requestDeviceListUpdateFor(own) } catch (_: Exception) {}
             } finally {

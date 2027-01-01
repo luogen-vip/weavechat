@@ -445,8 +445,30 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         )
     }
 
-    fun markRedacted(accountId: String, msgId: String, reason: String = "", by: String = "") {
-        // 不能把正文改成“消息已撤回”：如果用户刚好发了同样一句文字，界面就分不清哪条是真撤回。
+    /**
+     * 历史里已经入库的 Conversations 英文 OMEMO 回退正文，升级后也要清掉。
+     * 这些不是对方真正说的话，留着会让用户以为“每次发消息都自动蹦英文”。
+     * 只改正文和样式，不删消息、不动顺序。
+     */
+    fun sanitizeOmemoFallback(accountId: String) {
+        val db = writableDatabase
+        val notice = "🔒 对方没能加密这条消息：对方的 OMEMO 设备列表里没有找到本机。请让对方重新打开会话后再发一次。"
+        val extra = org.json.JSONObject().put("omemoUnsupported", true).toString()
+        db.execSQL(
+            "UPDATE messages SET kind='notice', body=?, extra=? WHERE account_id=? AND outgoing=0 AND (" +
+                "LOWER(body) LIKE '%omemo encrypted message%' OR body LIKE '%OMEMO 加密消息%') AND (" +
+                "LOWER(body) LIKE '%doesn''t seem to support%' OR LOWER(body) LIKE '%does not seem to support%' OR " +
+                "body LIKE '%客户端似乎不支持%' OR body LIKE '%客户端不支持%')",
+            arrayOf<Any>(notice, extra, accountId)
+        )
+        db.execSQL(
+            "UPDATE sessions SET last_text=? WHERE account_id=? AND (" +
+                "LOWER(last_text) LIKE '%omemo encrypted message%' OR last_text LIKE '%OMEMO 加密消息%')",
+            arrayOf<Any>("🔒 OMEMO 消息未能加密", accountId)
+        )
+    }
+
+    fun markRedacted(accountId: String, msgId: String, reason: String = "", by: String = "") {        // 不能把正文改成“消息已撤回”：如果用户刚好发了同样一句文字，界面就分不清哪条是真撤回。
         // 这里清空正文并把 state 标成 redacted，由 UI 用独立的撤回占位样式渲染。
         // 其他客户端可以附带“移除原因/操作人”，保存到 extra 里，长按和占位都能显示。
         val ex = org.json.JSONObject()
