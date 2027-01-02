@@ -1122,6 +1122,24 @@ class XmppBackend(
                     val m = muc.createMessage()
                     m.body = send
                     m.stanzaId = local.localId
+                    // XEP-0372 引用：群聊里告诉 Conversations 等客户端“这是提及”，
+                    // 不只是 @昵称 的普通文字。索引用正文里的 @昵称 定位。
+                    for (id in mentionIdsOf(local)) {
+                        val label = if (id == "@all" || id == "@room") "所有人" else localpart(id)
+                        val at = send.indexOf("@" + label)
+                        if (at < 0) continue
+                        try {
+                            m.addExtension(
+                                StandardExtensionElement.builder("reference", "urn:xmpp:reference:0")
+                                    .addAttribute("type", "mention")
+                                    .addAttribute("uri", if (id == "@all" || id == "@room") "xmpp:room" else "xmpp:$id")
+                                    .addAttribute("begin", at.toString())
+                                    .addAttribute("end", (at + label.length + 1).toString())
+                                    .build()
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
                     muc.sendMessage(m)
                 } else {
                     val chat = chatFor(s.peerId)
@@ -1800,10 +1818,10 @@ class XmppBackend(
             if (initial || !existed || nick == selfNick) return
             val code = x?.getElements("status")?.firstOrNull()?.getAttributeValue("code").orEmpty()
             when (code) {
-                "301" -> mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " 封禁并移出群聊", actorJid)
-                "307" -> mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " 移出群聊", actorJid)
-                "321" -> mucNotice(room, actor.ifEmpty { "管理员" }, "因权限变更将 " + nick + " 移出群聊", actorJid)
-                else -> mucNotice(room, nick, "退出群聊", real)
+                "301" -> mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " 封禁并移出群聊", actorJid, real, nick)
+                "307" -> mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " 移出群聊", actorJid, real, nick)
+                "321" -> mucNotice(room, actor.ifEmpty { "管理员" }, "因权限变更将 " + nick + " 移出群聊", actorJid, real, nick)
+                else -> mucNotice(room, nick, "退出群聊", real, real, nick)
             }
             return
         }
@@ -1811,7 +1829,7 @@ class XmppBackend(
         val oldStatus = roles.put(nick, nowStatus)
         if (initial || nick == selfNick) return
         if (isNew) {
-            mucNotice(room, nick, "加入群聊", real)
+            mucNotice(room, nick, "加入群聊", real, real, nick)
         } else if (oldStatus != null && oldStatus != nowStatus) {
             val label = when {
                 role == "moderator" -> "设为主持人"
@@ -1823,11 +1841,18 @@ class XmppBackend(
                 aff == "outcast" -> "移出成员名单"
                 else -> "调整了权限"
             }
-            mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " " + label, actorJid)
+            mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " " + label, actorJid, real, nick)
         }
     }
 
-    private fun mucNotice(room: String, actor: String, action: String, actorJid: String) {
+    private fun mucNotice(
+        room: String,
+        actor: String,
+        action: String,
+        actorJid: String,
+        targetJid: String = "",
+        targetName: String = ""
+    ) {
         val s = core.db.session(acc.id, room) ?: return
         if (!s.isGroup()) return
         val text = if (actor == "你") "你 " + action else actor + " " + action
@@ -1840,7 +1865,17 @@ class XmppBackend(
         m.ts = System.currentTimeMillis()
         m.senderId = actorJid
         m.senderName = actor
-        m.extra = JSONObject().put("groupEvent", true).toString()
+        val whoId = targetJid.ifEmpty { actorJid }
+        val who = targetName.ifEmpty { if (whoId.isEmpty()) actor else localpart(whoId) }
+        val extra = JSONObject().put("groupEvent", true)
+        if (whoId.isNotEmpty()) {
+            extra.put("eventUserId", whoId)
+            extra.put("eventName", who)
+            // XMPP 没有统一的群头像字段，能拿到真实 JID 时尝试对方 vCard 头像；
+            // 没有 vCard 就继续显示名字首字母，不能伪装成已加载。
+            extra.put("eventAvatar", "vcard:" + whoId)
+        }
+        m.extra = extra.toString()
         core.onIncoming(acc.id, room, m, null, null, true)
     }
 
@@ -1871,7 +1906,8 @@ class XmppBackend(
                 val nick = from?.resourceOrEmpty?.toString().orEmpty()
                 val who = nick.ifEmpty { mucNicks[room] ?: "有人" }
                 if (!initial && subject != null) {
-                    mucNotice(room, who, "将群名改为「" + subject + "」", "")
+                    val targetJid = mucRoster[room]?.get(nick).orEmpty()
+                    mucNotice(room, who, "将群名改为「" + subject + "」", "", targetJid, nick)
                 }
             } catch (_: Exception) {
             }
@@ -2908,6 +2944,68 @@ class XmppBackend(
         return true
     }
 
+    /**
+     * XMPP 的设备管理：列出本账号在服务器 PEP 里的 OMEMO 设备。
+     * 每行格式：[设备 ID, 指纹, 是否本机, 本机备注]。
+     * 注意：OMEMO 没有“给单个设备改名”的服务器字段；备注只存在本机。
+     */
+    fun omemoDevices(cb: ChatBackend.Callback<List<Array<String>>>) {
+        Thread({
+            try {
+                val om = omemo ?: run { cb.onErr("OMEMO 还没初始化好，请先连接账号"); return@Thread }
+                if (!omemoReady) {
+                    cb.onErr("OMEMO 尚未就绪" + (if (omemoLastError.isNotEmpty()) "：" + omemoLastError else ""))
+                    return@Thread
+                }
+                val own = om.ownDevice
+                val rows = ArrayList<Array<String>>()
+                val devices = om.getDevicesOf(own.jid)
+                for (d in devices) {
+                    val fp = try { om.getFingerprint(d)?.toString().orEmpty() } catch (_: Exception) { "" }
+                    rows.add(arrayOf(
+                        d.deviceId.toString(),
+                        fp,
+                        if (d.deviceId == own.deviceId) "1" else "0",
+                        omemoLabel(d.deviceId)
+                    ))
+                }
+                rows.sortWith(compareByDescending<Array<String>> { it[2] == "1" }.thenBy { it[0].toIntOrNull() ?: 0 })
+                cb.onOk(rows)
+            } catch (e: Exception) {
+                cb.onErr(shortMsg(e))
+            }
+        }, "omemo-devices").start()
+    }
+
+    fun setOmemoLabel(deviceId: Int, label: String) {
+        app.getSharedPreferences("weavechat-omemo", android.content.Context.MODE_PRIVATE)
+            .edit().putString("label:" + acc.id + ":" + deviceId, label).apply()
+    }
+
+    private fun omemoLabel(deviceId: Int): String =
+        app.getSharedPreferences("weavechat-omemo", android.content.Context.MODE_PRIVATE)
+            .getString("label:" + acc.id + ":" + deviceId, "").orEmpty()
+
+    /**
+     * 清空服务器上的 OMEMO 设备列表并只重新发布本机。OMEMO 标准没有“删除单台其他设备”的
+     * 接口；这是唯一真实的清理方式，会让其他设备的旧 bundle 失效，所以必须在界面上明确警告。
+     */
+    fun purgeOtherOmemoDevices(): Boolean {
+        val om = omemo ?: return false
+        val c = con ?: return false
+        if (!c.isConnected) return false
+        Thread({
+            try {
+                om.purgeDeviceList()
+                startOmemoManager(c, omemoDeviceId(), 1)
+            } catch (e: Exception) {
+                omemoLastError = shortMsg(e)
+                core.toast("清理设备列表失败：" + shortMsg(e))
+            }
+        }, "omemo-purge").start()
+        return true
+    }
+
     override fun capabilityNote(): String =
         "XMPP：单聊/群聊、图片、输入状态、送达回执、MAM 历史、花名册、用户搜索、HTTP 上传。" +
             "服务端需支持 TLS；已读回执与语音视频通话需服务端额外支持。"
@@ -2976,6 +3074,21 @@ class XmppBackend(
             if (q > 0) t = t.substring(0, q)
             return t.startsWith("http") && (t.endsWith(".jpg") || t.endsWith(".jpeg") || t.endsWith(".png") ||
                 t.endsWith(".gif") || t.endsWith(".webp") || t.endsWith(".bmp") || t.endsWith(".heic"))
+        }
+
+        private fun mentionIdsOf(local: Msg): List<String> {
+            return try {
+                val o = JSONObject(local.extra)
+                val arr = o.optJSONArray("mentions") ?: return emptyList()
+                val out = ArrayList<String>()
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i)
+                    if (id.isNotEmpty()) out.add(id)
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
 
         private fun localpart(jid: String?): String {

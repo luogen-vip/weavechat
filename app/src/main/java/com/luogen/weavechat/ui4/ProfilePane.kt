@@ -155,6 +155,24 @@ class ProfilePane(
             Theme.save(context, v)
             host.recreateAll()
         })
+        addSwitch(prefs, "夜间自动深色", "到设定时间自动转深色，白天自动回浅色；默认关闭", Theme.autoDark, Bool { v ->
+            Theme.setAutoDark(context, v)
+            host.recreateAll()
+        })
+        val rangeValue = row(prefs, Glyph.MOON, "夜间时间段", timeRangeLabel()) {
+            editDarkRange()
+        }
+        addSwitch(prefs, "护眼模式", "暖色蒙层，浅色/深色界面都能用；默认关闭", Theme.eyeStrength > 0, Bool { v ->
+            Theme.setEye(context, if (v) 35 else 0)
+            Theme.applyEye(context as Activity)
+        })
+        val eyeValue = row(prefs, Glyph.SUN, "护眼强度", if (Theme.eyeStrength > 0) Theme.eyeStrength.toString() + "%" else "已关闭") {
+            editEyeStrength()
+        }
+        addSwitch(prefs, "环境光自动亮度", "按环境光调整本应用窗口亮度，不改系统全局亮度；默认关闭", Theme.autoBrightness, Bool { v ->
+            Theme.setAutoBrightness(context, v)
+            com.luogen.weavechat.ui4.AutoBrightness.attach(context as Activity)
+        })
         addSwitch(prefs, "新消息通知", "锁屏和通知栏提醒", core.accounts.notifyEnabled(), Bool { v ->
             core.accounts.setNotifyEnabled(v)
             if (v) ensureNotificationPermission()
@@ -214,6 +232,16 @@ class ProfilePane(
         addSwitch(prefs, "回车即发送", "不按发送键，回车上屏直接发", core.accounts.sendOnEnter(), Bool { v ->
             core.accounts.setSendOnEnter(v)
         })
+
+        page.addView(Ui.spacer(c, 18f))
+        page.addView(Ui.label(c, "存储"))
+        page.addView(Ui.spacer(c, 8f))
+        val storage = Ui.card(c)
+        page.addView(storage)
+        val storageValue = row(storage, Glyph.TRASH, "存储与缓存", "") {
+            showStorage()
+        }
+        storageValue.text = storageSummary()
 
         page.addView(Ui.spacer(c, 18f))
         page.addView(Ui.label(c, "声音"))
@@ -296,6 +324,11 @@ class ProfilePane(
                 context.startActivity(i)
             }
         } else {
+            row(about, Glyph.USERS, "设备管理（OMEMO）", "所有 OMEMO 设备、指纹、本机备注") {
+                val i = Intent(context, XmppDeviceActivity::class.java)
+                i.putExtra("account", account.id)
+                context.startActivity(i)
+            }
             row(about, Glyph.LOCK, "OMEMO 加密诊断", "设备 ID、指纹、最近错误") {
                 val b = core.ensureBackend(account)
                 if (b is XmppBackend) {
@@ -562,6 +595,168 @@ class ProfilePane(
             com.luogen.weavechat.call.CallNotifications.install(act)
             Ui.notice(act, if (value.isEmpty()) "视频铃声改为跟随语音来电" else "视频通话铃声已更新")
         }
+    }
+
+    // ---------------- 存储清理 ----------------
+
+    private fun cacheFiles(): List<java.io.File> {
+        val out = ArrayList<java.io.File>()
+        context.cacheDir?.let { out.add(it) }
+        context.externalCacheDir?.let { out.add(it) }
+        return out
+    }
+
+    private fun dirSize(f: java.io.File?): Long {
+        if (f == null || !f.exists()) return 0
+        if (f.isFile) return f.length()
+        var n = 0L
+        try {
+            f.listFiles()?.forEach { n += dirSize(it) }
+        } catch (_: Exception) {
+        }
+        return n
+    }
+
+    private fun fmtSize(n: Long): String {
+        if (n < 1024) return n.toString() + " B"
+        val kb = n / 1024.0
+        if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format(java.util.Locale.US, "%.1f MB", mb)
+        return String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    private fun storageSummary(): String {
+        val total = cacheFiles().sumOf { dirSize(it) }
+        return "缓存 " + fmtSize(total) + " · 点这里清理"
+    }
+
+    private fun deleteTree(f: java.io.File?) {
+        if (f == null || !f.exists()) return
+        if (f.isDirectory) {
+            try { f.listFiles()?.forEach { deleteTree(it) } } catch (_: Exception) {}
+        }
+        try { f.delete() } catch (_: Exception) {}
+    }
+
+    private fun clearCaches(mediaOnly: Boolean) {
+        val targets = if (mediaOnly) {
+            listOf(
+                java.io.File(context.cacheDir, "media-cache"),
+                java.io.File(context.cacheDir, "anim-stickers"),
+                java.io.File(context.cacheDir, "stickers")
+            )
+        } else {
+            cacheFiles()
+        }
+        for (f in targets) deleteTree(f)
+        // cacheDir 子目录被删后目录本身也可能被删，重新建出来，避免后续写入失败。
+        try { context.cacheDir?.mkdirs() } catch (_: Exception) {}
+        try { context.externalCacheDir?.mkdirs() } catch (_: Exception) {}
+        try { com.luogen.weavechat.util.ImageCache.get(context).clearMemory() } catch (_: Exception) {}
+    }
+
+    private fun showStorage() {
+        val sh = Sheet.of(context as android.app.Activity).title("存储与缓存")
+        val total = cacheFiles().sumOf { dirSize(it) }
+        val media = dirSize(java.io.File(context.cacheDir, "media-cache")) +
+            dirSize(java.io.File(context.cacheDir, "anim-stickers")) +
+            dirSize(java.io.File(context.cacheDir, "stickers"))
+        sh.note(
+            "应用缓存 " + fmtSize(total) + "\n" +
+                "其中图片/贴纸/视频缩略图 " + fmtSize(media) + "\n\n" +
+                "清理缓存不会删除聊天记录、账号、已下载保存的附件；清理后图片会按需重新下载。"
+        )
+        sh.item(Glyph.IMAGE, "清理图片/贴纸/缩略图缓存（" + fmtSize(media) + "）", Theme.INK) {
+            clearCaches(true)
+            sh.dismiss()
+            host.recreateAll()
+            Ui.notice(context as Activity, "已清理图片缓存")
+        }
+        sh.item(Glyph.TRASH, "清理全部应用缓存（" + fmtSize(total) + "）", Theme.DANGER) {
+            val c = Sheet.of(context as android.app.Activity).title("确认清理全部缓存？")
+            c.note("会清掉临时文件、图片缓存、贴纸缓存和地图瓦片；聊天记录与账号不会删。")
+            c.item(Glyph.CLOSE, "取消", Theme.SUB) { c.dismiss() }
+            c.item(Glyph.TRASH, "确认清理", Theme.DANGER) {
+                c.dismiss()
+                sh.dismiss()
+                clearCaches(false)
+                host.recreateAll()
+                Ui.notice(context as Activity, "已清理全部应用缓存")
+            }
+            c.show()
+        }
+        sh.cancelRow().show()
+    }
+
+    private fun timeRangeLabel(): String = hm(Theme.autoDarkStart) + " – " + hm(Theme.autoDarkEnd) + "，跨午夜也支持"
+
+    private fun hm(minute: Int): String {
+        val m = minute.coerceIn(0, 1439)
+        return String.format(java.util.Locale.US, "%02d:%02d", m / 60, m % 60)
+    }
+
+    private fun parseHm(s: String): Int? {
+        val t = s.trim().replace('：', ':')
+        val a = t.split(':')
+        if (a.size != 2) return null
+        val h = a[0].toIntOrNull() ?: return null
+        val m = a[1].toIntOrNull() ?: return null
+        if (h !in 0..23 || m !in 0..59) return null
+        return h * 60 + m
+    }
+
+    private fun editDarkRange() {
+        val sh = Sheet.of(context as android.app.Activity).title("夜间自动深色时间段")
+        val start = Ui.field(context, "开始时间", "例如 21:00")
+        val end = Ui.field(context, "结束时间（可跨午夜）", "例如 07:00")
+        start.setText(hm(Theme.autoDarkStart))
+        end.setText(hm(Theme.autoDarkEnd))
+        sh.custom(start.box)
+        sh.custom(end.box)
+        sh.note("到开始时间自动切深色，到结束时间自动回浅色；如果正在使用，会在下一分钟自动切换。")
+        sh.item(Glyph.CHECK, "保存时间段", Theme.ACCENT) {
+            val s = parseHm(start.value())
+            val e = parseHm(end.value())
+            if (s == null || e == null) {
+                Ui.notice(context as Activity, "时间要写成 HH:MM，例如 21:00")
+                return@item
+            }
+            if (s == e) {
+                Ui.notice(context as Activity, "开始和结束不能一样")
+                return@item
+            }
+            Theme.setAutoDark(context, true, s, e)
+            sh.dismiss()
+            host.recreateAll()
+        }
+        sh.cancelRow().show()
+    }
+
+    private fun editEyeStrength() {
+        val sh = Sheet.of(context as android.app.Activity).title("护眼强度")
+        val col = Ui.col(context)
+        col.setPadding(Ui.dp(context, 18f), Ui.dp(context, 6f), Ui.dp(context, 18f), Ui.dp(context, 6f))
+        val label = Ui.text(context, if (Theme.eyeStrength > 0) Theme.eyeStrength.toString() + "%" else "已关闭", 13f, Theme.SUB)
+        col.addView(label)
+        val seek = android.widget.SeekBar(context)
+        seek.max = 100
+        seek.progress = Theme.eyeStrength.coerceIn(0, 100)
+        col.addView(seek)
+        seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                val v = progress.coerceIn(0, 100)
+                label.text = if (v == 0) "已关闭" else v.toString() + "%"
+                Theme.setEye(context, v)
+                Theme.applyEye(context as Activity)
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+        })
+        sh.custom(col)
+        sh.note("0% 就是关闭；建议 20%–40%。蒙层不拦截触摸，浅色和深色界面都生效。")
+        sh.item(Glyph.CHECK, "完成", Theme.ACCENT) { sh.dismiss() }
+        sh.cancelRow().show()
     }
 
     private fun addSwitch(parent: LinearLayout, title: String, sub: String, def: Boolean, on: Bool) {

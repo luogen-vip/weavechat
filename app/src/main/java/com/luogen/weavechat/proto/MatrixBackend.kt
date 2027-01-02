@@ -122,6 +122,8 @@ class MatrixBackend(
     private val roomAvatars = ConcurrentHashMap<String, String>()
     /** 是否真的收到过 m.room.avatar。没收到时不能把已有头像当成“被删了”。 */
     private val roomAvatarKnown = ConcurrentHashMap<String, Boolean>()
+    /** 只有真的收到“移除群头像”事件才允许清空已保存头像，避免增量同步缺成员表时把头像抹掉。 */
+    private val roomAvatarRemoved = ConcurrentHashMap<String, Boolean>()
     private val roomTopics = ConcurrentHashMap<String, String>()
     private val roomJoinRules = ConcurrentHashMap<String, String>()
     private val roomHistory = ConcurrentHashMap<String, String>()
@@ -493,12 +495,12 @@ class MatrixBackend(
         val now = System.currentTimeMillis()
         if (now - lastPresencePull < 45_000L) return
         lastPresencePull = now
-        val dms = core.db.sessions(acc.id).filter { !it.isGroup() }.take(40)
+        val dms = core.db.sessions(acc.id).filter { !it.isGroup() || it.peer2Id.isNotEmpty() }.take(40)
         if (dms.isEmpty()) return
         io.execute {
             var changed = false
             for (s in dms) {
-                val uid = s.address()
+                val uid = if (s.peer2Id.isNotEmpty()) s.peer2Id else s.address()
                 if (!uid.startsWith("@")) continue
                 try {
                     val r = raw("GET", "/_matrix/client/v3/presence/" + enc(uid) + "/status", null)
@@ -551,16 +553,18 @@ class MatrixBackend(
             s.name = name
             changed = true
         }
-        val av = if (roomAvatarKnown[roomId] == true &&
-            roomAvatars[roomId].isNullOrEmpty() && s.isGroup()
-        ) "" else avatarOf(roomId)
+        // 只有“收到明确的空 m.room.avatar 变更事件”才算移除群头像。
+        // 不能看到 roomAvatarKnown=true 且 map 为空就清：增量 sync 不带完整成员表时，
+        // avatarOf() 会因为没有成员头像而返回空，这并不代表房间头像被删了。
+        val explicitRemove = roomAvatarRemoved[roomId] == true
+        val av = if (explicitRemove && s.isGroup()) "" else avatarOf(roomId)
         // 关键：增量 sync 不带完整成员表时 avatarOf() 会返回空；以前这里直接拿空串
         // 覆盖数据库里已经加载成功的头像，界面就退回 #，下次 force 刷新又恢复，
         // 表现为“明明有头像却时有时无”。空值只有在确实收到“移除群头像”事件时才清。
         if (av.isNotEmpty() && av != s.avatar) {
             s.avatar = av
             changed = true
-        } else if (av.isEmpty() && roomAvatarKnown[roomId] == true && s.isGroup() && s.avatar.isNotEmpty()) {
+        } else if (explicitRemove && s.isGroup() && s.avatar.isNotEmpty()) {
             s.avatar = ""
             changed = true
         }
@@ -571,6 +575,29 @@ class MatrixBackend(
         }
         if (!s.joined) {
             s.joined = true
+            changed = true
+        }
+        // 两人房间：记录对方 ID/昵称/头像，供“私聊样式”使用；房间本身仍是房间。
+        // memberMap 是完整状态时才会恰好 2 人；增量 sync 缺成员表时不要清掉已记录的对方。
+        val mm = memberMap(roomId)
+        if (mm.size == 2) {
+            val other = mm.keys.firstOrNull { it != acc.userId }
+            if (other != null) {
+                val v = mm[other]
+                val n = v?.getOrNull(0).orEmpty().ifEmpty { localpart(other) }
+                val a = v?.getOrNull(1).orEmpty()
+                if (s.peer2Id != other || s.peer2Name != n || s.peer2Avatar != a) {
+                    s.peer2Id = other
+                    s.peer2Name = n
+                    s.peer2Avatar = a
+                    changed = true
+                }
+            }
+        } else if (mm.isNotEmpty() && mm.size != 2 && s.peer2Id.isNotEmpty()) {
+            // 成员表里有数据且已经不是两人，说明房间真的不是双人房了；清掉私聊样式缓存。
+            s.peer2Id = ""
+            s.peer2Name = ""
+            s.peer2Avatar = ""
             changed = true
         }
         if (changed) core.db.upsertSession(s)
@@ -657,6 +684,13 @@ class MatrixBackend(
                     val now = content.optString("url")
                     roomAvatars[roomId] = now
                     roomAvatarKnown[roomId] = true
+                    // 记录“确实被移除”：只有旧头像非空、新头像为空才是真的删头像。
+                    // 首次 sync 里本来就没有头像的房间不能因此被当成“刚删掉”。
+                    if (!old.isNullOrEmpty() && now.isEmpty()) {
+                        roomAvatarRemoved[roomId] = true
+                    } else if (now.isNotEmpty()) {
+                        roomAvatarRemoved[roomId] = false
+                    }
                     if (notifyChanges && old != null && old != now) {
                         groupNotice(roomId, ev.optString("sender"), "更新了群头像")
                     }
@@ -763,15 +797,19 @@ class MatrixBackend(
                             if (uid == acc.userId) continue
                             if (oldUsers[uid] != p) {
                                 val who = memberMap(roomId)[uid]?.firstOrNull() ?: localpart(uid)
+                                val whoAv = memberMap(roomId)[uid]?.getOrNull(1).orEmpty()
                                 groupNotice(roomId, ev.optString("sender"),
-                                    "将 " + who + " 的权限改为「" + powerLabel(p) + "」")
+                                    "将 " + who + " 的权限改为「" + powerLabel(p) + "」",
+                                    uid, who, whoAv)
                             }
                         }
                         for (uid in oldUsers.keys) {
                             if (uid == acc.userId || nowUsers.containsKey(uid)) continue
                             val who = memberMap(roomId)[uid]?.firstOrNull() ?: localpart(uid)
+                            val whoAv = memberMap(roomId)[uid]?.getOrNull(1).orEmpty()
                             groupNotice(roomId, ev.optString("sender"),
-                                "移除了 " + who + " 的管理权限")
+                                "移除了 " + who + " 的管理权限",
+                                uid, who, whoAv)
                         }
                     }
                 }
@@ -788,22 +826,29 @@ class MatrixBackend(
                         val oldDisplay = oldMember?.getOrNull(0).orEmpty()
                         val oldAvatar = oldMember?.getOrNull(1).orEmpty()
                         val nowAvatar = content.optString("avatar_url", "")
+                        val nowDisplay = display
                         memberMap(roomId)[uid] = arrayOf(display, nowAvatar)
                         if (notifyChanges && oldMember != null) {
                             // 同一个人改群昵称/头像，也是房间变化；必须写清是谁改的。
                             if (oldDisplay.isNotEmpty() && oldDisplay != display) {
                                 groupNotice(roomId, uid,
-                                    "将群昵称从「" + oldDisplay + "」改为「" + display + "」")
+                                    "将群昵称从「" + oldDisplay + "」改为「" + display + "」",
+                                    uid, nowDisplay, nowAvatar)
                             }
                             if (oldAvatar != nowAvatar) {
                                 groupNotice(roomId, uid,
-                                    if (nowAvatar.isEmpty()) "移除了群头像" else "更换了群头像")
+                                    if (nowAvatar.isEmpty()) "移除了群头像" else "更换了群头像",
+                                    uid, nowDisplay, nowAvatar)
                             }
                         }
                         if (notifyChanges && oldMember == null && memberMap(roomId).size > 1) {
                             val actor = ev.optString("sender")
-                            if (actor == uid || actor.isEmpty()) groupNotice(roomId, uid, "加入群聊")
-                            else groupNotice(roomId, actor, "邀请 " + display + " 加入群聊")
+                            if (actor == uid || actor.isEmpty()) {
+                                groupNotice(roomId, uid, "加入群聊", uid, nowDisplay, nowAvatar)
+                            } else {
+                                groupNotice(roomId, actor, "邀请 " + display + " 加入群聊",
+                                    uid, nowDisplay, nowAvatar)
+                            }
                         }
                     } else {
                         memberMap(roomId).remove(uid)
@@ -812,24 +857,33 @@ class MatrixBackend(
                             when {
                                 membership == "invite" -> groupNotice(
                                     roomId, actor,
-                                    if (actor == uid) "邀请自己加入群聊" else "邀请 " + display + " 加入群聊"
+                                    if (actor == uid) "邀请自己加入群聊" else "邀请 " + display + " 加入群聊",
+                                    uid, display, content.optString("avatar_url", "")
                                 )
-                                membership == "knock" -> groupNotice(roomId, uid, "申请加入群聊")
+                                membership == "knock" -> groupNotice(
+                                    roomId, uid, "申请加入群聊",
+                                    uid, display, content.optString("avatar_url", "")
+                                )
                                 oldMember != null -> {
                                     if (actor == uid || actor.isEmpty()) {
-                                        groupNotice(roomId, uid, "退出群聊")
+                                        groupNotice(roomId, uid, "退出群聊",
+                                            uid, oldMember.getOrNull(0).orEmpty(), oldMember.getOrNull(1).orEmpty())
                                     } else if (membership == "ban") {
-                                        groupNotice(roomId, actor, "将 " + display + " 封禁并移出群聊")
+                                        groupNotice(roomId, actor, "将 " + display + " 封禁并移出群聊",
+                                            uid, display, oldMember.getOrNull(1).orEmpty())
                                     } else {
-                                        groupNotice(roomId, actor, "将 " + display + " 移出群聊")
+                                        groupNotice(roomId, actor, "将 " + display + " 移出群聊",
+                                            uid, display, oldMember.getOrNull(1).orEmpty())
                                     }
                                 }
                                 // 封禁/撤回邀请一个还没进来的人，以前因为没有 oldMember 直接吞掉。
                                 membership == "ban" -> groupNotice(
-                                    roomId, actor.ifEmpty { "管理员" }, "将 " + display + " 封禁"
+                                    roomId, actor.ifEmpty { "管理员" }, "将 " + display + " 封禁",
+                                    uid, display, content.optString("avatar_url", "")
                                 )
                                 membership == "leave" && actor.isNotEmpty() && actor != uid ->
-                                    groupNotice(roomId, actor, "撤回了对 " + display + " 的邀请")
+                                    groupNotice(roomId, actor, "撤回了对 " + display + " 的邀请",
+                                        uid, display, content.optString("avatar_url", ""))
                             }
                         }
                     }
@@ -853,7 +907,14 @@ class MatrixBackend(
     }
 
     /** 群名/公告/成员/权限变化写成一条真正的时间线通知，不伪装成某个人说的话。 */
-    private fun groupNotice(roomId: String, actorId: String, action: String) {
+    private fun groupNotice(
+        roomId: String,
+        actorId: String,
+        action: String,
+        targetId: String? = null,
+        targetName: String? = null,
+        targetAvatar: String? = null
+    ) {
         val s = core.db.session(acc.id, roomId) ?: return
         if (!s.isGroup()) return
         val actor = memberName(roomId, actorId)
@@ -867,7 +928,19 @@ class MatrixBackend(
         m.ts = System.currentTimeMillis()
         m.senderId = actorId
         m.senderName = actor
-        m.extra = JSONObject().put("groupEvent", true).toString()
+        // 房间变化也必须能点人：默认点“动手的人”，成员加入/退出/被移除时点“被操作的人”。
+        // 目标头像既可以在通知气泡左侧显示，也能在资料卡里继续读取完整名片。
+        val whoId = targetId?.takeIf { it.isNotEmpty() } ?: actorId
+        val who = targetName?.takeIf { it.isNotEmpty() } ?: memberName(roomId, whoId)
+        val whoAvatar = targetAvatar?.takeIf { it.isNotEmpty() }
+            ?: memberMap(roomId)[whoId]?.getOrNull(1).orEmpty()
+        val extra = JSONObject().put("groupEvent", true)
+        if (whoId.isNotEmpty()) {
+            extra.put("eventUserId", whoId)
+            extra.put("eventName", who)
+            extra.put("eventAvatar", whoAvatar)
+        }
+        m.extra = extra.toString()
         core.onIncoming(acc.id, roomId, m, null, null, true)
     }
 
@@ -1645,6 +1718,20 @@ class MatrixBackend(
                     body.put("m.relates_to", rel)
                 }
                 body.put("body", sendBody)
+                // 结构化提及：Element/FluffyChat 等客户端会据此高亮 @人、@room，
+                // 不能只发一段“@昵称”的普通文字。@所有人 用 Matrix 规范的 room=true。
+                val mentionIds = mentionIdsOf(local)
+                if (mentionIds.isNotEmpty()) {
+                    val ids = JSONArray()
+                    val men = JSONObject()
+                    var room = false
+                    for (id in mentionIds) {
+                        if (id == "@all" || id == "@room") room = true else ids.put(id)
+                    }
+                    if (ids.length() > 0) men.put("user_ids", ids)
+                    if (room) men.put("room", true)
+                    body.put("m.mentions", men)
+                }
                 sendRoomContent(s, body, local, "m.text")
             } catch (e: Exception) {
                 core.db.markFailed(acc.id, local.localId)
@@ -1871,7 +1958,14 @@ class MatrixBackend(
         val text = core.chatPrefs.myStatus(acc.id)
         try {
             val body = JSONObject()
-            body.put("presence", if (visibility == "none") "offline" else if (presence == "away") "unavailable" else "online")
+            // Matrix 只有 online/unavailable/offline 三种 presence，没有 XMPP 的 dnd。
+            // 忙碌至少发 unavailable，不能继续发 online 让所有人以为你空闲。
+            body.put(
+                "presence",
+                if (visibility == "none") "offline"
+                else if (presence == "away" || presence == "busy" || presence == "dnd") "unavailable"
+                else "online"
+            )
             if (visibility != "none" && text.isNotEmpty()) body.put("status_msg", text)
             raw("PUT", "/_matrix/client/v3/presence/" + enc(acc.userId) + "/status", body)
             statusPushedAt = System.currentTimeMillis()
@@ -3763,6 +3857,22 @@ class MatrixBackend(
             val it = o.keys()
             while (it.hasNext()) out.add(it.next())
             return out
+        }
+
+        /** 从本地消息 extra 里取结构化提及；旧消息没有这个字段就返回空。 */
+        private fun mentionIdsOf(local: Msg): List<String> {
+            return try {
+                val o = JSONObject(local.extra)
+                val arr = o.optJSONArray("mentions") ?: return emptyList()
+                val out = ArrayList<String>()
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i)
+                    if (id.isNotEmpty()) out.add(id)
+                }
+                out
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
 
         private fun textOf(o: Any?): String {

@@ -16,6 +16,13 @@ class Session {
     @JvmField var peerReadTs: Long = 0    // 对方已读到的时间点
     @JvmField var extra: String = ""
     @JvmField var joined: Boolean = true  // 群是否已加入（邀请中为 false）
+    /**
+     * 两人 Matrix 房间里的另一方。不是把房间改成私聊：房间仍是房间，成员/权限/加密
+     * 全部保留；这两个字段只用于“按私聊样式显示”的头像、名字和状态查询。
+     */
+    @JvmField var peer2Id: String = ""
+    @JvmField var peer2Name: String = ""
+    @JvmField var peer2Avatar: String = ""
 
     fun isGroup(): Boolean = "group" == kind
 

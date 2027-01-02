@@ -28,6 +28,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
                 "account_id TEXT NOT NULL, peer_id TEXT NOT NULL, kind TEXT, name TEXT, avatar TEXT," +
                 " last_ts INTEGER DEFAULT 0, last_text TEXT, unread INTEGER DEFAULT 0, presence TEXT, status TEXT," +
                 " peer_read_ts INTEGER DEFAULT 0, extra TEXT, joined INTEGER DEFAULT 1," +
+                " peer2_id TEXT, peer2_name TEXT, peer2_avatar TEXT," +
                 " PRIMARY KEY(account_id, peer_id))"
         )
         db.execSQL(
@@ -62,6 +63,11 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         if (oldVersion < 5) {
             try { db.execSQL("ALTER TABLE messages ADD COLUMN delivered INTEGER DEFAULT 0") } catch (_: Exception) {}
         }
+        if (oldVersion < 6) {
+            try { db.execSQL("ALTER TABLE sessions ADD COLUMN peer2_id TEXT") } catch (_: Exception) {}
+            try { db.execSQL("ALTER TABLE sessions ADD COLUMN peer2_name TEXT") } catch (_: Exception) {}
+            try { db.execSQL("ALTER TABLE sessions ADD COLUMN peer2_avatar TEXT") } catch (_: Exception) {}
+        }
     }
 
     // ---------------- sessions ----------------
@@ -82,6 +88,9 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         v.put("peer_read_ts", s.peerReadTs)
         v.put("extra", s.extra)
         v.put("joined", if (s.joined) 1 else 0)
+        v.put("peer2_id", s.peer2Id)
+        v.put("peer2_name", s.peer2Name)
+        v.put("peer2_avatar", s.peer2Avatar)
         db.insertWithOnConflict("sessions", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -164,6 +173,9 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
         s.peerReadTs = c.getLong(c.getColumnIndexOrThrow("peer_read_ts"))
         s.extra = str(c, "extra")
         s.joined = c.getInt(c.getColumnIndexOrThrow("joined")) == 1
+        s.peer2Id = str(c, "peer2_id")
+        s.peer2Name = str(c, "peer2_name")
+        s.peer2Avatar = str(c, "peer2_avatar")
         return s
     }
 
@@ -796,7 +808,7 @@ class MsgStore private constructor(ctx: Context) : SQLiteOpenHelper(ctx, NAME, n
 
     companion object {
         private const val NAME = "weavechat.db"
-        private const val VERSION = 5
+        private const val VERSION = 6
 
         @Volatile
         private var instance: MsgStore? = null

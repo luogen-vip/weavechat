@@ -12,6 +12,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Theme.load(this)
+        registerActivityLifecycleCallbacks(com.luogen.weavechat.ui4.AutoBrightness)
         CallCenter.install(this)
         com.luogen.weavechat.util.Perf.watchMain()
         // XMPP 库的初始化放到后台线程：以前放在启动主线程上，冷启动要白等它跑完。

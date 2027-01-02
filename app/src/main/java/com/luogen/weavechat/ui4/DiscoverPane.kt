@@ -123,7 +123,7 @@ class DiscoverPane(
         searchRow.addView(box, LinearLayout.LayoutParams(0, Ui.dp(c, 46f), 1f))
         box.addView(Ui.icon(c, Glyph.SEARCH, Theme.SUB, 16f))
         input = EditText(c)
-        input.hint = "用户名或 @user:server"
+        input.hint = userHint()
         input.isSingleLine = true
         input.setTextSize(14f)
         input.setTextColor(Theme.INK)
@@ -152,7 +152,7 @@ class DiscoverPane(
             mode = seg.index()
             searchSeq++
             searching = false
-            input.hint = if (mode == 0) "用户名或 @user:server" else "房间名、别名或地址"
+            input.hint = if (mode == 0) userHint() else roomHint()
             results.removeAllViews()
             hintForMode()
         }
@@ -165,10 +165,15 @@ class DiscoverPane(
         mode = i
         searchSeq++
         searching = false
-        input.hint = if (mode == 0) "用户名或 @user:server" else "房间名、别名或地址"
+        input.hint = if (mode == 0) userHint() else roomHint()
         results.removeAllViews()
         hintForMode()
     }
+
+    /** 示例必须跟当前账号协议一致：XMPP 账号不能显示 @user:server 这种 Matrix 写法。 */
+    private fun userHint(): String = if (account.isXmpp()) "用户名或 user@服务器" else "用户名或 @user:server"
+
+    private fun roomHint(): String = if (account.isXmpp()) "群地址，比如 chat@conference.服务器" else "房间名、#房间:服务器 或地址"
 
     private fun fitted(v: android.view.View, h: Int): android.view.View {
         v.layoutParams = LinearLayout.LayoutParams(
@@ -354,14 +359,16 @@ class DiscoverPane(
     private fun hintForMode() {
         if (results.childCount > 0) return
         status.text = if (mode == 0) {
-            "输个 ID 试试，比如 luogen 或 @luogen:matrix.org"
+            if (account.isXmpp()) "输个 XMPP 地址试试，比如 luogen@jabber.org"
+            else "输个 Matrix ID 试试，比如 luogen 或 @luogen:matrix.org"
         } else {
-            "可以搜 #房间:服务器，也可以直接搜关键词"
+            if (account.isXmpp()) "可以输群地址，比如 chat@conference.jabber.org，也可以直接搜关键词"
+            else "可以搜 #房间:服务器，也可以直接搜关键词"
         }
         addTips()
     }
 
-    /** 没结果时给一张「怎么写地址」的小抄，避免用户面对空白页 */
+    /** 没结果时给一张「怎么写地址」的小抄，避免用户面对空白页。示例只显示当前协议，绝不混用。 */
     private fun addTips() {
         val card = Ui.col(context)
         card.background = Theme.panel(context, Theme.SURF, Theme.LINE, 16f, 1.5f, 4f)
@@ -376,14 +383,15 @@ class DiscoverPane(
         clp.topMargin = Ui.dp(context, 16f)
         results.addView(card, clp)
 
-        val head = Ui.label(context, "地址怎么写")
+        val head = Ui.label(context, if (account.isXmpp()) "XMPP 地址怎么写" else "Matrix 地址怎么写")
         card.addView(head)
 
-        val tips = arrayOf(
-            arrayOf("Matrix 用户", "@luogen:matrix.org"),
-            arrayOf("Matrix 房间", "#开源社区:matrix.org"),
+        val tips = if (account.isXmpp()) arrayOf(
             arrayOf("XMPP 用户", "luogen@jabber.org"),
-            arrayOf("XMPP 房间", "chat@conference.jabber.org")
+            arrayOf("XMPP 群聊（MUC）", "chat@conference.jabber.org")
+        ) else arrayOf(
+            arrayOf("Matrix 用户", "@luogen:matrix.org"),
+            arrayOf("Matrix 房间", "#开源社区:matrix.org")
         )
         for (t in tips) {
             val row = Ui.row(context)
@@ -397,11 +405,23 @@ class DiscoverPane(
             row.addView(k, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val v = Ui.text(context, t[1], 12f, Theme.INK)
             v.typeface = Typeface.MONOSPACE
+            // 示例地址长按即可复制，省得用户照着屏幕一个字一个字打；
+            // 复制后可直接粘到上面的输入框，替换前面的部分就能用。
+            v.setOnLongClickListener {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("address", t[1]))
+                Ui.notice(context as android.app.Activity, "已复制示例地址")
+                true
+            }
             row.addView(v)
         }
         val foot = Ui.text(
-            context, "不知道地址也没关系，直接输入关键词，我来搜。", 11.5f,
-            Theme.alpha(Theme.SUB, 0.9f)
+            context,
+            if (account.isXmpp())
+                "当前是 XMPP 账号，所以不显示 Matrix 示例；示例地址长按可复制。"
+            else
+                "当前是 Matrix 账号，所以不显示 XMPP 示例；示例地址长按可复制。",
+            11.5f, Theme.alpha(Theme.SUB, 0.9f)
         )
         foot.setPadding(0, Ui.dp(context, 12f), 0, 0)
         card.addView(foot)
@@ -414,7 +434,7 @@ class DiscoverPane(
         val seq = ++searchSeq
         mode = 1
         seg.select(1)
-        input.hint = "房间名、别名或地址"
+        input.hint = roomHint()
         status.text = "正在从服务器取热门房间…"
         results.removeAllViews()
         val b = try {

@@ -624,42 +624,54 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         }
 
         fun bind(s: Session) {
-            val shown = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val priv = s.isGroup() && s.peer2Id.isNotEmpty() &&
+                core.chatPrefs.roomStyle(account.id, s.peerId) != "group"
+            val shown = if (priv) s.peer2Name.ifEmpty { s.peer2Id }
+                else if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val avUrl = if (priv) s.peer2Avatar else s.avatar
             av.set(shown)
-            av.group(s.isGroup())
-            val key = s.peerId + "|" + s.avatar
+            av.group(if (priv) false else s.isGroup())
+            val key = s.peerId + "|" + avUrl
             av.tag = key
             val px = Ui.dp(this@InboxActivity, 46f)
             val rad = Ui.dp(this@InboxActivity, 12f).toFloat()
-            if (!TextUtils.isEmpty(s.avatar)) {
-                val hit = ImageCache.get(this@InboxActivity).peek(s.avatar)
+            if (!TextUtils.isEmpty(avUrl)) {
+                val hit = ImageCache.get(this@InboxActivity).peek(avUrl)
                 if (hit != null) {
-                    av.bitmap(ImageCache.cropped(s.avatar, hit, px, rad))
+                    av.bitmap(ImageCache.cropped(avUrl, hit, px, rad))
                 } else {
                     av.bitmap(null)
-                    ImageCache.get(this@InboxActivity).load(account.id, s.avatar) { bmp ->
-                        if (key != av.tag) return@load
-                        if (bmp == null) {
-                            // 以前这里会一直卡在 #：头像地址还在，但图片加载失败后没人再查一次。
-                            val mb = if (account.isMatrix()) core.backend(account.id) as? MatrixBackend else null
-                            if (mb != null && avatarTried.add(s.peerId)) {
-                                mb.refreshSessionAvatar(s, object : ChatBackend.Callback<Session> {
-                                    override fun onOk(v: Session) {
-                                        runOnUiThread { scheduleListRefresh() }
-                                    }
-                                    override fun onErr(message: String) {
-                                        avatarTried.remove(s.peerId)
-                                    }
-                                })
+                    fun attempt(n: Int) {
+                        ImageCache.get(this@InboxActivity).load(account.id, avUrl, null, n > 0) { bmp ->
+                            if (key != av.tag) return@load
+                            if (bmp != null) {
+                                av.bitmap(ImageCache.cropped(avUrl, bmp, px, rad))
+                            } else if (n < 2) {
+                                // 失败一次不能永久停在 #；最多自动补两次，网络恢复后同一条会话也能自己好。
+                                av.postDelayed({
+                                    if (key == av.tag) attempt(n + 1)
+                                }, 1800L * (n + 1))
+                            } else {
+                                // 本地重试仍失败时才去服务器刷新一次头像地址。
+                                val mb = if (account.isMatrix()) core.backend(account.id) as? MatrixBackend else null
+                                if (mb != null && avatarTried.add(s.peerId)) {
+                                    mb.refreshSessionAvatar(s, object : ChatBackend.Callback<Session> {
+                                        override fun onOk(v: Session) {
+                                            runOnUiThread { scheduleListRefresh() }
+                                        }
+                                        override fun onErr(message: String) {
+                                            avatarTried.remove(s.peerId)
+                                        }
+                                    })
+                                }
                             }
-                            return@load
                         }
-                        av.bitmap(ImageCache.cropped(s.avatar, bmp, px, rad))
                     }
+                    attempt(0)
                 }
             } else {
                 av.bitmap(null)
-                val b = if (account.isMatrix()) core.backend(account.id) else null
+                val b = if (account.isMatrix() && !priv) core.backend(account.id) else null
                 if (b != null && avatarTried.add(s.peerId)) {
                     b.enrichSession(s, object : ChatBackend.Callback<Session> {
                         override fun onOk(v: Session) {
@@ -674,17 +686,18 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                     })
                 }
             }
-            av.state(if (s.isGroup()) "" else s.presence)
+            av.state(if (s.isGroup() && !priv) "" else s.presence)
             // 头像的小圆点专门表示在线状态：在线绿、离开黄、忙碌红；离线不画点。
             // 未读有右侧数字角标，不需要再抢这个点。
-            val remark = core.chatPrefs.remark(account.id, s.peerId)
-            val realName = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
-            val stateText = if (s.isGroup()) "" else when (s.presence) {
+            val remark = core.chatPrefs.remark(account.id, if (priv) s.peer2Id else s.peerId)
+            val realName = if (priv) s.peer2Name.ifEmpty { s.peer2Id }
+                else if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+            val stateText = if (s.isGroup() && !priv) "" else when (s.presence) {
                 "away" -> " · 离开"
                 "busy", "dnd" -> " · 忙碌"
                 else -> ""
             }
-            val custom = if (s.isGroup() || s.status.isBlank() || "offline" == s.presence) "" else " · " + s.status
+            val custom = if ((s.isGroup() && !priv) || s.status.isBlank() || "offline" == s.presence) "" else " · " + s.status
             val isNewDm = !s.isGroup() && s.extra.contains("newdm:1")
             val fullStatus = stateText + custom
             name.text = (if (core.chatPrefs.pinned(account.id, s.peerId)) "★ " else "") +
@@ -766,20 +779,24 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
 
     private fun avatarInfo(s: Session) {
         val backend = core.ensureBackend(account)
-        val shown = if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+        val priv = s.isGroup() && s.peer2Id.isNotEmpty() &&
+            core.chatPrefs.roomStyle(account.id, s.peerId) != "group"
+        val shown = if (priv) s.peer2Name.ifEmpty { s.peer2Id }
+            else if (TextUtils.isEmpty(s.name)) s.peerId else s.name
+        val avUrl = if (priv) s.peer2Avatar else s.avatar
         val sheet = Sheet.of(this).title(shown)
         val head = Ui.row(this)
         head.setPadding(Ui.dp(this, 18f), 0, Ui.dp(this, 18f), Ui.dp(this, 10f))
         val av = Ui.Avatar(this)
         av.set(shown)
-        av.group(s.isGroup())
+        av.group(if (priv) false else s.isGroup())
         head.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 52f), Ui.dp(this, 52f)))
         val col = Ui.col(this)
-        val addr = Ui.mono(this, s.peerId, 10f, Theme.SUB)
+        val addr = Ui.mono(this, if (priv) s.peer2Id else s.peerId, 10f, Theme.SUB)
         addr.isSingleLine = true
         addr.ellipsize = TextUtils.TruncateAt.MIDDLE
         col.addView(addr)
-        val kind = Ui.mono(this, if (s.isGroup()) "群聊/房间" else "私聊", 10f, Theme.SUB)
+        val kind = Ui.mono(this, if (priv) "私聊样式（双人房）" else if (s.isGroup()) "群聊/房间" else "私聊", 10f, Theme.SUB)
         col.addView(kind)
         if (s.isGroup()) {
             col.addView(Ui.mono(this, if (backend.isEncrypted(s.peerId)) "端到端加密" else "未加密", 10f,
@@ -789,9 +806,9 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
         lp.leftMargin = Ui.dp(this, 12f)
         head.addView(col, lp)
         sheet.custom(head)
-        if (s.avatar.isNotEmpty()) {
-            ImageCache.get(this).load(account.id, s.avatar) { bmp ->
-                if (bmp != null) runOnUiThread { av.bitmap(ImageCache.cropped(s.avatar, bmp, Ui.dp(this, 52f), Ui.dp(this, 14f).toFloat())) }
+        if (avUrl.isNotEmpty()) {
+            ImageCache.get(this).load(account.id, avUrl) { bmp ->
+                if (bmp != null) runOnUiThread { av.bitmap(ImageCache.cropped(avUrl, bmp, Ui.dp(this, 52f), Ui.dp(this, 14f).toFloat())) }
             }
         }
         val topic = backend.topicOf(s.peerId)

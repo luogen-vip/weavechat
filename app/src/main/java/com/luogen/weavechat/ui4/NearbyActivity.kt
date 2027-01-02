@@ -143,20 +143,27 @@ class NearbyActivity : Activity(), LanChat.Listener {
             return
         }
         val sh = Sheet.of(this).title("让对方连我")
+        val fullInvite = LanChat.inviteText(info)
         sh.note(
             "把下面这组信息发给对方：\n\n" +
                 "地址：" + (info.addresses.ifEmpty { listOf("（没有检测到局域网地址）") }.joinToString(" 或 ")) +
                 "\n端口：" + info.port + "\n连接码：" + info.pin +
-                "\n\n保持这个页面打开，对方连接后会出现在「附近设备」里。"
+                "\n\n最省事的是直接发“完整邀请”，对方粘贴后三项会自动识别。\n保持这个页面打开，对方连接后会出现在「附近设备」里。"
         )
-        sh.item(Glyph.CHECK, "复制连接信息", Theme.ACCENT) {
-            val cm = getSystemService(android.content.ClipboardManager::class.java)
-            cm?.setPrimaryClip(android.content.ClipData.newPlainText(
-                "weavechat-direct",
-                "织语设备直连\n地址：" + info.addresses.joinToString(",") +
-                    "\n端口：" + info.port + "\n连接码：" + info.pin
-            ))
-            Ui.notice(this, "已复制，发给对方即可")
+        sh.item(Glyph.CHECK, "复制完整邀请（一条，对方粘贴即用）", Theme.ACCENT) {
+            copy("weavechat-direct", fullInvite)
+        }
+        sh.item(Glyph.COPY, "只复制地址", Theme.INK) {
+            copy("address", info.addresses.firstOrNull().orEmpty())
+            Ui.notice(this, "已复制地址")
+        }
+        sh.item(Glyph.COPY, "只复制端口", Theme.INK) {
+            copy("port", info.port.toString())
+            Ui.notice(this, "已复制端口")
+        }
+        sh.item(Glyph.COPY, "只复制连接码", Theme.INK) {
+            copy("pin", info.pin)
+            Ui.notice(this, "已复制连接码")
         }
         sh.item(Glyph.CLOSE, "关闭等待", Theme.SUB) {
             LanChat.stopDirect()
@@ -165,26 +172,57 @@ class NearbyActivity : Activity(), LanChat.Listener {
         sh.cancelRow().show()
     }
 
+    private fun copy(label: String, text: String) {
+        if (text.isEmpty()) {
+            Ui.notice(this, "没有可复制的内容")
+            return
+        }
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        Ui.notice(this, "已复制，发给对方即可")
+    }
+
     private fun connect() {
         val sh = Sheet.of(this).title("连接对方")
+        val invite = Ui.field(this, "完整邀请（推荐，粘一条即可）", "粘贴“weavechat://direct?…”或对方复制的整段文字")
         val addr = Ui.field(this, "对方地址", "例如 192.168.1.23 或 2001:db8::1")
         val port = Ui.field(this, "端口", "例如 45871")
         val pin = Ui.field(this, "6 位连接码", "对方页面上显示的数字")
+        sh.custom(invite.box)
         sh.custom(addr.box)
         sh.custom(port.box)
         sh.custom(pin.box)
-        sh.item(Glyph.CHECK, "连接", Theme.ACCENT) {
-            var host = addr.value().trim()
-            var p = port.value().trim().toIntOrNull() ?: 0
-            // 允许对方直接粘贴 “192.168.1.23:45871” 这种整体地址。
-            if (host.contains(':') && !host.contains("::")) {
-                val a = host.substringBeforeLast(':')
-                val b = host.substringAfterLast(':').toIntOrNull()
-                if (b != null) { host = a; p = b }
+        // 粘贴完整邀请后立刻回填三项，用户能看到识别结果再点连接；不覆盖已经手动改过的内容。
+        invite.edit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val d = LanChat.parseInvite(s?.toString().orEmpty()) ?: return
+                if (d.addresses.isNotEmpty()) addr.setText(d.addresses.first())
+                port.setText(d.port.toString())
+                pin.setText(d.pin)
             }
-            val code = pin.value().trim()
+        })
+        sh.item(Glyph.CHECK, "连接", Theme.ACCENT) {
+            // 地址框里也可能直接粘进整条邀请/带端口地址；优先按完整邀请解析。
+            val parsed = LanChat.parseInvite(invite.value())
+                ?: LanChat.parseInvite(addr.value() + "\n" + port.value() + "\n" + pin.value())
+            var host = parsed?.addresses?.firstOrNull().orEmpty()
+            var p = parsed?.port ?: 0
+            var code = parsed?.pin.orEmpty()
+            if (parsed == null) {
+                // 兼容对方只发了 “192.168.1.23:45871” 这种整体地址。
+                host = addr.value().trim()
+                p = port.value().trim().toIntOrNull() ?: 0
+                if (host.contains(':') && !host.contains("::")) {
+                    val a = host.substringBeforeLast(':')
+                    val b = host.substringAfterLast(':').toIntOrNull()
+                    if (b != null) { host = a; p = b }
+                }
+                code = pin.value().trim()
+            }
             if (host.isEmpty() || p !in 1..65535 || code.length < 4) {
-                Ui.notice(this, "地址、端口、连接码都要填对")
+                Ui.notice(this, "地址、端口、连接码都要填对；也可以直接粘贴完整邀请")
                 return@item
             }
             sh.dismiss()

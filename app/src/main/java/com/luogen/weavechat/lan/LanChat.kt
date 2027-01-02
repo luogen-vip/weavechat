@@ -68,6 +68,69 @@ object LanChat {
 
     data class DirectInfo(val port: Int, val addresses: List<String>, val pin: String)
 
+    /**
+     * 一条可复制的完整邀请。对方粘贴后按提示直接点“连接”即可，不需要分别抄三行。
+     * 用标准 URI 形式保存地址/端口/连接码，避免中文换行在聊天软件里被折叠。
+     */
+    fun inviteText(info: DirectInfo): String {
+        val host = info.addresses.firstOrNull().orEmpty()
+        return "weavechat://direct?host=" + java.net.URLEncoder.encode(host, "UTF-8") +
+            "&port=" + info.port + "&pin=" + java.net.URLEncoder.encode(info.pin, "UTF-8")
+    }
+
+    /** 解析完整邀请：兼容 URI、带“地址/端口/连接码”三行的文本和 host:port + 连接码。 */
+    fun parseInvite(raw: String): DirectInfo? {
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        val uri = Regex("weavechat://direct\\?([^\\s]+)", RegexOption.IGNORE_CASE).find(t)
+        if (uri != null) {
+            var host = ""
+            var port = 0
+            var pin = ""
+            for (p in uri.groupValues[1].split('&')) {
+                val kv = p.split('=', limit = 2)
+                val k = kv.getOrNull(0).orEmpty()
+                val v = java.net.URLDecoder.decode(kv.getOrNull(1).orEmpty(), "UTF-8")
+                when (k) {
+                    "host" -> host = v
+                    "port" -> port = v.toIntOrNull() ?: 0
+                    "pin" -> pin = v
+                }
+            }
+            if (host.isNotEmpty() && port in 1..65535 && pin.isNotEmpty()) {
+                return DirectInfo(port, listOf(host), pin)
+            }
+        }
+        // “织语设备直连\n地址：...\n端口：...\n连接码：...” 这种纯文本也识别。
+        val hostLabel = Regex("(?:地址|address)\\s*[：:]\\s*([^\\s，,\\n]+)", RegexOption.IGNORE_CASE).find(t)
+            ?.groupValues?.getOrNull(1)
+        val portLabel = Regex("(?:端口|port)\\s*[：:]\\s*(\\d+)", RegexOption.IGNORE_CASE).find(t)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val pinLabel = Regex("(?:连接码|连接口令|pin|code)\\s*[：:]\\s*([0-9A-Za-z]+)", RegexOption.IGNORE_CASE).find(t)
+            ?.groupValues?.getOrNull(1)
+        if (!hostLabel.isNullOrEmpty() && portLabel != null && !pinLabel.isNullOrEmpty()) {
+            val host = hostLabel.split(',', '，', '/').firstOrNull()?.trim().orEmpty()
+            if (host.isNotEmpty()) return DirectInfo(portLabel, listOf(host), pinLabel)
+        }
+        // 最后兜底：一行 “192.168.1.23:45871 123456” 或 “192.168.1.23 45871 123456”。
+        val parts = t.split(Regex("[\\s,，]+")).filter { it.isNotEmpty() }
+        if (parts.size >= 2) {
+            val first = parts[0]
+            var host = first
+            var port = 0
+            if (first.contains(':') && !first.contains("::")) {
+                host = first.substringBeforeLast(':')
+                port = first.substringAfterLast(':').toIntOrNull() ?: 0
+            }
+            if (port == 0 && parts.size >= 3) port = parts[1].toIntOrNull() ?: 0
+            val pin = if (port != 0 && parts.size >= 3 && parts[1].toIntOrNull() != null) parts[2] else parts.last()
+            if (host.isNotEmpty() && port in 1..65535 && pin.length >= 4) {
+                return DirectInfo(port, listOf(host), pin)
+            }
+        }
+        return null
+    }
+
     interface Listener {
         fun onPeersChanged()
         fun onLanMessage(m: Message)

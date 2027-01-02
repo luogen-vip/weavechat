@@ -58,6 +58,14 @@ class ImageCache private constructor(ctx: Context) {
         failed.clear()
     }
 
+    /** 清理存储后不能还留着已解码的位图，否则界面看起来“没清干净”。磁盘文件由清理器删除。 */
+    fun clearMemory() {
+        cache.evictAll()
+        croppedCache.evictAll()
+        animBytes.evictAll()
+        failed.clear()
+    }
+
     fun invalidate(url: String?) {
         if (!url.isNullOrEmpty()) {
             cache.remove(url)
@@ -75,7 +83,7 @@ class ImageCache private constructor(ctx: Context) {
      * [fallbackUrl] 只在主地址打不开时使用。自己发的图片/贴纸本地 content:// 权限过期、
      * 文件被清理后，主地址会一直失败；以前这里不回落，消息就永久空白。
      */
-    fun load(accountId: String, url: String?, fallbackUrl: String? = null, cb: Cb) {
+    fun load(accountId: String, url: String?, fallbackUrl: String? = null, retry: Boolean = false, cb: Cb) {
         if (url.isNullOrEmpty()) {
             cb.onBitmap(null)
             return
@@ -86,7 +94,7 @@ class ImageCache private constructor(ctx: Context) {
             return
         }
         val fAt = failed[url]
-        if (fAt != null && System.currentTimeMillis() - fAt < 8_000L) {
+        if (!retry && fAt != null && System.currentTimeMillis() - fAt < 8_000L) {
             cb.onBitmap(null)
             return
         }

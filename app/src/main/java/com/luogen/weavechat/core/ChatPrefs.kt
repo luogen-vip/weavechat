@@ -148,6 +148,20 @@ class ChatPrefs(ctx: Context) {
     /** 全部聊天统一气泡；空字符串表示全部跟随当前界面。 */
     fun globalBubble(): String = sp.getString("bubble:global", "").orEmpty()
 
+    /**
+     * Matrix 双人房间的显示方式：
+     * auto  = 两人房按私聊样式显示（仍保留房间能力，可随时切回）
+     * group = 强制按群聊/房间样式显示
+     * 普通私聊不受影响；这个设置只改显示，不改变服务器上的房间类型。
+     */
+    fun roomStyle(accountId: String, peerId: String): String =
+        sp.getString("roomstyle:" + key(accountId, peerId), "auto").orEmpty().ifEmpty { "auto" }
+
+    fun setRoomStyle(accountId: String, peerId: String, style: String) {
+        val v = if (style == "group" || style == "auto") style else "auto"
+        sp.edit().putString("roomstyle:" + key(accountId, peerId), v).apply()
+    }
+
     fun setGlobalBubble(styleKey: String) {
         if (styleKey.isBlank()) sp.edit().remove("bubble:global").apply()
         else sp.edit().putString("bubble:global", styleKey.trim()).apply()

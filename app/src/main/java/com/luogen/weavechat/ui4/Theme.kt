@@ -353,6 +353,12 @@ enum class Skin(
 object Theme {
     @JvmField var dark: Boolean = false
     @JvmField var skin: Skin = Skin.PAPER
+    /** 护眼模式的琥珀色蒙层强度：0 表示关闭，35 表示默认中等。 */
+    @JvmField var eyeStrength: Int = 0
+    @JvmField var autoDark: Boolean = false
+    @JvmField var autoDarkStart: Int = 21 * 60
+    @JvmField var autoDarkEnd: Int = 7 * 60
+    @JvmField var autoBrightness: Boolean = false
 
     /** 画布 / 面板 / 次级面板 */
     @JvmField var BG: Int = 0
@@ -413,6 +419,11 @@ object Theme {
 
     private const val PREFS = "weavechat"
     private const val KEY_SKIN = "ui_skin"
+    private const val KEY_AUTO_DARK = "ui_auto_dark"
+    private const val KEY_DARK_START = "ui_dark_start"
+    private const val KEY_DARK_END = "ui_dark_end"
+    private const val KEY_EYE = "ui_eye_strength"
+    private const val KEY_AUTO_BRIGHT = "ui_auto_bright"
 
     init {
         refresh()
@@ -741,17 +752,82 @@ object Theme {
     @JvmStatic
     fun load(c: Context) {
         val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        dark = "dark" == sp.getString("theme", "light")
+        autoDark = sp.getBoolean(KEY_AUTO_DARK, false)
+        autoDarkStart = sp.getInt(KEY_DARK_START, 21 * 60)
+        autoDarkEnd = sp.getInt(KEY_DARK_END, 7 * 60)
+        autoBrightness = sp.getBoolean(KEY_AUTO_BRIGHT, false)
+        eyeStrength = sp.getInt(KEY_EYE, 0).coerceIn(0, 100)
+        val manualDark = "dark" == sp.getString("theme", "light")
+        // 自动深色开启时，明暗由时间段决定；手动开关仍保留，关掉自动后继续用它。
+        dark = if (autoDark) inNight(autoDarkStart, autoDarkEnd, nowMinute()) else manualDark
         skin = Skin.of(sp.getString(KEY_SKIN, Skin.PAPER.key))
         refresh()
+    }
+
+    /** 当前是否处于夜间时段；支持跨午夜，例如 21:00–07:00。 */
+    @JvmStatic
+    fun inNight(startMinute: Int, endMinute: Int, nowMinute: Int): Boolean {
+        val s = startMinute.coerceIn(0, 1439)
+        val e = endMinute.coerceIn(0, 1439)
+        if (s == e) return false
+        return if (s < e) nowMinute in s until e else nowMinute >= s || nowMinute < e
+    }
+
+    @JvmStatic
+    fun nowMinute(): Int {
+        val cal = java.util.Calendar.getInstance()
+        return cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+    }
+
+    /** 跨过夜间/白天边界时，已打开的页面也能自动换主题；返回是否真的切换了。 */
+    @JvmStatic
+    fun syncAutoDark(c: Context): Boolean {
+        if (!autoDark) return false
+        val want = inNight(autoDarkStart, autoDarkEnd, nowMinute())
+        if (want == dark) return false
+        dark = want
+        refresh()
+        return true
     }
 
     @JvmStatic
     fun save(c: Context, isDark: Boolean) {
         dark = isDark
+        // 用户手动切换明暗，说明这次要自己决定；关掉自动，避免下一次加载又被时间段覆盖。
+        autoDark = false
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("theme", if (isDark) "dark" else "light").apply()
+            .putString("theme", if (isDark) "dark" else "light")
+            .putBoolean(KEY_AUTO_DARK, false).apply()
         refresh()
+    }
+
+    @JvmStatic
+    fun setAutoDark(c: Context, on: Boolean, start: Int = autoDarkStart, end: Int = autoDarkEnd) {
+        autoDark = on
+        autoDarkStart = start.coerceIn(0, 1439)
+        autoDarkEnd = end.coerceIn(0, 1439)
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_DARK, on)
+            .putInt(KEY_DARK_START, autoDarkStart)
+            .putInt(KEY_DARK_END, autoDarkEnd).apply()
+        if (on) {
+            dark = inNight(autoDarkStart, autoDarkEnd, nowMinute())
+            refresh()
+        }
+    }
+
+    @JvmStatic
+    fun setEye(c: Context, strength: Int) {
+        eyeStrength = strength.coerceIn(0, 100)
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_EYE, eyeStrength).apply()
+    }
+
+    @JvmStatic
+    fun setAutoBrightness(c: Context, on: Boolean) {
+        autoBrightness = on
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_BRIGHT, on).apply()
     }
 
     @JvmStatic
@@ -849,6 +925,25 @@ object Theme {
                 android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
         v.systemUiVisibility = flags
+        applyEye(a)
+        AutoBrightness.attach(a)
+    }
+
+    /**
+     * 护眼蒙层：在整棵视图之上叠一层很淡的暖色，浅色/深色皮肤都生效，且不拦截触摸。
+     * 强度用百分比，0 为关闭；不改系统色温权限，避免需要 WRITE_SETTINGS。
+     */
+    @JvmStatic
+    fun applyEye(a: android.app.Activity) {
+        try {
+            val overlay = a.window.decorView.overlay
+            overlay.clear()
+            val s = eyeStrength.coerceIn(0, 100)
+            if (s <= 0) return
+            val alpha = (s / 100f * 0.36f * 255).toInt().coerceIn(0, 120)
+            overlay.add(ColorDrawable(Color.argb(alpha, 255, 188, 96)))
+        } catch (_: Throwable) {
+        }
     }
 
     /** 描边 + 实心投影的小标签 */

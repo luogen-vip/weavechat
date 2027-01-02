@@ -240,7 +240,7 @@ class Core private constructor(private val app: Context) {
         return if (remark.isNotEmpty() && remark != real) real else ""
     }
 
-    fun sendText(a: Account, s: Session, text: String): Msg {
+    fun sendText(a: Account, s: Session, text: String, mentions: List<String> = emptyList()): Msg {
         val m = Msg()
         m.accountId = a.id
         m.peerId = s.peerId
@@ -252,6 +252,13 @@ class Core private constructor(private val app: Context) {
         m.senderId = a.userId
         m.senderName = if (a.displayName.isEmpty()) a.shortName() else a.displayName
         m.localId = "L" + m.ts + "_" + (Math.random() * 10000).toInt()
+        if (mentions.isNotEmpty()) {
+            val arr = org.json.JSONArray()
+            val seen = HashSet<String>()
+            for (id in mentions) if (id.isNotBlank() && seen.add(id)) arr.put(id)
+            // 只写结构化提及，正文仍保留 @昵称；第三方客户端据此高亮，织语自己也据此识别。
+            m.extra = org.json.JSONObject().put("mentions", arr).toString()
+        }
         db.insert(m)
         db.touchSession(a.id, s.peerId, text, m.ts, false)
         for (l in listeners) l.onMessagesChanged(a.id, s.peerId)

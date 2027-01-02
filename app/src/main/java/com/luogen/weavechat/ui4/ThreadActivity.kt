@@ -22,8 +22,11 @@ import android.provider.MediaStore
 import android.content.ContentValues
 import android.text.Editable
 import android.text.Html
+import android.text.SpannableString
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -116,6 +119,8 @@ class ThreadActivity : Activity(), Core.Listener {
     private var emojiTabRow: LinearLayout? = null
     private var emojiTab = EmojiCatalog.COMMON
     private var mentionSheet: Sheet? = null
+    /** 本次输入里真正点了“提及”的人：发消息时写进 Matrix m.mentions / XMPP 0372 引用。 */
+    private val pendingMentionIds = LinkedHashMap<String, String>()
     private var memberSheet: Sheet? = null
     private var suppressMention = false
     // 成员弹层：先开壳、再分批填行，网络慢也不会把主线程卡住。
@@ -1272,16 +1277,30 @@ class ThreadActivity : Activity(), Core.Listener {
         openMemberSheet(true)
     }
 
-    private fun insertMention(name: String) {
+    private fun mentionUser(u: UserInfo?) {
+        if (u == null || TextUtils.isEmpty(u.id)) return
+        if (account.userId == u.id) {
+            Ui.notice(this, "不能提及自己")
+            return
+        }
+        val shown = if (TextUtils.isEmpty(u.name)) u.id else u.name
+        insertMention(shown, u.id)
+        Ui.notice(this, "已提及 " + shown + "；长按头像可看资料")
+    }
+
+    private fun insertMention(name: String, id: String? = null) {
         val text = input.text.toString()
         val cursor = input.selectionStart.coerceIn(0, text.length)
         val at = text.lastIndexOf('@', (cursor - 1).coerceAtLeast(0))
+        val shown = if (name.isBlank()) (id ?: "") else name
+        if (shown.isBlank()) return
+        if (!id.isNullOrEmpty()) pendingMentionIds[shown] = id
         if (at < 0) {
-            input.setText(text + "@" + name + " ")
+            input.setText(text + "@" + shown + " ")
             input.setSelection(input.text.length)
             return
         }
-        val insert = "@" + name + " "
+        val insert = "@" + shown + " "
         val end = if (cursor > at) cursor else at + 1
         val next = text.substring(0, at) + insert + text.substring(end.coerceAtMost(text.length))
         suppressMention = true
@@ -1321,10 +1340,20 @@ class ThreadActivity : Activity(), Core.Listener {
             return
         }
         view.bitmap(null)
-        ImageCache.get(this).load(account.id, url) { bmp ->
-            // 列表/弹层复用时，慢头像回来不能贴到已经换成别人的行上。
-            if (bmp != null && !isFinishing && key == view.getTag(AVATAR_URL_TAG)) view.bitmap(bmp)
+        fun attempt(n: Int) {
+            ImageCache.get(this).load(account.id, url, null, n > 0) { bmp ->
+                // 列表/弹层复用时，慢头像回来不能贴到已经换成别人的行上。
+                if (bmp != null && !isFinishing && key == view.getTag(AVATAR_URL_TAG)) {
+                    view.bitmap(bmp)
+                } else if (bmp == null && !isFinishing && n < 2 && key == view.getTag(AVATAR_URL_TAG)) {
+                    // 网络抖动/服务器限流时只失败一次，不能永久停在 #；最多自动补两次。
+                    view.postDelayed({
+                        if (!isFinishing && key == view.getTag(AVATAR_URL_TAG)) attempt(n + 1)
+                    }, 1800L * (n + 1))
+                }
+            }
         }
+        attempt(0)
     }
 
     private fun loadMemberAvatars() {
@@ -1337,15 +1366,24 @@ class ThreadActivity : Activity(), Core.Listener {
      * 聊天页顶部的在线状态不能只在打开时查一次。定时轻量刷新，对方上线/离线/改自定义状态后
      * 不用退出聊天页就能看到变化；Matrix 会走 /presence，XMPP 直接读 roster 缓存的 presence。
      */
+    private fun privateRoomStyle(): Boolean {
+        if (!::session.isInitialized) return false
+        if (!session.isGroup() || !account.isMatrix()) return false
+        if (session.peer2Id.isEmpty()) return false
+        return core.chatPrefs.roomStyle(account.id, session.peerId) != "group"
+    }
+
     private fun fetchPresence(force: Boolean) {
-        if (!::session.isInitialized || session.isGroup()) return
+        if (!::session.isInitialized) return
+        val priv = privateRoomStyle()
+        if (session.isGroup() && !priv) return
         if (core.stateOf(account.id) != Core.ST_ONLINE) return
         val now = System.currentTimeMillis()
         if (!force && now - presenceFetchedAt < 12_000L) return
         presenceFetchedAt = now
         // Matrix 私聊的 peerId 是房间 ID，真正要查状态的是 address()（对方的 @user:server）；
-        // XMPP 私聊两者相同。之前把房间 ID 当用户 ID 去查 /presence，永远查不到。
-        val who = session.address()
+        // XMPP 私聊两者相同。双人房按私聊样式显示时，查的是记录下来的另一方。
+        val who = if (priv) session.peer2Id else session.address()
         backend.fetchPresence(who, session.peerId, object : ChatBackend.Callback<Array<String>> {
             override fun onOk(value: Array<String>) {
                 runOnUiThread {
@@ -1365,9 +1403,17 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun updateHeader() {
+        val priv = privateRoomStyle()
         val realName = if (TextUtils.isEmpty(session.name)) session.peerId else session.name
-        val remark = core.chatPrefs.remark(account.id, session.peerId)
-        title.text = if (remark.isNotEmpty()) remark else realName
+        val roomRemark = core.chatPrefs.remark(account.id, session.peerId)
+        val peerRemark = if (priv && session.peer2Id.isNotEmpty())
+            core.chatPrefs.remark(account.id, session.peer2Id) else ""
+        val shownName = if (priv) session.peer2Name.ifEmpty { session.peer2Id } else realName
+        title.text = when {
+            priv && peerRemark.isNotEmpty() -> peerRemark
+            !priv && roomRemark.isNotEmpty() -> roomRemark
+            else -> shownName
+        }
         if (::e2ee.isInitialized) {
             val enc = session.extra.contains("e2ee")
             e2ee.visibility = if (enc) View.VISIBLE else View.GONE
@@ -1397,14 +1443,27 @@ class ThreadActivity : Activity(), Core.Listener {
                 input.hint = null
             }
         }
-        avatarInto(avatar, session.name, session.avatar)
-        avatar.group(session.isGroup()).state(session.presence)
+        if (priv) {
+            avatarInto(avatar, shownName, session.peer2Avatar)
+        } else {
+            avatarInto(avatar, session.name, session.avatar)
+        }
+        avatar.group(if (priv) false else session.isGroup()).state(session.presence)
         avatar.setOnClickListener {
-            if (session.isGroup()) showMembers() else showInfo()
+            if (session.isGroup()) showInfo() else showInfo()
+        }
+        avatar.setOnLongClickListener {
+            if (session.isGroup()) {
+                showMembers()
+                true
+            } else false
         }
         fetchPresence(false)
         if (core.stateOf(account.id) != Core.ST_ONLINE) {
             subtitle.text = "离线 · 消息会在连上之后发出"
+        } else if (priv) {
+            val p = PresenceText.full(session.presence, session.status)
+            subtitle.text = (if (p.isNotEmpty()) p else "状态未知") + " · 双人房（私聊样式）"
         } else if (session.isGroup()) {
             subtitle.text = "群聊 · " + session.peerId
         } else {
@@ -1561,11 +1620,13 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         input.setText("")
         val target = replyTarget
+        val mentions = pendingMentionIds.values.toList()
+        pendingMentionIds.clear()
         if (target != null) {
             core.sendReply(account, session, t, target)
             clearReply()
         } else {
-            core.sendText(account, session, t)
+            core.sendText(account, session, t, mentions)
         }
         reload(true)
         markRead()
@@ -2674,6 +2735,20 @@ class ThreadActivity : Activity(), Core.Listener {
                 override fun onErr(message: String) { }
             })
         }
+        if (session.isGroup() && account.isMatrix() && session.peer2Id.isNotEmpty()) {
+            val priv = privateRoomStyle()
+            s.item(
+                Glyph.USERS,
+                if (priv) "切回群聊样式（保留双人房）" else "按私聊样式显示（仅两人）",
+                Theme.ACCENT
+            ) {
+                core.chatPrefs.setRoomStyle(account.id, session.peerId, if (priv) "group" else "auto")
+                s.dismiss()
+                updateHeader()
+                adapter.notifyDataSetChanged()
+                reload(false)
+            }
+        }
         s.item(Glyph.IMAGE, "这个聊天的媒体", Theme.INK) {
             val i = Intent(this, MediaActivity::class.java)
             i.putExtra("account", account.id)
@@ -3479,7 +3554,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 val u = memberPending[memberBatchIndex++]
                 val row = memberRow(u) {
                     if (memberMentionMode) {
-                        insertMention(if (u.name.isEmpty()) u.id else u.name)
+                        insertMention(if (u.name.isEmpty()) u.id else u.name, u.id)
                         memberSheet?.dismiss()
                     } else {
                         memberSheet?.dismiss()
@@ -3719,6 +3794,27 @@ class ThreadActivity : Activity(), Core.Listener {
             .show()
     }
 
+    /** 系统通知里的目标名字用主色加粗高亮；只高亮文字，不做成 URL 链接。 */
+    private fun noticeText(m: Msg, targetName: String): CharSequence {
+        val text = m.body ?: ""
+        if (targetName.isEmpty()) return text
+        val at = text.lastIndexOf(targetName)
+        if (at < 0) return text
+        val sp = SpannableString(text)
+        sp.setSpan(ForegroundColorSpan(Theme.ACCENT), at, at + targetName.length, SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sp.setSpan(StyleSpan(android.graphics.Typeface.BOLD), at, at + targetName.length, SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return sp
+    }
+
+    private fun openMemberById(id: String, name: String, avatar: String) {
+        if (TextUtils.isEmpty(id)) return
+        val u = UserInfo()
+        u.id = id
+        u.name = name
+        u.avatar = avatar
+        openMember(u)
+    }
+
     private fun openMember(u: UserInfo?) {
         if (u == null || TextUtils.isEmpty(u.id)) return
         val s = Sheet.of(this).title(if (TextUtils.isEmpty(u.name)) u.id else u.name)
@@ -3768,6 +3864,12 @@ class ThreadActivity : Activity(), Core.Listener {
         if (account.userId != u.id) {
             s.item(Glyph.SEND, "私聊 " + (if (TextUtils.isEmpty(u.name)) u.id else u.name), Theme.INK) {
                 openDm(u)
+            }
+        }
+        if (session.isGroup() && account.userId != u.id) {
+            s.item(Glyph.AT, "在输入框里提及 TA", Theme.ACCENT) {
+                s.dismiss()
+                mentionUser(u)
             }
         }
         if (session.isGroup() && !hasMember(u.id)) {
@@ -5512,6 +5614,12 @@ class ThreadActivity : Activity(), Core.Listener {
         fun bind(m: Msg, pos: Int) {
             // 双保险：只要发送者是自己，就一定画在右侧，绝不因为同步/回显字段错误跑到别人那边
             val out = m.outgoing || account.userId == m.senderId
+            val privStyle = privateRoomStyle()
+            val noticeExtra = extraOf(m)
+            val noticeTargetId = if (m.kind == "notice" && noticeExtra?.optBoolean("groupEvent") == true)
+                noticeExtra.optString("eventUserId") else ""
+            val noticeTargetName = if (noticeTargetId.isNotEmpty())
+                noticeExtra?.optString("eventName").orEmpty() else ""
             val bubble = Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId)
             val hl = !highlightKey.isNullOrEmpty() &&
                 (m.msgId == highlightKey || m.localId == highlightKey)
@@ -5551,7 +5659,9 @@ class ThreadActivity : Activity(), Core.Listener {
                                 it.name = m.senderName
                                 it.avatar = memberAvatars[m.senderId].orEmpty()
                             }
-                        openMember(u)
+                        // 群里点成员头像直接 @ 提及，少一步“看看成员 → 找人 → 提及”。
+                        // 想先看资料再决定，长按头像即可打开完整用户卡。
+                        mentionUser(u)
                     } else {
                         // 私聊头像也必须直接打开对方的完整名片，而不是只进会话信息页；
                         // 资料卡里会继续读取 XMPP vCard，并显示真实字段。
@@ -5561,6 +5671,18 @@ class ThreadActivity : Activity(), Core.Listener {
                         u.avatar = session.avatar
                         openMember(u)
                     }
+                }
+                av.setOnLongClickListener {
+                    if (session.isGroup()) {
+                        val u = memberList.firstOrNull { it.id == m.senderId }
+                            ?: UserInfo().also {
+                                it.id = m.senderId
+                                it.name = m.senderName
+                                it.avatar = memberAvatars[m.senderId].orEmpty()
+                            }
+                        openMember(u)
+                        true
+                    } else false
                 }
             } else if (!grouped) {
                 avatarInto(
@@ -5572,6 +5694,15 @@ class ThreadActivity : Activity(), Core.Listener {
                 avOut.setOnClickListener { showSelfProfile() }
             }
 
+            // 系统通知（加入/退出/被移出/权限变更）左侧显示“被操作的人”，点开就是完整用户卡；
+            // 没有目标 ID 的普通系统提示仍显示操作者。这样能区分“谁改的”和“谁发生了变化”。
+            if (!out && noticeTargetId.isNotEmpty()) {
+                val targetName = noticeTargetName.ifEmpty { noticeTargetId }
+                val targetAvatar = noticeExtra?.optString("eventAvatar").orEmpty()
+                avatarInto(av, targetName, targetAvatar)
+                av.setOnClickListener { openMemberById(noticeTargetId, targetName, targetAvatar) }
+            }
+
             content.gravity = if (out) Gravity.END else Gravity.START
             val bodyLp = body.layoutParams as LinearLayout.LayoutParams
             bodyLp.gravity = if (out) Gravity.END else Gravity.START
@@ -5581,7 +5712,7 @@ class ThreadActivity : Activity(), Core.Listener {
             val boxLp = mediaBox.layoutParams as LinearLayout.LayoutParams
             boxLp.gravity = if (out) Gravity.END else Gravity.START
 
-            sender.visibility = if (!out && session.isGroup() && !grouped) View.VISIBLE else View.GONE
+            sender.visibility = if (!out && session.isGroup() && !privStyle && !grouped) View.VISIBLE else View.GONE
             val su = if (session.isGroup()) memberList.firstOrNull { it.id == m.senderId } else null
             sender.text = m.senderName + when {
                 su == null -> ""
@@ -5766,14 +5897,23 @@ class ThreadActivity : Activity(), Core.Listener {
                         if (isSticker) fitSticker(image, m)
                     } else {
                         image.setImageBitmap(null)
-                        ImageCache.get(this@ThreadActivity).load(account.id, url, fallback) { bmp ->
-                            // RecyclerView 复用后，晚到的图片不能盖到别的消息上。
-                            if (bmp != null && image.tag == msgKey) {
-                                image.setImageBitmap(bmp)
-                                fitImage(image, bmp, isBubbleImage)
-                                if (isSticker) fitSticker(image, m)
+                        fun loadImage(n: Int) {
+                            ImageCache.get(this@ThreadActivity).load(account.id, url, fallback, n > 0) { bmp ->
+                                // RecyclerView 复用后，晚到的图片不能盖到别的消息上。
+                                if (bmp != null && image.tag == msgKey) {
+                                    image.setImageBitmap(bmp)
+                                    fitImage(image, bmp, isBubbleImage)
+                                    if (isSticker) fitSticker(image, m)
+                                } else if (bmp == null && n < 2 && !isFinishing && image.tag == msgKey) {
+                                    // 第一次失败只说明这次网络/解码抖动，不能让消息永久空白；
+                                    // 最多自动补两次，之后用户仍可点开查看或用“重新加载”。
+                                    image.postDelayed({
+                                        if (!isFinishing && image.tag == msgKey) loadImage(n + 1)
+                                    }, 1500L * (n + 1))
+                                }
                             }
                         }
+                        loadImage(0)
                     }
                 } else {
                     image.setImageBitmap(null)
@@ -5834,27 +5974,39 @@ class ThreadActivity : Activity(), Core.Listener {
                         audio -> "🎙  " + (mediaTitle(m).ifEmpty { "语音消息" }) + "\n点击播放"
                         m.kind == "location" -> "📍 " + (if (TextUtils.isEmpty(m.body)) "位置" else m.body) + "\n点击打开地图"
                         m.kind == "call" -> "📞 " + m.body
+                        m.kind == "notice" && noticeTargetId.isNotEmpty() -> noticeText(m, noticeTargetName)
                         else -> richText(m)
                     }
-                    Ui.linkify(body, this@ThreadActivity)
-                    body.setOnClickListener(
-                        when {
-                            video -> View.OnClickListener { openVideo(m) }
-                            audio -> View.OnClickListener { openAudio(m) }
-                            file -> View.OnClickListener { openAttachment(m) }
-                            m.kind == "location" -> View.OnClickListener {
-                                try {
-                                    val geo = if (m.body.contains(":")) m.body else "geo:0,0?q=" + m.body
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo)))
-                                } catch (_: Exception) {
-                                    Ui.notice(this@ThreadActivity, "没有可打开地图的应用")
-                                }
-                            }
-                            poll -> null
-                            m.kind == "call" -> View.OnClickListener { callMenu(m) }
-                            else -> null
+                    if (m.kind == "notice" && noticeTargetId.isNotEmpty()) {
+                        // 通知里的目标名字用主色高亮，但不高亮成可点击链接：点整个气泡就是打开资料，
+                        // 和真正的 URL 链接区分开。长按仍可复制/转发这条系统消息。
+                        body.setOnClickListener {
+                            openMemberById(
+                                noticeTargetId, noticeTargetName.ifEmpty { noticeTargetId },
+                                noticeExtra?.optString("eventAvatar").orEmpty()
+                            )
                         }
-                    )
+                    } else {
+                        Ui.linkify(body, this@ThreadActivity)
+                        body.setOnClickListener(
+                            when {
+                                video -> View.OnClickListener { openVideo(m) }
+                                audio -> View.OnClickListener { openAudio(m) }
+                                file -> View.OnClickListener { openAttachment(m) }
+                                m.kind == "location" -> View.OnClickListener {
+                                    try {
+                                        val geo = if (m.body.contains(":")) m.body else "geo:0,0?q=" + m.body
+                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo)))
+                                    } catch (_: Exception) {
+                                        Ui.notice(this@ThreadActivity, "没有可打开地图的应用")
+                                    }
+                                }
+                                poll -> null
+                                m.kind == "call" -> View.OnClickListener { callMenu(m) }
+                                else -> null
+                            }
+                        )
+                    }
                 }
                 body.setOnLongClickListener {
                     msgMenu(m)
