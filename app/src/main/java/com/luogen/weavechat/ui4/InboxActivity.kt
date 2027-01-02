@@ -638,7 +638,22 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
                 } else {
                     av.bitmap(null)
                     ImageCache.get(this@InboxActivity).load(account.id, s.avatar) { bmp ->
-                        if (bmp == null || key != av.tag) return@load
+                        if (key != av.tag) return@load
+                        if (bmp == null) {
+                            // 以前这里会一直卡在 #：头像地址还在，但图片加载失败后没人再查一次。
+                            val mb = if (account.isMatrix()) core.backend(account.id) as? MatrixBackend else null
+                            if (mb != null && avatarTried.add(s.peerId)) {
+                                mb.refreshSessionAvatar(s, object : ChatBackend.Callback<Session> {
+                                    override fun onOk(v: Session) {
+                                        runOnUiThread { scheduleListRefresh() }
+                                    }
+                                    override fun onErr(message: String) {
+                                        avatarTried.remove(s.peerId)
+                                    }
+                                })
+                            }
+                            return@load
+                        }
                         av.bitmap(ImageCache.cropped(s.avatar, bmp, px, rad))
                     }
                 }

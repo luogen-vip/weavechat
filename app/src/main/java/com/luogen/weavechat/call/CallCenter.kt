@@ -232,10 +232,12 @@ object CallCenter {
                 }
                 val raw = content.optString("reason", if (type == REJECT) "declined" else "hangup")
                 val reason = when (raw) {
-                    "declined" -> "对方已拒绝"
+                    "declined", "user_rejected" -> "对方已拒绝"
                     "busy" -> "对方忙线"
-                    "timeout" -> "对方无应答"
-                    "hangup" -> "对方已挂断"
+                    "timeout", "invite_timeout" -> "对方无应答"
+                    "hangup", "user_hangup" -> "对方已挂断"
+                    "ice_failed" -> "网络连接失败，通话已结束"
+                    "unknown_error" -> "通话出错，已结束"
                     else -> if (raw.isBlank()) "通话已结束" else raw
                 }
                 listener?.onEnded(reason)
@@ -264,10 +266,10 @@ object CallCenter {
             payload.put("call_id", call.callId)
             payload.put("ts", System.currentTimeMillis())
             payload.put("party_id", (c.accounts.get(call.accountId)?.userId ?: "") + ":" + call.callId)
-            // 标准 Matrix 1:1 通话邀请需要 version/lifetime；Element 等客户端
-            // 缺少这两个字段时会直接丢弃邀请，表现就是“打过去完全没反应”。
+            // 标准 Matrix 1:1 通话邀请需要数字 version 和 lifetime；Element 等客户端
+            // 缺少/类型不对时会直接丢弃邀请，表现就是“打过去完全没反应”。
+            payload.put("version", 1)
             if (type == INVITE) {
-                payload.put("version", "1")
                 payload.put("lifetime", 60_000L)
             }
             rawSend(c, call.accountId, call.roomId, type, payload, cb)

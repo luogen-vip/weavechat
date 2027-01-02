@@ -517,6 +517,35 @@ object StickerCatalog {
         Triple("shopping", "🛒", "购物")
     )
 
+    /** 2.7.17 新增 98 组：动物、美食、自然天气、运动、音乐科技、表情手势和符号节日。 */
+    private val extra10 = listOf(
+        Triple("seal2", "🦭", "海豹"), Triple("llama2", "🦙", "羊驼"), Triple("bison2", "🦬", "野牛"), Triple("crab2", "🦀", "螃蟹"),
+        Triple("shrimp2", "🦐", "虾"), Triple("squid2", "🦑", "鱿鱼"), Triple("puffer2", "🐡", "河豚"), Triple("boar2", "🐗", "野猪"),
+        Triple("bat2", "🦇", "蝙蝠"), Triple("wolf2", "🐺", "狼"), Triple("eagle2", "🦅", "老鹰"), Triple("duck2", "🦆", "鸭子"),
+        Triple("chick2", "🐤", "小鸡"), Triple("beaver2", "🦫", "海狸"), Triple("skunk2", "🦨", "臭鼬"), Triple("goose2", "🪿", "鹅"),
+        Triple("swan2", "🦢", "天鹅"), Triple("rooster2", "🐓", "公鸡"), Triple("turkey2", "🦃", "火鸡"), Triple("mammoth2", "🦣", "猛犸象"),
+        Triple("curry2", "🍛", "咖喱饭"), Triple("bento2", "🍱", "便当"), Triple("pretzel2", "🥨", "椒盐卷饼"), Triple("waffle2", "🧇", "华夫饼"),
+        Triple("macaron2", "🍬", "马卡龙"), Triple("milk2", "🥛", "牛奶"), Triple("juice2", "🧃", "果汁"), Triple("honey2", "🍯", "蜂蜜"),
+        Triple("chili2", "🌶️", "辣椒"), Triple("bread2", "🍞", "面包"), Triple("cheese2", "🧀", "奶酪"), Triple("egg2", "🥚", "鸡蛋"),
+        Triple("bacon2", "🥓", "培根"), Triple("cookie2", "🍪", "饼干"), Triple("pie2", "🥧", "派"), Triple("volcano2", "🌋", "火山"),
+        Triple("desert2", "🏜️", "沙漠"), Triple("island2", "🏝️", "海岛"), Triple("waterfall2", "💦", "瀑布"), Triple("aurora2", "🌌", "极光"),
+        Triple("comet2", "☄️", "彗星"), Triple("galaxy2", "🌠", "流星"), Triple("fog2", "🌫️", "雾"), Triple("drizzle2", "🌦️", "小雨"),
+        Triple("hail2", "🌨️", "冰雹"), Triple("wind2", "🌬️", "大风"), Triple("umbrella2", "🌂", "雨伞"), Triple("dance2", "💃", "跳舞"),
+        Triple("yoga2", "🧘", "瑜伽"), Triple("skate2", "🛹", "滑板"), Triple("ski2", "⛷️", "滑雪"), Triple("surf2", "🏄", "冲浪"),
+        Triple("swim2", "🏊", "游泳"), Triple("climb2", "🧗", "攀岩"), Triple("archery2", "🏹", "射箭"), Triple("boxing2", "🥊", "拳击"),
+        Triple("fishing2", "🎣", "钓鱼"), Triple("golf2", "⛳", "高尔夫"), Triple("martial2", "🥋", "武术"), Triple("radio2", "📻", "收音机"),
+        Triple("tv2", "📺", "电视"), Triple("robot2", "🤖", "机器人"), Triple("alien2", "👽", "外星人"), Triple("ghost2", "👻", "幽灵"),
+        Triple("wizard2", "🧙", "魔法师"), Triple("potion2", "🧪", "魔药"), Triple("microscope2", "🔬", "显微镜"), Triple("satellite2", "🛰️", "卫星"),
+        Triple("telescope2", "🔭", "望远镜"), Triple("compass2", "🧭", "指南针"), Triple("hourglass2", "⏳", "沙漏"), Triple("smirk2", "😏", "得意"),
+        Triple("wink2", "😉", "眨眼"), Triple("yawn2", "🥱", "打哈欠"), Triple("sneeze2", "🤧", "打喷嚏"), Triple("mindblown2", "🤯", "爆炸头"),
+        Triple("pleading2", "🥺", "拜托"), Triple("imp2", "😈", "小恶魔"), Triple("nerd2", "🤓", "书呆子"), Triple("cowboy2", "🤠", "牛仔"),
+        Triple("partyface2", "🥳", "派对脸"), Triple("hug2", "🤗", "抱抱"), Triple("shush2", "🤫", "嘘"), Triple("facepalm2", "🤦", "捂脸"),
+        Triple("think2", "🤔", "思考"), Triple("cool2", "😎", "酷"), Triple("check2", "✅", "完成"), Triple("cross2", "❌", "不行"),
+        Triple("question2", "❓", "疑问"), Triple("exclaim2", "❗", "感叹"), Triple("hundred2", "💯", "满分"), Triple("new2", "🆕", "新"),
+        Triple("free2", "🆓", "免费"), Triple("okhand2", "👌", "没问题"), Triple("sparkle2", "✨", "闪光"), Triple("medal2", "🏅", "奖牌"),
+        Triple("crown2", "👑", "王冠"), Triple("diamond2", "💎", "钻石"),
+    )
+
     val static: List<EmojiEntry> = listOf(
         s("smile", "😄", "开心", false, "开心 笑 笑脸"),
         s("heart", "❤️", "爱心", false, "爱心 喜欢 红心"),
@@ -550,7 +579,8 @@ object StickerCatalog {
         extra6.map { s("n6-" + it.first, it.second, it.third, false, it.third + " 常用语 sticker 2.7.8") } +
         extra7.map { s("n7-" + it.first, it.second, it.third, false, it.third + " 常用语 sticker 2.7.9") } +
         extra8.map { s("n8-" + it.first, it.second, it.third, false, it.third + " 日常贴纸 2.7.10") } +
-        extra9.map { s("n9-" + it.first, it.second, it.third, false, it.third + " 心情贴纸 2.7.11") }
+        extra9.map { s("n9-" + it.first, it.second, it.third, false, it.third + " 心情贴纸 2.7.11") } +
+        extra10.map { s("n10-" + it.first, it.second, it.third, false, it.third + " 新贴纸 2.7.17") }
 
     private val motions = listOf(
         "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
@@ -583,7 +613,8 @@ object StickerCatalog {
         extra6.map { s("anim-n6-" + it.first, it.second, it.third + " 动", true, it.third + " 常用语 动态 sticker 2.7.8") } +
         extra7.map { s("anim-n7-" + it.first, it.second, it.third + " 动", true, it.third + " 常用语 动态 sticker 2.7.9") } +
         extra8.map { s("anim-n8-" + it.first, it.second, it.third + " 动", true, it.third + " 日常 动态 sticker 2.7.10") } +
-        extra9.map { s("anim-n9-" + it.first, it.second, it.third + " 动", true, it.third + " 心情 动态 sticker 2.7.11") }
+        extra9.map { s("anim-n9-" + it.first, it.second, it.third + " 动", true, it.third + " 心情 动态 sticker 2.7.11") } +
+        extra10.map { s("anim-n10-" + it.first, it.second, it.third + " 动", true, it.third + " 新 动态 sticker 2.7.17") }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

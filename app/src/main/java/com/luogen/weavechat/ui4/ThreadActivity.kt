@@ -5688,6 +5688,7 @@ class ThreadActivity : Activity(), Core.Listener {
                 image.setPadding(mediaPad, mediaPad, mediaPad, mediaPad)
                 if (img && ex?.optBoolean("animated", false) == true &&
                     !TextUtils.isEmpty(m.localPath) && m.localPath.endsWith(".webp") &&
+                    File(m.localPath).exists() &&
                     Build.VERSION.SDK_INT >= 28
                 ) {
                     // 内置动态贴纸是真实的动画 WebP，聊天里也要播放，不能只画第一帧。
@@ -5753,7 +5754,11 @@ class ThreadActivity : Activity(), Core.Listener {
                         }
                     }
                 } else if (img) {
-                    val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else m.mediaUrl
+                    val remote = m.mediaUrl
+                    val url = if (!TextUtils.isEmpty(m.localPath)) m.localPath else remote
+                    // 自己发的图用本地 content:// 立即显示；系统回收/重启后这个地址可能失效，
+                    // 必须能回落到同一张图的远端地址，不能永久留一块空白。
+                    val fallback = if (remote.isNotEmpty() && remote != url) remote else null
                     val cached = ImageCache.get(this@ThreadActivity).peek(url)
                     if (cached != null) {
                         image.setImageBitmap(cached)
@@ -5761,7 +5766,7 @@ class ThreadActivity : Activity(), Core.Listener {
                         if (isSticker) fitSticker(image, m)
                     } else {
                         image.setImageBitmap(null)
-                        ImageCache.get(this@ThreadActivity).load(account.id, url) { bmp ->
+                        ImageCache.get(this@ThreadActivity).load(account.id, url, fallback) { bmp ->
                             // RecyclerView 复用后，晚到的图片不能盖到别的消息上。
                             if (bmp != null && image.tag == msgKey) {
                                 image.setImageBitmap(bmp)

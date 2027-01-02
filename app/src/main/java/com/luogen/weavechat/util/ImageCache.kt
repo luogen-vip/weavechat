@@ -30,7 +30,7 @@ class ImageCache private constructor(ctx: Context) {
 
     private val app: Context = ctx.applicationContext
     private val cache: LruCache<String, Bitmap>
-    private val pool = Executors.newFixedThreadPool(2)
+    private val pool = Executors.newFixedThreadPool(4)
     private val main = Handler(Looper.getMainLooper())
     private val pending = ConcurrentHashMap<String, MutableList<Cb>>()
     /** 最近解码失败的地址：失败不要每次滑动都重新下载，否则列表会被拖卡。 */
@@ -39,6 +39,9 @@ class ImageCache private constructor(ctx: Context) {
     private val animBytes = object : LruCache<String, ByteArray>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
     }
+    /** 解码过的原图写进磁盘；进程重启/内存回收后仍能先显示旧图，不再空白。 */
+    private val mediaDir = java.io.File(app.cacheDir, "media-cache")
+    private val diskWrites = java.util.concurrent.atomic.AtomicInteger(0)
 
     init {
         val max = (Runtime.getRuntime().maxMemory() / 8).toInt()
@@ -59,10 +62,20 @@ class ImageCache private constructor(ctx: Context) {
         if (!url.isNullOrEmpty()) {
             cache.remove(url)
             failed.remove(url)
+            try { mediaDisk(url).delete() } catch (_: Exception) {}
+            // 裁剪结果也按这个 URL 缓存，头像换了以后不能继续贴旧脸。
+            val snap = croppedCache.snapshot()
+            for ((k, _) in snap) {
+                if (k.startsWith(url + "|")) croppedCache.remove(k)
+            }
         }
     }
 
-    fun load(accountId: String, url: String?, cb: Cb) {
+    /**
+     * [fallbackUrl] 只在主地址打不开时使用。自己发的图片/贴纸本地 content:// 权限过期、
+     * 文件被清理后，主地址会一直失败；以前这里不回落，消息就永久空白。
+     */
+    fun load(accountId: String, url: String?, fallbackUrl: String? = null, cb: Cb) {
         if (url.isNullOrEmpty()) {
             cb.onBitmap(null)
             return
@@ -73,7 +86,7 @@ class ImageCache private constructor(ctx: Context) {
             return
         }
         val fAt = failed[url]
-        if (fAt != null && System.currentTimeMillis() - fAt < 30_000L) {
+        if (fAt != null && System.currentTimeMillis() - fAt < 8_000L) {
             cb.onBitmap(null)
             return
         }
@@ -88,6 +101,12 @@ class ImageCache private constructor(ctx: Context) {
             var bmp: Bitmap? = null
             try {
                 bmp = decode(accountId, url)
+                // 本地文件失效时用同一张图片的远端地址兜底；成功结果同时记到主地址，
+                // 下一次滑动/重进会话不用再试一次坏路径。
+                if (bmp == null && !fallbackUrl.isNullOrEmpty() && fallbackUrl != url) {
+                    bmp = decode(accountId, fallbackUrl)
+                    if (bmp != null) cache.put(fallbackUrl, bmp)
+                }
             } catch (_: Throwable) {
                 // OutOfMemoryError 不是 Exception；不接住会让整个图片线程池直接挂掉。
             }
@@ -109,8 +128,12 @@ class ImageCache private constructor(ctx: Context) {
      * 收到别人发来的动态贴纸时，ImageCache.load() 只会返回第一帧 Bitmap。
      * 这里保留原始 WebP 字节并按系统能力解码成 AnimatedImageDrawable，聊天列表里也继续动。
      */
-    fun animatedDrawable(accountId: String, url: String?, cb: (Drawable?) -> Unit) {
-        if (url.isNullOrEmpty() || Build.VERSION.SDK_INT < 28) {
+    fun animatedDrawable(accountId: String, url: String?, fallbackUrl: String? = null, cb: (Drawable?) -> Unit) {
+        if (url.isNullOrEmpty()) {
+            cb(null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < 28) {
             cb(null)
             return
         }
@@ -131,6 +154,13 @@ class ImageCache private constructor(ctx: Context) {
                 try {
                     raw = open(accountId, url)?.use { it.readBytes() }
                 } catch (_: Throwable) {
+                }
+                // 本地动态贴纸文件丢失时，远端同一张 WebP 还能继续动。
+                if ((raw == null || raw.isEmpty()) && !fallbackUrl.isNullOrEmpty() && fallbackUrl != url) {
+                    try {
+                        raw = open(accountId, fallbackUrl)?.use { it.readBytes() }
+                    } catch (_: Throwable) {
+                    }
                 }
                 if (raw != null && raw.isNotEmpty()) {
                     try { disk.parentFile?.mkdirs(); disk.writeBytes(raw) } catch (_: Throwable) {}
@@ -184,8 +214,26 @@ class ImageCache private constructor(ctx: Context) {
 
     @Throws(Exception::class)
     private fun decode(accountId: String, url: String): Bitmap? {
-        // 只打开一次、只读一次：以前先读一遍算尺寸，再打开读一遍解码，网络图片要下两次。
-        val bytes = open(accountId, url)?.use { it.readBytes() } ?: return null
+        // 先读磁盘缓存：同一张头像/图片只要成功解码过一次，重启 App、内存被系统
+        // 回收、列表来回滑动都不该退回 # / 空白。网络只在磁盘没有时才走。
+        var raw: ByteArray? = null
+        val disk = if (url.startsWith("content:") || url.startsWith("file:") ||
+            url.startsWith("/")) null else mediaDisk(url)
+        if (disk != null && disk.exists() && disk.length() > 0) {
+            try { raw = disk.readBytes() } catch (_: Throwable) {}
+        }
+        if (raw == null || raw.isEmpty()) {
+            // 只打开一次、只读一次：以前先读一遍算尺寸，再打开读一遍解码，网络图片要下两次。
+            raw = open(accountId, url)?.use { it.readBytes() }
+            if (raw != null && raw.isNotEmpty() && disk != null) {
+                try {
+                    disk.parentFile?.mkdirs()
+                    disk.writeBytes(raw)
+                    if (diskWrites.incrementAndGet() % 40 == 0) trimDisk()
+                } catch (_: Throwable) {}
+            }
+        }
+        val bytes = raw ?: return null
         if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options()
         bounds.inJustDecodeBounds = true
@@ -212,6 +260,26 @@ class ImageCache private constructor(ctx: Context) {
         return bmp
     }
 
+    private fun mediaDisk(url: String): java.io.File {
+        val name = "img-" + Integer.toHexString(url.hashCode()) + "-" + url.length + ".bin"
+        return java.io.File(mediaDir, name)
+    }
+
+    /** 磁盘缓存按 512MB 上限粗清理：只删最旧文件，不碰用户真正保存的附件。 */
+    private fun trimDisk() {
+        try {
+            val files = mediaDir.listFiles()?.filter { it.isFile } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= MAX_DISK) return
+            files.sortedBy { it.lastModified() }.forEach { f ->
+                if (total <= MAX_DISK * 3 / 4) return@forEach
+                total -= f.length()
+                f.delete()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun open(accountId: String, url: String): InputStream? {
         if (url.startsWith("content:") || url.startsWith("file:")) {
             return app.contentResolver.openInputStream(Uri.parse(url))
@@ -227,6 +295,7 @@ class ImageCache private constructor(ctx: Context) {
     companion object {
         /** 聊天/头像里能显示的最大边长；再大的图先缩小再解码，避免几十兆的位图把界面拖死。 */
         private const val MAX_EDGE = 1280
+        private const val MAX_DISK = 512L * 1024 * 1024
 
         @Volatile
         private var instance: ImageCache? = null

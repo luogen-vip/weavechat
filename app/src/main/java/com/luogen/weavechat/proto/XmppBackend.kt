@@ -22,10 +22,12 @@ import org.jivesoftware.smack.chat.Chat
 import org.jivesoftware.smack.chat.ChatManager
 import org.jivesoftware.smack.chat.ChatManagerListener
 import org.jivesoftware.smack.packet.ExtensionElement
+import org.jivesoftware.smack.packet.IQ
 import org.jivesoftware.smack.packet.Message
 import org.jivesoftware.smack.packet.Presence
 import org.jivesoftware.smack.packet.StanzaError
 import org.jivesoftware.smack.packet.StandardExtensionElement
+import org.jivesoftware.smack.packet.XmlEnvironment
 import org.jivesoftware.smack.roster.Roster
 import org.jivesoftware.smack.roster.RosterEntry
 import org.jivesoftware.smack.roster.RosterListener
@@ -114,11 +116,19 @@ class XmppBackend(
     private val mucs = ConcurrentHashMap<String, MultiUserChat>()
     private val mamQueries = ConcurrentHashMap<String, MamManager.MamQuery>()
     private val mucNicks = ConcurrentHashMap<String, String>()
+    /** 房间昵称 -> 真实 JID / 角色，用来判断“谁加入了、谁被改权限”。 */
+    private val mucRoster = ConcurrentHashMap<String, MutableMap<String, String>>()
+    private val mucRoles = ConcurrentHashMap<String, MutableMap<String, String>>()
+    private val mucJoinedAt = ConcurrentHashMap<String, Long>()
     private val chats = ConcurrentHashMap<String, Chat>()
     /** 已经给哪个 MultiUserChat 对象挂过监听，防止重复加入时同一条群消息被处理多次。 */
     private val mucBound = Collections.synchronizedMap(WeakHashMap<MultiUserChat, Boolean>())
     @Volatile private var omemo: OmemoManager? = null
     @Volatile private var omemoListener: OmemoMessageListener? = null
+    /** 当前通过标准 Jingle 建立/接收的 1:1 通话；内部自定义信令仍保留。 */
+    private val jingleSids: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** 每个 Jingle 会话真正的发起者；session-accept 里必须带回原发起者，不能写成接听方。 */
+    private val jingleInitiators: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
     @Volatile private var omemoReady = false
     @Volatile private var omemoInfo = "尚未初始化"
     @Volatile private var omemoLastError = ""
@@ -647,6 +657,9 @@ class XmppBackend(
         chats.clear()
         mucs.clear()
         mucNicks.clear()
+        mucRoster.clear()
+        mucRoles.clear()
+        mucJoinedAt.clear()
         mucBound.clear()
         // 花名册
         val roster = Roster.getInstanceFor(c)
@@ -709,6 +722,29 @@ class XmppBackend(
             handleAnyMessage(m, peer, false)
         }, org.jivesoftware.smack.filter.StanzaTypeFilter(Message::class.java))
 
+        // 标准 XEP-0166 Jingle：Conversations 等客户端发来的是这个，不是织语自定义 JSON。
+        // XEP-0166 规定 jingle 放在 IQ set 里，只监听 Message 会永远收不到第三方来电。
+        c.addAsyncStanzaListener({ stanza ->
+            val m = stanza as? Message ?: return@addAsyncStanzaListener
+            if (m.type != Message.Type.chat && m.type != Message.Type.normal) return@addAsyncStanzaListener
+            val el = m.getExtension("jingle", Jingle.NS_JINGLE) as? StandardExtensionElement
+                ?: return@addAsyncStanzaListener
+            handleJingleEl(m.from, false, el)
+        }, org.jivesoftware.smack.filter.StanzaTypeFilter(Message::class.java))
+
+        c.addAsyncStanzaListener({ stanza ->
+            val iq = stanza as? IQ ?: return@addAsyncStanzaListener
+            if (iq.type != IQ.Type.set) return@addAsyncStanzaListener
+            val el = iq.getExtension("jingle", Jingle.NS_JINGLE) as? StandardExtensionElement
+                ?: return@addAsyncStanzaListener
+            try {
+                handleJingleEl(iq.from, false, el)
+            } finally {
+                // 不回 result，Conversations 会认为对方没收到，反复重发并最终判超时。
+                try { c.sendStanza(IQ.createResultIQ(iq)) } catch (_: Exception) {}
+            }
+        }, org.jivesoftware.smack.filter.StanzaTypeFilter(IQ::class.java))
+
         // 回执
         val rm = DeliveryReceiptManager.getInstanceFor(c)
         // 尊重“发送已读回执”开关：关掉后不再自动回送 XEP-0184 已读回执
@@ -743,6 +779,12 @@ class XmppBackend(
 
         PingManager.getInstanceFor(c).pingInterval = 60
         ServiceDiscoveryManager.getInstanceFor(c).addFeature(NS_CHATSTATES)
+        val disco = ServiceDiscoveryManager.getInstanceFor(c)
+        for (f in arrayOf(
+            Jingle.NS_JINGLE, Jingle.NS_RTP, Jingle.NS_DTLS, Jingle.NS_ICE,
+            "urn:xmpp:jingle:apps:rtp:audio", "urn:xmpp:jingle:apps:rtp:video",
+            "urn:xmpp:jingle:apps:rtp:rtcp-fb:0", "urn:xmpp:jingle:apps:rtp:rtp-hdrext:0"
+        )) disco.addFeature(f)
 
         // 群邀请：有密码的密码房把密码一起存下来，接受时才能真的进去。
         try {
@@ -1733,8 +1775,76 @@ class XmppBackend(
         return "conference.$d"
     }
 
-    private fun joinMuc(room: String, force: Boolean, password: String? = null): MultiUserChat {
-        val pwd = password ?: storedRoomPassword(room)
+    /** 记录 MUC 成员名册，并把加入、退出、踢人、权限变化写成带操作者的通知。 */
+    private fun noteMucPresence(room: String, nick: String, real: String, p: Presence) {
+        if (nick.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val initial = now - (mucJoinedAt[room] ?: now) < INITIAL_MUC_GRACE_MS
+        val roster = mucRoster.computeIfAbsent(room) { Collections.synchronizedMap(HashMap()) }
+        val roles = mucRoles.computeIfAbsent(room) { Collections.synchronizedMap(HashMap()) }
+        val x = p.getExtension("x", NS_MUC_USER) as? StandardExtensionElement
+        val item = x?.getFirstElement("item")
+        val role = item?.getAttributeValue("role").orEmpty()
+        val aff = item?.getAttributeValue("affiliation").orEmpty()
+        val nowStatus = role + "|" + aff
+        val actorEl = item?.getFirstElement("actor")
+        val actorJid = actorEl?.getAttributeValue("jid").orEmpty()
+        val actorNick = actorEl?.getAttributeValue("nick").orEmpty()
+        val actor = actorNick.ifEmpty {
+            if (actorJid.isNotEmpty()) localpart(actorJid) else ""
+        }
+        val selfNick = mucNicks[room]
+        if (p.type == Presence.Type.unavailable) {
+            val existed = roster.remove(nick) != null
+            val oldStatus = roles.remove(nick)
+            if (initial || !existed || nick == selfNick) return
+            val code = x?.getElements("status")?.firstOrNull()?.getAttributeValue("code").orEmpty()
+            when (code) {
+                "301" -> mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " 封禁并移出群聊", actorJid)
+                "307" -> mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " 移出群聊", actorJid)
+                "321" -> mucNotice(room, actor.ifEmpty { "管理员" }, "因权限变更将 " + nick + " 移出群聊", actorJid)
+                else -> mucNotice(room, nick, "退出群聊", real)
+            }
+            return
+        }
+        val isNew = roster.put(nick, real) == null
+        val oldStatus = roles.put(nick, nowStatus)
+        if (initial || nick == selfNick) return
+        if (isNew) {
+            mucNotice(room, nick, "加入群聊", real)
+        } else if (oldStatus != null && oldStatus != nowStatus) {
+            val label = when {
+                role == "moderator" -> "设为主持人"
+                aff == "admin" -> "设为管理员"
+                aff == "owner" -> "设为主人"
+                role == "visitor" -> "取消发言权限"
+                role == "participant" -> "恢复发言权限"
+                aff == "member" -> "设为成员"
+                aff == "outcast" -> "移出成员名单"
+                else -> "调整了权限"
+            }
+            mucNotice(room, actor.ifEmpty { "管理员" }, "将 " + nick + " " + label, actorJid)
+        }
+    }
+
+    private fun mucNotice(room: String, actor: String, action: String, actorJid: String) {
+        val s = core.db.session(acc.id, room) ?: return
+        if (!s.isGroup()) return
+        val text = if (actor == "你") "你 " + action else actor + " " + action
+        val m = Msg()
+        m.accountId = acc.id
+        m.peerId = room
+        m.msgId = "muc-group:" + room + ":" + System.currentTimeMillis() + ":" + Math.abs(text.hashCode())
+        m.body = text
+        m.kind = "notice"
+        m.ts = System.currentTimeMillis()
+        m.senderId = actorJid
+        m.senderName = actor
+        m.extra = JSONObject().put("groupEvent", true).toString()
+        core.onIncoming(acc.id, room, m, null, null, true)
+    }
+
+    private fun joinMuc(room: String, force: Boolean, password: String? = null): MultiUserChat {        val pwd = password ?: storedRoomPassword(room)
         val existing = mucs[room]
         if (existing != null && existing.isJoined && !force) return existing
         val jid = JidCreate.entityBareFrom(room)
@@ -1749,6 +1859,20 @@ class XmppBackend(
                 if (occ?.jid != null) real = occ.jid.toString()
                 if (real.isEmpty()) real = from.toString()
                 core.onPresence(acc.id, room, real, xmppState(p), p.status ?: "")
+                noteMucPresence(room, nick, real, p)
+            } catch (_: Exception) {
+            }
+        }
+        // 群名（XEP-0045 subject）变化：谁改的就写谁，不能只留一句“群名已更新”。
+        muc.addSubjectUpdatedListener { subject, from ->
+            try {
+                val now = System.currentTimeMillis()
+                val initial = now - (mucJoinedAt[room] ?: now) < INITIAL_MUC_GRACE_MS
+                val nick = from?.resourceOrEmpty?.toString().orEmpty()
+                val who = nick.ifEmpty { mucNicks[room] ?: "有人" }
+                if (!initial && subject != null) {
+                    mucNotice(room, who, "将群名改为「" + subject + "」", "")
+                }
             } catch (_: Exception) {
             }
         }
@@ -1813,6 +1937,8 @@ class XmppBackend(
         }
         var nick = Resourcepart.from(acc.shortName().replace(Regex("[^\\w\\u4e00-\\u9fa5]"), ""))
         if (nick.length == 0) nick = Resourcepart.from("user" + (Math.random() * 1000).toInt())
+        // 刚进房时服务器会把现有成员全部推一遍；这段宽限期只建名册，不刷“加入群聊”。
+        mucJoinedAt[room] = System.currentTimeMillis()
         if (pwd.isNullOrEmpty()) muc.join(nick) else muc.join(nick, pwd)
         if (!pwd.isNullOrEmpty()) saveRoomPassword(room, pwd)
         mucs[room] = muc
@@ -1993,7 +2119,8 @@ class XmppBackend(
                 m.addExtension(el)
                 val id = "we" + System.currentTimeMillis() + (Math.random() * 100000).toInt()
                 m.stanzaId = id
-                (con ?: throw IOException("未连接")).sendStanza(m)
+                val connection = con ?: throw IOException("未连接")
+                connection.sendStanza(m)
                 cb.onOk(id)
             } catch (e: Exception) {
                 cb.onErr(shortMsg(e))
@@ -2114,6 +2241,78 @@ class XmppBackend(
         sendWeaveRaw(s, o, null, cb)
     }
 
+    /** 标准 Jingle 1:1 来电/接听/候选/结束，全部映射到现有 CallCenter。 */
+    private fun handleJingleEl(from: Jid?, groupchat: Boolean, el: StandardExtensionElement) {
+        val action = el.getAttributeValue("action").orEmpty()
+        val sid = el.getAttributeValue("sid").orEmpty()
+        if (action.isEmpty() || sid.isEmpty()) return
+        if (groupchat) return
+        val peer = directoryOf(from) ?: return
+        if (peer.equals(acc.userId, ignoreCase = true)) return
+        val call = JSONObject()
+        call.put("call_id", sid)
+        call.put("party_id", peer + ":" + sid)
+        when (action) {
+            "session-initiate" -> {
+                val sdp = Jingle.toSdp(el) ?: return
+                call.put("offer", JSONObject().put("type", "offer").put("sdp", sdp))
+                call.put("video", jingleHasVideo(el))
+                call.put("ts", System.currentTimeMillis())
+                jingleSids.add(sid)
+                val initiator = el.getAttributeValue("initiator").orEmpty().ifEmpty { peer }
+                jingleInitiators[sid] = initiator
+                CallCenter.onCallEvent(acc.id, peer, CallCenter.INVITE, call, peer)
+            }
+            "session-accept" -> {
+                val sdp = Jingle.toSdp(el) ?: return
+                jingleSids.add(sid)
+                call.put("answer", JSONObject().put("type", "answer").put("sdp", sdp))
+                CallCenter.onCallEvent(acc.id, peer, CallCenter.ANSWER, call, peer)
+            }
+            "transport-info" -> {
+                val cs = Jingle.candidates(el)
+                if (cs.length() > 0) {
+                    call.put("candidates", cs)
+                    CallCenter.onCallEvent(acc.id, peer, CallCenter.CANDIDATES, call, peer)
+                }
+            }
+            "session-terminate" -> {
+                val reasonEl = el.getFirstElement("reason", Jingle.NS_JINGLE) ?: el.getFirstElement("reason")
+                val tag = reasonEl?.getElements()?.firstOrNull()?.elementName.orEmpty()
+                val reason = when (tag) {
+                    "decline", "declined" -> "declined"
+                    "busy" -> "busy"
+                    "timeout" -> "timeout"
+                    "cancel" -> "hangup"
+                    else -> "hangup"
+                }
+                call.put("reason", reason)
+                jingleSids.remove(sid)
+                jingleInitiators.remove(sid)
+                CallCenter.onCallEvent(
+                    acc.id, peer,
+                    if (reason == "declined") CallCenter.REJECT else CallCenter.HANGUP,
+                    call, peer
+                )
+            }
+            "session-reject" -> {
+                call.put("reason", "declined")
+                jingleSids.remove(sid)
+                jingleInitiators.remove(sid)
+                CallCenter.onCallEvent(acc.id, peer, CallCenter.REJECT, call, peer)
+            }
+        }
+    }
+
+    private fun jingleHasVideo(el: StandardExtensionElement): Boolean {
+        val contents = el.getElements("content", Jingle.NS_JINGLE).ifEmpty { el.getElements("content") }
+        for (c in contents) {
+            val d = c.getFirstElement("description", Jingle.NS_RTP) ?: c.getFirstElement("description")
+            if (d?.getAttributeValue("media") == "video") return true
+        }
+        return false
+    }
+
     /** 织语客户端之间的通话信令，放在普通 XMPP message 的自定义扩展里；不产生聊天消息。 */
     private fun takeCallEvent(m: Message, roomOrPeer: String, outgoing: Boolean, fullFrom: String = "", nick: String = ""): Boolean {
         val el = m.getExtension("call", NS_CALL) as? StandardExtensionElement ?: return false
@@ -2160,11 +2359,87 @@ class XmppBackend(
                 m.addExtension(el)
                 val id = "call-" + System.currentTimeMillis() + "-" + (Math.random() * 100000).toInt()
                 m.stanzaId = id
-                (con ?: throw IOException("未连接")).sendStanza(m)
+                val connection = con ?: throw IOException("未连接")
+                connection.sendStanza(m)
+                // 同一份 SDP 再按标准 Jingle 发一份；Conversations 等客户端只认这个。
+                sendJingleSide(connection, jid, s, type, content)
                 cb.onOk(id)
             } catch (e: Exception) {
                 cb.onErr(shortMsg(e))
             }
+        }
+    }
+
+    private fun sendJingleSide(
+        connection: org.jivesoftware.smack.XMPPConnection,
+        jid: Jid,
+        s: Session,
+        type: String,
+        content: JSONObject
+    ) {
+        if (s.isGroup()) return
+        val sid = content.optString("call_id")
+        if (sid.isEmpty()) return
+        val mine = connection.user?.toString() ?: acc.userId
+        val el: StandardExtensionElement? = when (type) {
+            CallCenter.INVITE -> {
+                val sdp = content.optJSONObject("offer")?.optString("sdp").orEmpty()
+                if (sdp.isEmpty()) null else {
+                    jingleSids.add(sid)
+                    jingleInitiators[sid] = mine
+                    Jingle.fromSdp("session-initiate", sid, mine, sdp, content.optBoolean("video"))
+                }
+            }
+            CallCenter.ANSWER -> {
+                if (!jingleSids.contains(sid)) null else {
+                    val sdp = content.optJSONObject("answer")?.optString("sdp").orEmpty()
+                    if (sdp.isEmpty()) null else {
+                        // session-accept 的 initiator 必须还是最初发起方；写成自己会被对端拒绝。
+                        val initiator = jingleInitiators[sid].orEmpty().ifEmpty { jid.asEntityBareJidIfPossible().toString() }
+                        Jingle.fromSdp("session-accept", sid, initiator, sdp, content.optBoolean("video"))
+                    }
+                }
+            }
+            CallCenter.CANDIDATES -> {
+                if (!jingleSids.contains(sid)) null else {
+                    Jingle.transportInfo(sid, content.optJSONArray("candidates") ?: JSONArray())
+                }
+            }
+            CallCenter.HANGUP, CallCenter.REJECT -> {
+                if (!jingleSids.contains(sid)) null else {
+                    val reason = content.optString("reason", if (type == CallCenter.REJECT) "declined" else "hangup")
+                    jingleSids.remove(sid)
+                    jingleInitiators.remove(sid)
+                    Jingle.terminate(sid, reason)
+                }
+            }
+            else -> null
+        } ?: return
+        val ext = el ?: return
+        try {
+            // XEP-0166 要求 jingle 放在 IQ set 中；Message 只是兼容旧版本，不能作为标准通道。
+            val iq = JingleIq(ext)
+            iq.to = jid
+            iq.stanzaId = "jingle-" + System.currentTimeMillis() + "-" + (Math.random() * 100000).toInt()
+            connection.sendStanza(iq)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 把已构造好的 <jingle> 作为 IQ 的子元素发出去，而不是再包一层同名元素。 */
+    private class JingleIq(private val ext: StandardExtensionElement) : IQ("jingle", Jingle.NS_JINGLE) {
+        init {
+            setType(IQ.Type.set)
+        }
+
+        override fun getIQChildElementBuilder(
+            xml: IQChildElementXmlStringBuilder
+        ): IQChildElementXmlStringBuilder {
+            for ((k, v) in ext.attributes) xml.attribute(k, v)
+            xml.rightAngleBracket()
+            ext.text?.let { xml.text(it) }
+            for (child in ext.elements) xml.append(child.toXML(XmlEnvironment.EMPTY))
+            return xml
         }
     }
 
@@ -2666,6 +2941,9 @@ class XmppBackend(
     companion object {
         private const val NS_CHATSTATES = "http://jabber.org/protocol/chatstates"
         private const val NS_CALL = "urn:weavechat:call"
+        private const val NS_MUC_USER = "http://jabber.org/protocol/muc#user"
+        /** 刚进房服务器会回推全部成员，这段时间只建名册不刷通知。 */
+        private const val INITIAL_MUC_GRACE_MS = 12_000L
         private const val NS_WEAVE = "urn:weavechat:msg"
         private const val NS_OOB = "jabber:x:oob"
 
