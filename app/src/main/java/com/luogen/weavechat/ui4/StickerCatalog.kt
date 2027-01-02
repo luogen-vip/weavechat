@@ -546,6 +546,11 @@ object StickerCatalog {
         Triple("crown2", "👑", "王冠"), Triple("diamond2", "💎", "钻石"),
     )
 
+    /** 2.7.19 第 11 批：128 组动物、食物、自然、音乐与科幻贴纸，静态与动态各一套。 */
+    private val extra11 by lazy { listOf(
+        Triple("panda", "🐼", "熊猫"), Triple("koala", "🐨", "考拉"), Triple("monkey", "🐵", "猴子"), Triple("gorilla", "🦍", "大猩猩"), Triple("orangutan", "🦧", "红毛猩猩"), Triple("elephant", "🐘", "大象"),         Triple("rhino", "🦏", "犀牛"), Triple("hippo", "🦛", "河马"), Triple("cow", "🐮", "奶牛"), Triple("pig", "🐷", "小猪"), Triple("sheep", "🐑", "绵羊"), Triple("goat", "🐐", "山羊"),         Triple("horse", "🐴", "马"), Triple("donkey", "🫏", "驴"), Triple("cat2", "🐱", "猫咪"), Triple("dog2", "🐶", "小狗"), Triple("wolf", "🐺", "狼"), Triple("bear", "🐻", "熊"),         Triple("polar", "🐻‍❄️", "北极熊"), Triple("hamster", "🐹", "仓鼠"), Triple("mouse", "🐭", "老鼠"), Triple("rat", "🐀", "大鼠"), Triple("chipmunk", "🐿️", "花栗鼠"), Triple("bat", "🦇", "蝙蝠"),         Triple("chick", "🐤", "小鸡"), Triple("rooster", "🐓", "公鸡"), Triple("turkey", "🦃", "火鸡"), Triple("swan", "🦢", "天鹅"), Triple("duck", "🦆", "鸭子"), Triple("eagle", "🦅", "老鹰"),         Triple("owl2", "🦉", "夜猫子"), Triple("parrot", "🦜", "鹦鹉"), Triple("frog2", "🐸", "青蛙"), Triple("snake", "🐍", "蛇"), Triple("lizard", "🦎", "蜥蜴"), Triple("dragon", "🐉", "龙"),         Triple("whale2", "🐋", "蓝鲸"), Triple("dolphin2", "🐬", "海豚"), Triple("seal", "🦭", "海豹"), Triple("crab", "🦀", "螃蟹"), Triple("lobster", "🦞", "龙虾"), Triple("shrimp", "🦐", "虾"),         Triple("squid", "🦑", "鱿鱼"), Triple("shell", "🐚", "贝壳"), Triple("butterfly2", "🦋", "蝴蝶"), Triple("spider", "🕷️", "蜘蛛"), Triple("scorpion", "🦂", "蝎子"), Triple("ant", "🐜", "蚂蚁"),         Triple("grasshopper", "🦗", "蚱蜢"), Triple("mosquito", "🦟", "蚊子"), Triple("worm", "🪱", "蚯蚓"), Triple("microbe", "🦠", "微生物"), Triple("apple", "🍎", "苹果"), Triple("pear", "🍐", "梨"),         Triple("orange", "🍊", "橘子"), Triple("lemon", "🍋", "柠檬"), Triple("banana", "🍌", "香蕉"), Triple("mango", "🥭", "芒果"), Triple("pineapple", "🍍", "菠萝"), Triple("cherry", "🍒", "樱桃"),         Triple("peach", "🍑", "桃子"), Triple("kiwi", "🥝", "猕猴桃"), Triple("coconut", "🥥", "椰子"), Triple("blueberry", "🫐", "蓝莓"), Triple("melon", "🍈", "甜瓜"), Triple("grape2", "🍇", "葡萄"),         Triple("olive", "🫒", "橄榄"), Triple("corn", "🌽", "玉米"), Triple("carrot", "🥕", "胡萝卜"), Triple("potato", "🥔", "土豆"), Triple("tomato", "🍅", "番茄"), Triple("pepper", "🌶️", "辣椒"),         Triple("cucumber", "🥒", "黄瓜"), Triple("broccoli", "🥦", "西兰花"), Triple("garlic", "🧄", "大蒜"), Triple("onion", "🧅", "洋葱"), Triple("bread", "🍞", "面包"), Triple("croissant", "🥐", "可颂"),         Triple("bagel", "🥯", "贝果"), Triple("pretzel", "🥨", "椒盐卷饼"), Triple("cheese", "🧀", "奶酪"), Triple("egg", "🥚", "鸡蛋"), Triple("bacon", "🥓", "培根"), Triple("burger", "🍔", "汉堡"),         Triple("fries", "🍟", "薯条"), Triple("hotdog", "🌭", "热狗"), Triple("sandwich", "🥪", "三明治"), Triple("burrito", "🌯", "卷饼"), Triple("salad", "🥗", "沙拉"), Triple("soup", "🍲", "汤"),         Triple("noodles", "🍝", "意面"), Triple("riceball", "🍙", "饭团"), Triple("cookie", "🍪", "饼干"), Triple("chocolate", "🍫", "巧克力"), Triple("candy", "🍬", "糖果"), Triple("honey", "🍯", "蜂蜜"),         Triple("tea", "🍵", "茶"), Triple("juice", "🧃", "果汁"), Triple("milk", "🥛", "牛奶"), Triple("sake", "🍶", "清酒"), Triple("cocktail", "🍹", "鸡尾酒"), Triple("wine", "🍷", "红酒"),         Triple("beer2", "🍺", "啤酒"), Triple("champagne", "🍾", "香槟"), Triple("star2", "⭐", "星星"), Triple("moon", "🌙", "月亮"), Triple("rainbow", "🌈", "彩虹"), Triple("snow", "❄️", "雪花"),         Triple("fire2", "🔥", "火焰"), Triple("wave", "🌊", "海浪"), Triple("cloud", "☁️", "云"), Triple("lightning", "⚡", "闪电"), Triple("heart", "❤️", "爱心"), Triple("sparkle", "✨", "闪光"),         Triple("gift2", "🎁", "礼物"), Triple("crown2", "👑", "皇冠"), Triple("diamond", "💎", "钻石"), Triple("ring", "💍", "戒指"), Triple("camera2", "📸", "相机"), Triple("music", "🎵", "音符"),         Triple("headphone2", "🎧", "耳机"), Triple("mic", "🎤", "麦克风"), Triple("drum", "🥁", "鼓"), Triple("piano", "🎹", "钢琴"), Triple("trophy2", "🏆", "奖杯"), Triple("rocket", "🚀", "火箭"),         Triple("ufo", "🛸", "飞碟"), Triple("alien", "👽", "外星人"),
+    ) }
+
     val static: List<EmojiEntry> = listOf(
         s("smile", "😄", "开心", false, "开心 笑 笑脸"),
         s("heart", "❤️", "爱心", false, "爱心 喜欢 红心"),
@@ -580,7 +585,10 @@ object StickerCatalog {
         extra7.map { s("n7-" + it.first, it.second, it.third, false, it.third + " 常用语 sticker 2.7.9") } +
         extra8.map { s("n8-" + it.first, it.second, it.third, false, it.third + " 日常贴纸 2.7.10") } +
         extra9.map { s("n9-" + it.first, it.second, it.third, false, it.third + " 心情贴纸 2.7.11") } +
-        extra10.map { s("n10-" + it.first, it.second, it.third, false, it.third + " 新贴纸 2.7.17") }
+        extra10.map { s("n10-" + it.first, it.second, it.third, false, it.third + " 新贴纸 2.7.17") } +
+        extra11.map { s("n11-" + it.first, it.second, it.third, false, it.third + " 新贴纸 2.7.19") }
+
+
 
     private val motions = listOf(
         "弹跳", "摇摆", "脉冲", "旋转", "漂浮", "心跳",
@@ -614,7 +622,8 @@ object StickerCatalog {
         extra7.map { s("anim-n7-" + it.first, it.second, it.third + " 动", true, it.third + " 常用语 动态 sticker 2.7.9") } +
         extra8.map { s("anim-n8-" + it.first, it.second, it.third + " 动", true, it.third + " 日常 动态 sticker 2.7.10") } +
         extra9.map { s("anim-n9-" + it.first, it.second, it.third + " 动", true, it.third + " 心情 动态 sticker 2.7.11") } +
-        extra10.map { s("anim-n10-" + it.first, it.second, it.third + " 动", true, it.third + " 新 动态 sticker 2.7.17") }
+        extra10.map { s("anim-n10-" + it.first, it.second, it.third + " 动", true, it.third + " 新 动态 sticker 2.7.17") } +
+        extra11.map { s("anim-n11-" + it.first, it.second, it.third + " 动", true, it.third + " 新 动态 sticker 2.7.19") }
 
     fun list(animated: Boolean): List<EmojiEntry> = if (animated) this.animated else static
 

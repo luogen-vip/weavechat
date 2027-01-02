@@ -2374,6 +2374,51 @@ class MatrixBackend(
         }
     }
 
+    /** MatrixRTC：服务器声明的通话传输（MSC4143）。 */
+    fun rtcTransports(): JSONArray {
+        val o = raw("GET", "/_matrix/client/unstable/org.matrix.msc4143/rtc/transports", null)
+        return o.optJSONArray("rtc_transports") ?: JSONArray()
+    }
+
+    /** MatrixRTC：把自己的 OpenID token 交给 lk-jwt-service 换 LiveKit JWT。 */
+    fun rtcOpenIdToken(): JSONObject =
+        raw("POST", "/_matrix/client/v3/user/" + enc(acc.userId) + "/openid/request_token", JSONObject())
+
+    private fun rtcStateKey(): String =
+        "_" + acc.userId + "_" + acc.deviceId + "_m.call"
+
+    fun rtcJoin(roomId: String, serviceUrl: String, cb: ChatBackend.Callback<String>) {
+        Thread {
+            try {
+                val now = System.currentTimeMillis()
+                val body = JSONObject()
+                    .put("application", "m.call")
+                    .put("call_id", "")
+                    .put("device_id", acc.deviceId)
+                    .put("scope", "m.room")
+                    .put("created_ts", now)
+                    .put("expires", 2 * 60 * 60 * 1000L)
+                    .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "multi_sfu"))
+                    .put("foci_preferred", JSONArray().put(
+                        JSONObject().put("type", "livekit").put("livekit_service_url", serviceUrl)
+                    ))
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/" +
+                    enc("org.matrix.msc3401.call.member") + "/" + enc(rtcStateKey()), body)
+                cb.onOk("")
+            } catch (e: Exception) { cb.onErr(e.message ?: "加入通话失败") }
+        }.start()
+    }
+
+    fun rtcLeave(roomId: String, cb: ChatBackend.Callback<String>? = null) {
+        Thread {
+            try {
+                raw("PUT", "/_matrix/client/v3/rooms/" + enc(roomId) + "/state/" +
+                    enc("org.matrix.msc3401.call.member") + "/" + enc(rtcStateKey()), JSONObject())
+                cb?.onOk("")
+            } catch (e: Exception) { cb?.onErr(e.message ?: "离开通话失败") }
+        }.start()
+    }
+
     fun renameDevice(deviceId: String, displayName: String, cb: ChatBackend.Callback<String>) {
         io.execute {
             try {

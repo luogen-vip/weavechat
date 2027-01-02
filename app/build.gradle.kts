@@ -23,8 +23,8 @@ android {
         applicationId = "com.luogen.weavechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 51
-        versionName = "2.7.18"
+        versionCode = 52
+        versionName = "2.7.19"
         resConfigs("zh", "en")
     }
 
@@ -117,6 +117,12 @@ dependencies {
 
     // WebRTC：通话使用真实音视频媒体栈，不是系统拨号占位
     implementation("io.github.webrtc-sdk:android:125.6422.07")
+    // Element Call / MatrixRTC 的 LiveKit SFU 客户端；2.16.0 与现有 WebRTC 125.6422.07 对齐。
+    implementation("io.livekit:livekit-android:2.16.0") {
+        // LiveKit 带的是 protobuf-javalite，OMEMO 的 signal-protocol 带的是 protobuf-java 2.5；
+        // 两者包名完全相同，必须只保留一套运行时。用完整版 protobuf-java 3.22.3 同时满足二者。
+        exclude(group = "com.google.protobuf", module = "protobuf-javalite")
+    }
 
     // Matrix 官方 Rust 加密核心（Olm/Megolm、设备密钥、密钥请求都由它处理）
     implementation("org.matrix.rustcomponents:crypto-android:26.12.17")
@@ -133,4 +139,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.12.2")
     testImplementation("androidx.test:core:1.5.0")
+    configurations.configureEach {
+        resolutionStrategy.force("com.google.protobuf:protobuf-java:3.22.3")
+    }
+
 }

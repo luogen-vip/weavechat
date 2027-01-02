@@ -11,3 +11,5 @@ app/build/
 keystore/
 *.jks
 *.keystore
+
+.gradle-home/

@@ -4,7 +4,7 @@ set -u
 cd "$(dirname "$0")"
 export JAVA_HOME=/home/user/work/toolchain/jdk17
 export ANDROID_HOME=/home/user/android-sdk
-export GRADLE_USER_HOME=/home/user/.gradle
+export GRADLE_USER_HOME=${GRADLE_USER_HOME:-/home/user/.gradle}
 export PATH=$JAVA_HOME/bin:$PATH
 
 pkill -f GradleDaemon >/dev/null 2>&1

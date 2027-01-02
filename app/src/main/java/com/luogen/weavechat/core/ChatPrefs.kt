@@ -2,6 +2,7 @@ package com.luogen.weavechat.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.luogen.weavechat.ui4.BuiltinBackgrounds
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -125,6 +126,94 @@ class ChatPrefs(ctx: Context) {
         val perAt = sp.getLong("bgAt:" + key(accountId, peerId), 0L)
         val allAt = sp.getLong("bgAt:global", 0L)
         return if (allAt > perAt) all else per
+    }
+
+    // ---------------- 聊天背景自动轮换 ----------------
+
+    /** off / open（每次打开聊天）/ interval（按分钟）。 */
+    fun bgAutoMode(): String = sp.getString("bg:auto:mode", "off") ?: "off"
+
+    fun setBgAutoMode(mode: String) {
+        sp.edit().putString("bg:auto:mode", mode).apply()
+        if (mode == "open") sp.edit().putLong("bg:auto:at", 0L).apply()
+    }
+
+    fun bgAutoEvery(): Int = sp.getInt("bg:auto:every", 30).coerceIn(1, 24 * 60)
+
+    fun setBgAutoEvery(minutes: Int) {
+        sp.edit().putInt("bg:auto:every", minutes.coerceIn(1, 24 * 60)).apply()
+    }
+
+    /** current（只换这个聊天）/ all（全部聊天）。 */
+    fun bgAutoScope(): String = sp.getString("bg:auto:scope", "current") ?: "current"
+
+    fun setBgAutoScope(scope: String) {
+        sp.edit().putString("bg:auto:scope", scope).apply()
+    }
+
+    /** builtin / uploaded / both。 */
+    fun bgAutoSource(): String = sp.getString("bg:auto:source", "both") ?: "both"
+
+    fun setBgAutoSource(source: String) {
+        sp.edit().putString("bg:auto:source", source).apply()
+    }
+
+    private fun autoKey(accountId: String, peerId: String): String =
+        if (bgAutoScope() == "all") "all" else key(accountId, peerId)
+
+    /** 可轮换的图片池；不包含当前会话固定背景以外的私密数据。 */
+    fun bgAutoPool(accountId: String, peerId: String): List<String> {
+        val source = bgAutoSource()
+        val out = ArrayList<String>()
+        if (source != "builtin") {
+            for (u in backgroundHistory()) if (!u.startsWith("builtin:")) out.add(u)
+            val per = background(accountId, peerId)
+            if (per.isNotEmpty() && !per.startsWith("builtin:") && !out.contains(per)) out.add(per)
+            val all = globalBackground()
+            if (all.isNotEmpty() && !all.startsWith("builtin:") && !out.contains(all)) out.add(all)
+        }
+        if (source != "uploaded") {
+            for (b in BuiltinBackgrounds.all()) {
+                val u = "builtin:" + b.id
+                if (!out.contains(u)) out.add(u)
+            }
+        }
+        return out
+    }
+
+    /** 返回按间隔应该换上的背景；未到时间返回 null。 */
+    fun autoBackgroundDue(accountId: String, peerId: String): String? {
+        if (bgAutoMode() != "interval") return null
+        val pool = bgAutoPool(accountId, peerId)
+        if (pool.isEmpty()) return null
+        val k = autoKey(accountId, peerId)
+        val last = sp.getLong("bg:autoAt:" + k, 0L)
+        val now = System.currentTimeMillis()
+        if (last > 0 && now - last < bgAutoEvery() * 60_000L) return null
+        val idx = (sp.getInt("bg:autoIdx:" + k, -1) + 1) % pool.size
+        sp.edit().putInt("bg:autoIdx:" + k, idx).putLong("bg:autoAt:" + k, now).apply()
+        return pool[idx]
+    }
+
+    /** 每次打开聊天换一张；同一会话在一个 Activity 生命周期里只调用一次。 */
+    fun autoBackgroundOnOpen(accountId: String, peerId: String): String? {
+        if (bgAutoMode() != "open") return null
+        val pool = bgAutoPool(accountId, peerId)
+        if (pool.isEmpty()) return null
+        val k = autoKey(accountId, peerId)
+        val idx = (sp.getInt("bg:autoIdx:" + k, -1) + 1) % pool.size
+        sp.edit().putInt("bg:autoIdx:" + k, idx).putLong("bg:autoAt:" + k, System.currentTimeMillis()).apply()
+        return pool[idx]
+    }
+
+    /** 手动“换一张”。 */
+    fun rotateBackgroundNow(accountId: String, peerId: String): String? {
+        val pool = bgAutoPool(accountId, peerId)
+        if (pool.isEmpty()) return null
+        val k = autoKey(accountId, peerId)
+        val idx = (sp.getInt("bg:autoIdx:" + k, -1) + 1) % pool.size
+        sp.edit().putInt("bg:autoIdx:" + k, idx).putLong("bg:autoAt:" + k, System.currentTimeMillis()).apply()
+        return pool[idx]
     }
 
     /** 单聊气泡样式；空字符串表示没有单独设置，BUBBLE_FOLLOW 表示只跟随界面。 */

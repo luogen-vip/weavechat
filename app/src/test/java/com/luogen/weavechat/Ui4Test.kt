@@ -796,11 +796,11 @@ class Ui4Test {
     @Test
     fun stickerCatalogMatchesDeclaredAssets() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        // 2.7.17 第 10 批再新增 98 组动物/美食/自然/运动/科技/表情/符号：562/570 -> 660/668。
-        assertEquals(660, StickerCatalog.static.size)
-        assertEquals(668, StickerCatalog.animated.size)
-        assertEquals(660, StickerCatalog.static.map { it.asset }.distinct().size)
-        assertEquals(668, StickerCatalog.animated.map { it.asset }.distinct().size)
+        // 2.7.19 第 11 批再新增 128 组动物/食物/自然/音乐/科幻贴纸：660/668 -> 788/796。
+        assertEquals(788, StickerCatalog.static.size)
+        assertEquals(796, StickerCatalog.animated.size)
+        assertEquals(788, StickerCatalog.static.map { it.asset }.distinct().size)
+        assertEquals(796, StickerCatalog.animated.map { it.asset }.distinct().size)
         for (e in StickerCatalog.static + StickerCatalog.animated) {
             val path = e.asset.removePrefix("stickers/")
             app.assets.open("stickers/" + path).close()
@@ -1669,6 +1669,42 @@ class Ui4Test {
         prefs.setPinned(id, "@pin:example.org", false)
         assertFalse(prefs.pinned(id, "@pin:example.org"))
         assertEquals(0L, prefs.pinnedAt(id, "@pin:example.org"))
+    }
+
+    @Test
+    fun backgroundAutoRotationUsesBuiltinPoolAndRespectsInterval() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = ChatPrefs(app)
+        val id = "bg-auto-" + (SEQ++)
+        prefs.setBgAutoScope("current")
+        prefs.setBgAutoSource("builtin")
+        prefs.setBgAutoMode("open")
+        val a = prefs.autoBackgroundOnOpen(id, "@x:example.org")
+        val b = prefs.autoBackgroundOnOpen(id, "@x:example.org")
+        assertNotNull(a)
+        assertNotNull(b)
+        assertTrue(a != b)
+        assertTrue(a!!.startsWith("builtin:"))
+        assertTrue(b!!.startsWith("builtin:"))
+
+        prefs.setBgAutoMode("interval")
+        prefs.setBgAutoEvery(60)
+        // 刚换过一张，间隔未到时不重复轮换。
+        assertNull(prefs.autoBackgroundDue(id, "@x:example.org"))
+        assertNotNull(prefs.rotateBackgroundNow(id, "@x:example.org"))
+        prefs.setBgAutoMode("off")
+        assertNull(prefs.autoBackgroundDue(id, "@x:example.org"))
+    }
+
+    @Test
+    fun uploadedOnlyBackgroundPoolExcludesBuiltins() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = ChatPrefs(app)
+        val id = "bg-scope-" + (SEQ++)
+        prefs.setBgAutoScope("all")
+        prefs.setBgAutoSource("uploaded")
+        val pool = prefs.bgAutoPool(id, "@y:example.org")
+        assertTrue(pool.none { it.startsWith("builtin:") })
     }
 
     private object Ui4TestDp {

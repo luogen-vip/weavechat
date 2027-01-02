@@ -166,8 +166,78 @@ class InboxActivity : Activity(), Core.Listener, DiscoverPane.Host, ProfilePane.
             refreshHeader()
             refreshList()
         }
+        if (openLinkIntent(intent)) return
         val t = intent.getIntExtra(EXTRA_TAB, -1)
         if (t in 0..2) switchTab(t)
+    }
+
+    /** 从浏览器/其他 App 点织语链接时，首页自己也要能精准跳到会话或那条消息。 */
+    private fun openLinkIntent(intent: Intent?): Boolean {
+        if (!::core.isInitialized) return false
+        val d = intent?.data ?: return false
+        var peer: String? = null
+        var event: String? = null
+        var accId: String? = null
+        when (d.scheme?.lowercase()) {
+            "weavechat" -> {
+                if (!"chat".equals(d.host, true)) return false
+                peer = d.getQueryParameter("peer")?.trim()?.takeIf { it.isNotEmpty() }
+                event = d.getQueryParameter("msgId")?.trim()?.takeIf { it.isNotEmpty() }
+                accId = d.getQueryParameter("account")?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            "https" -> {
+                if (!"matrix.to".equals(d.host, true)) return false
+                val frag = java.net.URLDecoder.decode(d.fragment.orEmpty().removePrefix("/"), "UTF-8")
+                val target = frag.substringBefore('?')
+                if (target.startsWith("!") || target.startsWith("#")) {
+                    peer = target.substringBefore("/")
+                    event = target.substringAfter("/", "").takeIf { it.isNotEmpty() }
+                }
+            }
+            else -> return false
+        }
+        val room = peer ?: return false
+        val acc = if (!accId.isNullOrEmpty()) core.accounts.get(accId)
+        else if (room.startsWith("!") || room.startsWith("#"))
+            core.accounts.accounts().firstOrNull { it.isMatrix() } ?: core.accounts.current()
+        else core.accounts.current()
+        if (acc == null) {
+            Ui.notice(this, "这个链接需要先登录对应账号")
+            return false
+        }
+        val s = core.db.session(acc.id, room)
+        if (s != null) {
+            startThread(acc, room, s.name, s.kind, event)
+            return true
+        }
+        if (acc.isMatrix()) {
+            Ui.notice(this, "正在打开这个房间…")
+            core.ensureBackend(acc).joinRoom(room, object : ChatBackend.Callback<String> {
+                override fun onOk(value: String) {
+                    runOnUiThread {
+                        val id = value.ifEmpty { room }
+                        val ns = core.db.session(acc.id, id)
+                        startThread(acc, id, ns?.name ?: id, ns?.kind ?: "group", event)
+                    }
+                }
+                override fun onErr(message: String) {
+                    runOnUiThread { Ui.notice(this@InboxActivity, "这个房间打不开：" + Err.friendly(message)) }
+                }
+            })
+            return true
+        }
+        Ui.notice(this, "这个会话不在本机记录里，链接无法定位")
+        return true
+    }
+
+    private fun startThread(acc: Account, peer: String, name: String, kind: String, event: String?) {
+        val i = Intent(this, ThreadActivity::class.java)
+        i.putExtra("account", acc.id)
+        i.putExtra("peer", peer)
+        i.putExtra("name", name)
+        i.putExtra("kind", kind)
+        event?.let { i.putExtra("msgId", it) }
+        startActivity(i)
     }
 
     // ---------------- 结构 ----------------

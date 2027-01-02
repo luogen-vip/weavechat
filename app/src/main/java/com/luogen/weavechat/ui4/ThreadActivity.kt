@@ -75,6 +75,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** 会话详情。 */
+private data class PickedMedia(val uri: Uri, val kind: String, val name: String)
+
 class ThreadActivity : Activity(), Core.Listener {
 
     private lateinit var core: Core
@@ -158,6 +160,7 @@ class ThreadActivity : Activity(), Core.Listener {
     private var pendingBgAll = false
     /** 背景异步解码的代数，防止连续切换时旧图覆盖新图。 */
     private var bgLoadGen = 0
+    private var bgOpenRotated = false
     private var recorder: android.media.MediaRecorder? = null
     private var audioPlayer: android.media.MediaPlayer? = null
     private var videoPlayer: ExoPlayer? = null
@@ -432,10 +435,12 @@ class ThreadActivity : Activity(), Core.Listener {
         who.addView(subtitle)
         if (backend.supportsCalls() && session.joined) {
             bar.addView(Ui.iconButton(this, Glyph.PHONE, Theme.SUB) {
-                CallCenter.startOutgoing(this, account, session, false)
+                if (session.isGroup()) groupCallMenu(false)
+                else CallCenter.startOutgoing(this, account, session, false)
             })
             bar.addView(Ui.iconButton(this, Glyph.VIDEO, Theme.SUB) {
-                CallCenter.startOutgoing(this, account, session, true)
+                if (session.isGroup()) groupCallMenu(true)
+                else CallCenter.startOutgoing(this, account, session, true)
             })
         }
         bar.addView(Ui.iconButton(this, Glyph.MORE, Theme.SUB) { menu() })
@@ -672,6 +677,26 @@ class ThreadActivity : Activity(), Core.Listener {
         var body = m.body.replace('\n', ' ')
         if (body.length > 70) body = body.substring(0, 70) + "…"
         return body
+    }
+
+    private fun groupCallMenu(video: Boolean) {
+        val s = Sheet.of(this).title(if (video) "群视频通话" else "群语音通话")
+        if (account.isMatrix()) {
+            s.item(Glyph.VIDEO, "Element Call / MatrixRTC（LiveKit）", Theme.ACCENT) {
+                s.dismiss()
+                val i = Intent(this, MatrixRtcActivity::class.java)
+                i.putExtra("account", account.id)
+                i.putExtra("room", session.peerId)
+                i.putExtra("name", session.name)
+                startActivity(i)
+            }
+            s.note("这条路径走 MatrixRTC 和 LiveKit，能和 Element Call、Element X 等支持 MatrixRTC 的客户端进同一个通话。服务器没开 MatrixRTC 时会明确提示。")
+        }
+        s.item(Glyph.USERS, "织语群通话（客户端之间直连）", Theme.INK) {
+            s.dismiss()
+            CallCenter.startOutgoing(this, account, session, video)
+        }
+        s.cancelRow().show()
     }
 
     private fun buildCallBanner(): View {
@@ -1696,9 +1721,13 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun pickVideo() {
-        val i = Intent(Intent.ACTION_GET_CONTENT)
-        i.type = "video/*"
-        startActivityForResult(i, REQ_VIDEO)
+        pickMedia("video")
+    }
+
+    private fun pickMedia(tab: String) {
+        val i = Intent(this, MediaPickerActivity::class.java)
+        i.putExtra("tab", tab)
+        startActivityForResult(i, REQ_MEDIA)
     }
 
     private fun newCameraFile(prefix: String, ext: String): File {
@@ -1738,78 +1767,245 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun captionThenSendMany(uris: List<Uri>, kind: String) {
-        if (uris.isEmpty()) return
-        val s = Sheet.of(this).title("发送 " + uris.size + " 张图片")
-        s.note("按你选择的顺序逐张发送，不会合并成一条；每张都可以带同一段说明。")
+        val items = uris.map { u ->
+            PickedMedia(u, kind, displayName(u, if (kind == "image") "image.jpg" else "video.mp4"))
+        }
+        confirmMedia(items)
+    }
+
+    /** 发送前必须看到全部选中的图片/视频；可以逐个移除，避免手滑直接发出去。 */
+    private fun confirmMedia(input: List<PickedMedia>) {
+        if (input.isEmpty()) return
+        val items = ArrayList(input)
+        val s = Sheet.of(this).title(
+            if (items.size == 1) (if (items[0].kind == "video") "发送视频" else "发送图片")
+            else "发送 " + items.size + " 个媒体"
+        )
+        s.note("下面就是这次要发送的全部内容。点右上角 × 可以移除某一个；确认后再点发送。")
+        val strip = Ui.row(this)
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        scroll.addView(strip)
+        s.custom(scroll)
+        lateinit var rebuild: Runnable
+        rebuild = Runnable {
+            strip.removeAllViews()
+            for ((idx, it) in items.withIndex()) {
+                val cell = FrameLayout(this)
+                val iv = ImageView(this)
+                iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                iv.setBackgroundColor(Theme.alpha(Theme.INK, 0.06f))
+                cell.addView(iv, FrameLayout.LayoutParams(Ui.dp(this, 76f), Ui.dp(this, 76f)))
+                if (it.kind == "video") {
+                    // 视频不能靠图片解码，直接抽第一帧，确认页里要看到真实画面。
+                    val uri = it.uri
+                    Thread {
+                        var bmp: Bitmap? = null
+                        try {
+                            val r = MediaMetadataRetriever()
+                            r.setDataSource(this, uri)
+                            bmp = r.getFrameAtTime(0)
+                            r.release()
+                        } catch (_: Throwable) {
+                        }
+                        runOnUiThread { if (bmp != null) iv.setImageBitmap(bmp) }
+                    }.start()
+                } else {
+                    ImageCache.get(this).load(account.id, it.uri.toString(), retry = true) { bmp ->
+                        runOnUiThread { if (bmp != null) iv.setImageBitmap(bmp) }
+                    }
+                }
+                val tag = TextView(this)
+                tag.text = if (it.kind == "video") "▶" else ""
+                tag.setTextColor(0xFFFFFFFF.toInt())
+                tag.textSize = 8f
+                tag.setBackgroundColor(0x99000000.toInt())
+                if (tag.text.isNotEmpty()) {
+                    val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START)
+                    lp.setMargins(Ui.dp(this, 4f), 0, 0, Ui.dp(this, 4f))
+                    cell.addView(tag, lp)
+                }
+                val x = TextView(this)
+                x.text = "×"
+                x.gravity = Gravity.CENTER
+                x.setTextColor(0xFFFFFFFF.toInt())
+                x.background = Theme.round(0xCC000000.toInt(), this, 10f)
+                val xp = FrameLayout.LayoutParams(Ui.dp(this, 20f), Ui.dp(this, 20f), Gravity.TOP or Gravity.END)
+                xp.setMargins(0, Ui.dp(this, 2f), Ui.dp(this, 2f), 0)
+                x.setOnClickListener {
+                    if (idx in items.indices) {
+                        items.removeAt(idx)
+                        if (items.isEmpty()) {
+                            s.dismiss()
+                            Ui.notice(this, "已经全部移除，没有发送")
+                        } else {
+                            rebuild.run()
+                        }
+                    }
+                }
+                cell.addView(x, xp)
+                val lp = LinearLayout.LayoutParams(Ui.dp(this, 76f), Ui.dp(this, 76f))
+                lp.rightMargin = Ui.dp(this, 8f)
+                strip.addView(cell, lp)
+            }
+        }
+        rebuild.run()
+
         val f = Ui.field(this, "标题 / 说明（可不填）", "例如：今天的照片")
         s.custom(f.box)
         val original = booleanArrayOf(false)
-        val og = Ui.SwitchRow(this, "原图", "不勾选会逐张压到 1600px 并去掉拍摄信息", false, original)
-        og.onChange { original[0] = it }
-        s.custom(og)
-        val send = Ui.primary(this, "发送 " + uris.size + " 张", Runnable {
+        if (items.any { it.kind == "image" }) {
+            val og = Ui.SwitchRow(this, "原图", "不勾选会把图片压到 1600px 并去掉拍摄信息；视频不压缩", false, original)
+            og.onChange { original[0] = it }
+            s.custom(og)
+        } else {
+            s.note("视频按原文件发送，不做二次压缩。")
+        }
+        val send = Ui.primary(this, "发送 " + items.size + " 个", Runnable {
+            if (items.isEmpty()) {
+                Ui.notice(this, "没有可发送的内容")
+                return@Runnable
+            }
             val caption = f.value()
+            val out = ArrayList(items)
             s.dismiss()
-            sendChosenMany(uris, kind, caption, original[0])
+            sendChosenMany(out, caption, original[0])
         })
         s.custom(send)
-        s.item(null, "不写说明，直接发送", Theme.SUB, Runnable {
-            s.dismiss()
-            sendChosenMany(uris, kind, "", original[0])
-        })
         s.cancelRow().show()
     }
 
-    private fun sendChosenMany(uris: List<Uri>, kind: String, caption: String, original: Boolean) {
+    private fun sendChosenMany(items: List<PickedMedia>, caption: String, original: Boolean) {
         Thread {
-            val ready = ArrayList<File>()
+            val ready = ArrayList<Pair<PickedMedia, File>>()
             var failed = 0
-            for (u in uris) {
+            for (item in items) {
                 try {
-                    val name = displayName(u, if (kind == "image") "image.jpg" else "file")
-                    var f = copyToCache(u, name + "_" + System.currentTimeMillis())
-                    if (kind == "image" && !original) {
+                    var f = copyToCache(item.uri, item.name + "_" + System.currentTimeMillis())
+                    if (item.kind == "image" && !original) {
                         val small = compressImageForSend(f)
                         if (small != null && small.exists()) {
                             if (small.absolutePath != f.absolutePath) f.delete()
                             f = small
                         }
                     }
-                    ready.add(f)
+                    ready.add(item to f)
                 } catch (_: Exception) {
                     failed++
                 }
             }
             runOnUiThread {
-                for (f in ready) {
-                    core.sendImage(account, session, Uri.fromFile(f), "image/*", caption)
+                for ((item, f) in ready) {
+                    when (item.kind) {
+                        "video" -> core.sendVideo(account, session, Uri.fromFile(f), item.name, caption)
+                        "audio" -> core.sendAudio(account, session, Uri.fromFile(f), item.name)
+                        "file" -> core.sendFile(account, session, Uri.fromFile(f), item.name, caption)
+                        else -> core.sendImage(account, session, Uri.fromFile(f), mimeOf(item.name, item.kind), caption)
+                    }
                 }
-                if (failed > 0) Ui.notice(this, failed.toString() + " 张图片读不出来，其余已发送")
+                if (failed > 0) Ui.notice(this, failed.toString() + " 个媒体读不出来，其余已发送")
                 reload(true)
             }
         }.start()
     }
 
+    private fun mimeOf(name: String, kind: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: if (kind == "video") "video/mp4" else "image/*"
+    }
+
     private fun captionThenSend(uri: Uri, kind: String) {
-        val s = Sheet.of(this).title(if (kind == "image") "发送图片" else if (kind == "video") "发送视频" else "发送文件")
-        val f = Ui.field(this, "标题 / 说明（可不填）", "例如：今天的照片")
-        s.custom(f.box)
-        val original = booleanArrayOf(false)
-        if (kind == "image") {
-            val og = Ui.SwitchRow(this, "原图", "不勾选会压到 1600px 并去掉拍摄信息；勾选按原文件发送", false, original)
-            og.onChange { original[0] = it }
-            s.custom(og)
-        } else if (kind == "video") {
-            s.note("视频按原文件发送，不做二次压缩。")
+        val name = displayName(uri, if (kind == "image") "image.jpg" else if (kind == "video") "video.mp4" else "file")
+        confirmMedia(listOf(PickedMedia(uri, kind, name)))
+    }
+
+    /** 文件走 SAF 选完后先确认，绝不选完就直接发到聊天里。 */
+    private fun confirmFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val files = ArrayList(uris)
+        val s = Sheet.of(this).title("发送 " + files.size + " 个文件")
+        s.note("这些是这次选中的全部文件。确认文件名和大小后再发送；点 × 可以移除。")
+        val rows = Ui.col(this)
+        s.custom(rows)
+        lateinit var rebuild: Runnable
+        rebuild = Runnable {
+            rows.removeAllViews()
+            for ((idx, u) in files.withIndex()) {
+                val row = Ui.row(this)
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(0, Ui.dp(this, 6f), 0, Ui.dp(this, 6f))
+                val icon = Ui.text(this, "文件", 10f, Theme.ACCENT)
+                icon.setPadding(Ui.dp(this, 8f), Ui.dp(this, 3f), Ui.dp(this, 8f), Ui.dp(this, 3f))
+                icon.background = Theme.panel(this, Theme.ACCENT_SOFT, Theme.ACCENT, 6f, 1f, 0f)
+                row.addView(icon)
+                val box = Ui.col(this)
+                box.setPadding(Ui.dp(this, 10f), 0, 0, 0)
+                box.addView(Ui.text(this, displayName(u, "文件"), 12.5f, Theme.INK))
+                box.addView(Ui.mono(this, fileSize(u), 9.5f, Theme.SUB))
+                row.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val x = Ui.text(this, "×", 18f, Theme.SUB)
+                x.setPadding(Ui.dp(this, 8f), 0, Ui.dp(this, 4f), 0)
+                x.setOnClickListener {
+                    if (idx in files.indices) {
+                        files.removeAt(idx)
+                        if (files.isEmpty()) { s.dismiss(); Ui.notice(this, "已经全部移除，没有发送") }
+                        else rebuild.run()
+                    }
+                }
+                row.addView(x)
+                rows.addView(row)
+            }
         }
-        val send = Ui.primary(this, "发送", Runnable {
+        rebuild.run()
+        val f = Ui.field(this, "文件备注（可不填）", "会作为每个文件的说明一起发出")
+        s.custom(f.box)
+        val send = Ui.primary(this, "确认发送 " + files.size + " 个", Runnable {
+            if (files.isEmpty()) return@Runnable
             val caption = f.value()
+            val out = ArrayList(files)
             s.dismiss()
-            sendChosen(uri, kind, caption, original[0])
+            sendFiles(out, caption)
         })
         s.custom(send)
-        s.item(null, "不写标题，直接发送", Theme.SUB, Runnable { s.dismiss(); sendChosen(uri, kind, "", original[0]) })
         s.cancelRow().show()
+    }
+
+    private fun sendFiles(uris: List<Uri>, caption: String) {
+        Thread {
+            val ready = ArrayList<Pair<String, File>>()
+            var failed = 0
+            for (u in uris) {
+                try {
+                    val name = displayName(u, "file_" + System.currentTimeMillis())
+                    ready.add(name to copyToCache(u, name))
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            runOnUiThread {
+                for ((name, f) in ready) core.sendFile(account, session, Uri.fromFile(f), name, caption)
+                if (failed > 0) Ui.notice(this, failed.toString() + " 个文件读不出来，其余已发送")
+                reload(true)
+            }
+        }.start()
+    }
+
+    private fun fileSize(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    val n = c.getLong(0)
+                    return when {
+                        n >= 1024L * 1024 -> String.format(java.util.Locale.US, "%.1f MB", n / 1024.0 / 1024)
+                        n >= 1024 -> String.format(java.util.Locale.US, "%.0f KB", n / 1024.0)
+                        else -> n.toString() + " B"
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return "大小未知"
     }
 
     private fun sendChosen(uri: Uri, kind: String, caption: String, original: Boolean = false) {
@@ -2280,18 +2476,14 @@ class ThreadActivity : Activity(), Core.Listener {
     }
 
     private fun pickImage() {
-        // 系统相册本身支持多选；ACTION_OPEN_DOCUMENT + ALLOW_MULTIPLE 比 GET_CONTENT 更稳定。
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        i.type = "image/*"
-        i.addCategory(Intent.CATEGORY_OPENABLE)
-        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        startActivityForResult(i, REQ_IMAGE)
+        pickMedia("image")
     }
 
     private fun pickFile() {
-        val i = Intent(Intent.ACTION_GET_CONTENT)
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
         i.type = "*/*"
         i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         startActivityForResult(i, REQ_FILE)
     }
 
@@ -2359,24 +2551,35 @@ class ThreadActivity : Activity(), Core.Listener {
                 return
             }
         }
+        if (req == REQ_MEDIA) {
+            val uris = ArrayList<Uri>()
+            val clip = data?.clipData
+            if (clip != null) for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+            data?.data?.let { if (uris.isEmpty()) uris.add(it) }
+            if (uris.isEmpty()) return
+            val kinds = data?.getStringArrayListExtra("kinds").orEmpty()
+            val names = data?.getStringArrayListExtra("names").orEmpty()
+            val items = uris.mapIndexed { i, u ->
+                val mime = contentResolver.getType(u).orEmpty()
+                val k = kinds.getOrNull(i)?.takeIf { it.isNotEmpty() }
+                    ?: if (mime.startsWith("video/")) "video" else "image"
+                PickedMedia(u, k, names.getOrNull(i)?.takeIf { it.isNotEmpty() } ?: displayName(u, if (k == "video") "video.mp4" else "image.jpg"))
+            }
+            confirmMedia(items)
+            return
+        }
         val uri = data?.data ?: return
         if (req == REQ_VIDEO) {
             captionThenSend(uri, "video")
             return
         }
         if (req == REQ_FILE) {
-            val name = displayName(uri, "file_" + System.currentTimeMillis())
-            Thread {
-                try {
-                    val f = copyToCache(uri, name)
-                    runOnUiThread {
-                        core.sendFile(account, session, Uri.fromFile(f), name)
-                        reload(true)
-                    }
-                } catch (_: Exception) {
-                    runOnUiThread { Ui.notice(this, "这个文件读不出来") }
-                }
-            }.start()
+            val uris = ArrayList<Uri>()
+            val clip = data?.clipData
+            if (clip != null) for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+            data?.data?.let { if (uris.isEmpty()) uris.add(it) }
+            if (uris.isEmpty()) return
+            confirmFiles(uris)
             return
         }
         if (req == REQ_BG) {
@@ -3014,10 +3217,77 @@ class ThreadActivity : Activity(), Core.Listener {
             core.chatPrefs.clearAllBackgrounds(account.id)
             applyChatBackground()
         }
+        s.item(Glyph.IMAGE, "自动轮换背景", Theme.ACCENT) { autoBackgroundMenu() }
         val history = core.chatPrefs.backgroundHistory()
         if (history.isNotEmpty()) {
             s.item(Glyph.IMAGE, "从历史背景里选（" + history.size + "）", Theme.ACCENT) {
                 showBackgroundHistory()
+            }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun autoBackgroundMenu() {
+        val s = Sheet.of(this).title("自动轮换背景")
+        s.note("默认关闭。只在本机换，不会改变对方看到的背景，也不会自动上传图片。")
+        val on = booleanArrayOf(core.chatPrefs.bgAutoMode() != "off")
+        val sw = Ui.SwitchRow(this, "开启自动轮换", "关闭时保持你选定的背景不动", on[0], on)
+        sw.onChange {
+            core.chatPrefs.setBgAutoMode(if (it) "interval" else "off")
+            applyChatBackground()
+        }
+        s.custom(sw)
+        val mode = core.chatPrefs.bgAutoMode()
+        s.item(Glyph.IMAGE, "每次打开聊天换一张" + if (mode == "open") " ✓" else "", Theme.INK) {
+            core.chatPrefs.setBgAutoMode("open")
+            bgOpenRotated = true
+            core.chatPrefs.rotateBackgroundNow(account.id, session.peerId)?.let { p ->
+                core.chatPrefs.setBackground(account.id, session.peerId, p)
+            }
+            applyChatBackground()
+            Ui.notice(this, "已改为每次打开换一张")
+        }
+        s.item(Glyph.MOON, "按时间间隔换（" + core.chatPrefs.bgAutoEvery() + " 分钟）", Theme.INK) {
+            showAutoInterval()
+        }
+        s.item(Glyph.USERS, "作用范围：" + if (core.chatPrefs.bgAutoScope() == "all") "全部聊天" else "只这个聊天", Theme.SUB) {
+            core.chatPrefs.setBgAutoScope(if (core.chatPrefs.bgAutoScope() == "all") "current" else "all")
+            backgroundMenu()
+        }
+        val src = core.chatPrefs.bgAutoSource()
+        s.item(Glyph.IMAGE, "轮换来源：" + when (src) { "builtin" -> "只用内置背景"; "uploaded" -> "只用我上传的背景"; else -> "内置 + 我上传的" }, Theme.SUB) {
+            val next = when (src) { "builtin" -> "uploaded"; "uploaded" -> "both"; else -> "builtin" }
+            core.chatPrefs.setBgAutoSource(next)
+            backgroundMenu()
+        }
+        s.item(Glyph.SWITCH, "现在换一张", Theme.ACCENT) {
+            val p = core.chatPrefs.rotateBackgroundNow(account.id, session.peerId)
+            if (p == null) {
+                Ui.notice(this, "还没有可轮换的背景。先选一张内置背景，或上传几张图片。")
+            } else {
+                if (core.chatPrefs.bgAutoScope() == "all") core.chatPrefs.setGlobalBackground(p)
+                else core.chatPrefs.setBackground(account.id, session.peerId, p)
+                applyChatBackground()
+            }
+        }
+        s.cancelRow().show()
+    }
+
+    private fun showAutoInterval() {
+        val s = Sheet.of(this).title("多久换一张")
+        val opts = listOf(1, 5, 15, 30, 60, 180, 360, 720, 1440)
+        for (m in opts) {
+            val label = when {
+                m < 60 -> m.toString() + " 分钟"
+                m == 60 -> "1 小时"
+                m < 1440 -> (m / 60).toString() + " 小时"
+                else -> "1 天"
+            }
+            s.item(null, label + if (core.chatPrefs.bgAutoEvery() == m) " ✓" else "", Theme.INK) {
+                core.chatPrefs.setBgAutoEvery(m)
+                core.chatPrefs.setBgAutoMode("interval")
+                applyChatBackground()
+                Ui.notice(this, "已设为每 " + label + "换一张")
             }
         }
         s.cancelRow().show()
@@ -3150,7 +3420,13 @@ class ThreadActivity : Activity(), Core.Listener {
         // 以前整页铺图，顶部会被图片的边线切出一条，看起来像掉了一块。
         shell.background = Theme.canvas()
         if (!::list.isInitialized) return
-        val path = core.chatPrefs.effectiveBackground(account.id, session.peerId)
+        var path = core.chatPrefs.effectiveBackground(account.id, session.peerId)
+        if (!bgOpenRotated) {
+            bgOpenRotated = true
+            core.chatPrefs.autoBackgroundOnOpen(account.id, session.peerId)?.let { path = it }
+        } else {
+            core.chatPrefs.autoBackgroundDue(account.id, session.peerId)?.let { path = it }
+        }
         if (path.isEmpty()) {
             bgLoadGen++
             list.background = null
@@ -3815,6 +4091,14 @@ class ThreadActivity : Activity(), Core.Listener {
         openMember(u)
     }
 
+    private fun openAvatar(name: String?, avatarUrl: String?, id: String?) {
+        val i = Intent(this, AvatarActivity::class.java)
+        i.putExtra("name", if (TextUtils.isEmpty(name)) id.orEmpty() else name)
+        i.putExtra("avatar", avatarUrl.orEmpty())
+        i.putExtra("account", account.id)
+        startActivity(i)
+    }
+
     private fun openMember(u: UserInfo?) {
         if (u == null || TextUtils.isEmpty(u.id)) return
         val s = Sheet.of(this).title(if (TextUtils.isEmpty(u.name)) u.id else u.name)
@@ -3826,6 +4110,7 @@ class ThreadActivity : Activity(), Core.Listener {
         val av = Ui.Avatar(this)
         head.addView(av, LinearLayout.LayoutParams(Ui.dp(this, 58f), Ui.dp(this, 58f)))
         avatarInto(av, u.name, u.avatar)
+        av.setOnClickListener { openAvatar(u.name, u.avatar, u.id) }
         val info = Ui.col(this)
         val ilp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         ilp.leftMargin = Ui.dp(this, 12f)
@@ -4118,9 +4403,12 @@ class ThreadActivity : Activity(), Core.Listener {
             Ui.notice(this, "这条旧消息没有可定位的记录")
             return
         }
+        val keyNorm = id.orEmpty().removePrefix("$")
         for (i in adapter.data.indices) {
             val m = adapter.data[i]
-            if (id == m.msgId || id == m.localId) {
+            if (id == m.msgId || id == m.localId ||
+                keyNorm == m.msgId.removePrefix("$") || keyNorm == m.localId.removePrefix("$")
+            ) {
                 highlightKey = id
                 adapter.notifyDataSetChanged()
                 (list.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(i, Ui.dp(this, 90f))
@@ -4135,7 +4423,9 @@ class ThreadActivity : Activity(), Core.Listener {
         }
         // 不在当前窗口里就按这条消息的时间点重新取一圈；比只弹一句“找不到”有用。
         val key = id ?: ""
-        val target = core.db.byMsgId(account.id, key) ?: core.db.byLocalId(account.id, key)
+        val target = core.db.byMsgId(account.id, key)
+            ?: core.db.byMsgId(account.id, "$" + key.removePrefix("$"))
+            ?: core.db.byLocalId(account.id, key)
         if (target != null) {
             loadAround(target.ts, key)
             return
@@ -5612,14 +5902,18 @@ class ThreadActivity : Activity(), Core.Listener {
         }
 
         fun bind(m: Msg, pos: Int) {
-            // 双保险：只要发送者是自己，就一定画在右侧，绝不因为同步/回显字段错误跑到别人那边
-            val out = m.outgoing || account.userId == m.senderId
-            val privStyle = privateRoomStyle()
+            // 房间事件是时间线，不是“我说的话”：即使操作者是自己，也画在左侧，
+            // 并显示被操作/执行操作那个人的头像，点开就是完整用户卡。
             val noticeExtra = extraOf(m)
-            val noticeTargetId = if (m.kind == "notice" && noticeExtra?.optBoolean("groupEvent") == true)
-                noticeExtra.optString("eventUserId") else ""
+            val isGroupEvent = m.kind == "notice" && noticeExtra?.optBoolean("groupEvent") == true
+            val out = if (isGroupEvent) false else (m.outgoing || account.userId == m.senderId)
+            val privStyle = privateRoomStyle()
+            val noticeTargetId = if (isGroupEvent)
+                noticeExtra?.optString("eventUserId").orEmpty().ifEmpty { m.senderId } else ""
             val noticeTargetName = if (noticeTargetId.isNotEmpty())
-                noticeExtra?.optString("eventName").orEmpty() else ""
+                (noticeExtra?.optString("eventName").orEmpty().ifEmpty {
+                    if (noticeTargetId == m.senderId) m.senderName else noticeTargetId
+                }) else ""
             val bubble = Appearance.effectiveBubble(core.chatPrefs, account.id, session.peerId)
             val hl = !highlightKey.isNullOrEmpty() &&
                 (m.msgId == highlightKey || m.localId == highlightKey)
@@ -5699,6 +5993,7 @@ class ThreadActivity : Activity(), Core.Listener {
             if (!out && noticeTargetId.isNotEmpty()) {
                 val targetName = noticeTargetName.ifEmpty { noticeTargetId }
                 val targetAvatar = noticeExtra?.optString("eventAvatar").orEmpty()
+                    .ifEmpty { memberAvatars[noticeTargetId].orEmpty() }
                 avatarInto(av, targetName, targetAvatar)
                 av.setOnClickListener { openMemberById(noticeTargetId, targetName, targetAvatar) }
             }
@@ -5984,6 +6279,7 @@ class ThreadActivity : Activity(), Core.Listener {
                             openMemberById(
                                 noticeTargetId, noticeTargetName.ifEmpty { noticeTargetId },
                                 noticeExtra?.optString("eventAvatar").orEmpty()
+                                    .ifEmpty { memberAvatars[noticeTargetId].orEmpty() }
                             )
                         }
                     } else {
@@ -7675,6 +7971,7 @@ class ThreadActivity : Activity(), Core.Listener {
         private const val REQ_ROOM_AVATAR = 3007
         private const val REQ_BG = 3008
         private const val REQ_CUSTOM_STICKER = 3009
+        private const val REQ_MEDIA = 3010
 
         private fun sameDay(a: Long, b: Long): Boolean {
             val ca = Calendar.getInstance()
